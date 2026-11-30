@@ -91,7 +91,10 @@ object SystemHooks {
                         PrefsKeys.WHITE_APP_SET,
                         PrefsKeys.BLOCK_THAW_SET,
                         PrefsKeys.IGNORE_NETWORK_WAKE_SET,
-                        "*" -> SystemState.syncMessageAppsToAurogon()
+                        "*" -> {
+                            SystemState.syncMessageAppsToAurogon()
+                            BroadcastAndDozeHooks.scheduleMessageDozeSync()
+                        }
                     }
                     if (changedKey == PrefsKeys.FORCE_FREEZE_SET) {
                         // 名单变化后立刻重下发，不必等下一次亮灭屏或重启
@@ -188,6 +191,7 @@ object SystemHooks {
         }
         if (SystemState.isGreezeReady) {
             SystemState.syncMessageAppsToAurogon()
+            BroadcastAndDozeHooks.scheduleMessageDozeSync()
         }
 
         Logger.alwaysWarn("Hook 安装结果[系统侧]: ${HookInstallRegistry.summary()}")

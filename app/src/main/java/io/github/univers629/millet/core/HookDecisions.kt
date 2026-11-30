@@ -89,20 +89,85 @@ object HookDecisions {
         else -> null
     }
 
+    /** 深睡网络可达性需保留在 Doze 白名单内的系统核心推送通道包名。 */
+    val DOZE_PROTECTED_SYSTEM_PACKAGES: Set<String> = setOf(
+        "com.xiaomi.xmsf",
+    )
+
     /**
-     * P7/P8：PowerKeeper 同步 Doze 白名单时，是否放行这一次改动。
+     * P7/P8：PowerKeeper 同步 Doze 白名单时，在 15s 手动租约之外是否放行这一次改动。
      *
-     * `unrestrictedInDatabase` 取自 PowerKeeper `userTable.bgControl`，是系统设置里「省电策略」
-     * 显示的真值。方向一致才放行（库中「无限制」时放行添加、非「无限制」时放行移除），
-     * 方向相反说明 PowerKeeper 在自动改动用户的选择，仍然拦截。
-     *
-     * `null` 表示读不到该包的配置行（进程内读库失败、或库里确实没有这一行）：
-     * 此时按「未知」拦截，与旧行为一致，避免在没有依据时放开自动改动。
-     *
-     * 只在「短时租约已过期」后才需要这个判断：租约覆盖的是设置刚改完的那一次同步。
+     * - 移除（`isAdd = false`，P8）：租约之外一律拦截。用户在 AOSP 原生电池优化页手动设为
+     *   「无限制」的应用不会改写 PowerKeeper 的 `userTable.bgControl`（仍为 `miuiAuto`），
+     *   若按库值放行移除，PowerKeeper 会在后台把 AOSP「无限制」与微信/小米推送还原为「优化」。
+     *   用户在 MIUI 系统设置里主动切出「无限制」时，仍由 P31 写入的 15s 手动租约直接放行。
+     * - 添加（`isAdd = true`，P7）：放行需要保持深睡可达的包（`whiteAppSet` / 活跃 `messageAppSet` /
+     *   系统推送 `com.xiaomi.xmsf`），以及在 PowerKeeper 配置库中明确为「无限制」的包，
+     *   确保开机/云策略重建名单时不会丢掉用户的「无限制」选择；其余自动添加继续拦截。
      */
-    fun allowPowerSaveMutation(isAdd: Boolean, unrestrictedInDatabase: Boolean?): Boolean =
-        unrestrictedInDatabase != null && unrestrictedInDatabase == isAdd
+    fun allowPowerSaveMutation(
+        isAdd: Boolean,
+        unrestrictedInDatabase: Boolean?,
+        keepDozeReachable: Boolean = false,
+    ): Boolean {
+        if (!isAdd) return false
+        return keepDozeReachable || unrestrictedInDatabase == true
+    }
+
+    /**
+     * 计算应保持深睡网络可达（仅投射进 `DeviceIdleController` 内存白名单、不写入系统无限制键）的
+     * 活跃消息应用包名集合：支持主用户与双开实例，剔除同一实例被强冻/禁后台解冻/忽略网络唤醒压制的条目。
+     */
+    fun resolveMessageDozePackages(prefs: PrefsSnapshot): LinkedHashSet<String> {
+        val result = LinkedHashSet<String>()
+        for (raw in prefs.messageAppSet) {
+            if (!AppUidUtils.validPolicyTarget(raw)) continue
+            if (raw in prefs.forceFreezeSet ||
+                raw in prefs.blockThawSet ||
+                raw in prefs.ignoreNetworkWakeSet
+            ) {
+                continue
+            }
+            val (pkg, _) = AppUidUtils.decodeQueryTarget(raw)
+            result.add(pkg)
+        }
+        return result
+    }
+
+    /**
+     * 判断包名是否需要保留在 AOSP Doze 省电白名单中（供 P7 放行使用）：
+     * - 系统核心推送服务（如 `com.xiaomi.xmsf`）
+     * - 模块免冻白名单（`whiteAppSet`）
+     * - 未被强冻/禁后台解冻/忽略网络唤醒压制的活跃消息应用（`messageAppSet`）
+     */
+    fun isDozeKeepReachablePackage(packageName: String?, prefs: PrefsSnapshot): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        if (packageName in DOZE_PROTECTED_SYSTEM_PACKAGES) return true
+        if (packageName in AppUidUtils.policyPackagesForUser(prefs.whiteAppSet, AppUidUtils.PRIMARY_USER_ID)) {
+            return true
+        }
+        return packageName in resolveMessageDozePackages(prefs)
+    }
+
+    /**
+     * S9 / S10：目标冻结进程是否应豁免「跳过动态广播」：
+     * 系统应用、免冻白名单，以及未被强冻/禁后台解冻/忽略网络唤醒压制的活跃消息应用，
+     * 交回系统原路径（再由 S24 `isAllowBroadcast` 统一裁决），避免冻结态丢失推送或语音来电广播。
+     */
+    fun isFrozenBroadcastExempt(
+        packageName: String?,
+        uid: Int,
+        isSystemApp: Boolean,
+        prefs: PrefsSnapshot,
+    ): Boolean {
+        if (isSystemApp) return true
+        if (packageName.isNullOrEmpty()) return false
+        if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid)) return true
+        val suppressed = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, packageName, uid) ||
+            AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, uid) ||
+            AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid)
+        return !suppressed && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid)
+    }
 
     /**
      * P34：`AppClusterController#isControlApp(int)` 的接管结果。

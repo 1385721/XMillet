@@ -73,6 +73,7 @@ object PowerKeeperHooks {
     private const val CLASS_AUDIO_DISGUISE_CONTROLLER = "com.miui.powerkeeper.controller.AudioDisguiseController"
     private const val CLASS_GLOBAL_FEATURE_HELPER = "com.miui.powerkeeper.provider.GlobalFeatureConfigureHelper"
     private const val CLASS_POWER_SAVE_CONFIGURE_MANAGER = "com.miui.powerkeeper.provider.PowerSaveConfigureManager"
+    private const val CLASS_FORCE_DOZE_CONTROLLER = "com.miui.powerkeeper.statemachine.ForceDozeController"
     private const val CLASS_MILLET_UTILS = "com.miui.powerkeeper.millet.MilletUtils"
     private const val CLASS_MILLET_CONFIG = "com.miui.powerkeeper.millet.MilletConfig"
 
@@ -177,6 +178,7 @@ object PowerKeeperHooks {
             buildP30CloudDozeWhiteListReadHook(),
             buildP7AddPowerSaveWhitelistHook(),
             buildP8RemovePowerSaveWhitelistHook(),
+            buildP37ForceDozeWhitelistHook(),
             buildP31SetPowerSaveAppConfigureHook(),
             buildP32GetPowerSaveAppConfigureHook(),
             buildP2MilletPolicyInitHook(),
@@ -558,8 +560,37 @@ object PowerKeeperHooks {
             val pkg = bundle.getString("App")?.takeIf { it.isNotBlank() } ?: return@HookSpec
             if (bundle.getString("AppConfigure") != "no_restrict") return@HookSpec
             if (PowerKeeperState.isInsideGetPowerSaveConfigure()) return@HookSpec
-            val applied = BatteryPolicyApplier.apply(pkg, true)
-            Logger.warn("系统设置手动「无限制」未落库: $pkg，补写策略=${applied}")
+            // 跨进程委托 system_server 执行全链路补写（含 DeviceIdleController Doze 白名单），
+            // 放到 IO 线程避免在 PowerKeeper Binder 线程上同步回调自身 ContentProvider。
+            Logger.postIoTask {
+                val applied = if (PowerKeeperBinderClient.isSystemServiceReady) {
+                    PowerKeeperBinderClient.applyBatteryPolicy(pkg, noRestrict = true)
+                } else {
+                    BatteryPolicyApplier.apply(pkg, true)
+                }
+                Logger.warn("系统设置手动「无限制」未落库: $pkg，补写策略=$applied")
+            }
+        }
+    )
+
+    /**
+     * P37（全版本 MIUI 14 ~ OS4）：ForceDozeController#removeWhiteListAppsIfEnterForceIdle()
+     * 该方法在息屏进入 PowerKeeper 自建 ForceDoze 时直接调用 `IDeviceIdleController#removePowerSaveWhitelistApp(String)`
+     * 单包移除（绕过 `CommonAdapter#removePowerSaveWhitelistApps` / P8），会导致 AOSP 原生电池优化的「无限制」设置被还原。
+     */
+    private fun buildP37ForceDozeWhitelistHook(): HookSpec = HookSpec(
+        id = "P37_FORCE_DOZE_WHITELIST",
+        name = "ForceDozeController#removeWhiteListAppsIfEnterForceIdle",
+        targetClass = CLASS_FORCE_DOZE_CONTROLLER,
+        methodName = "removeWhiteListAppsIfEnterForceIdle",
+        paramTypes = emptyList(),
+        mode = HookMode.BEFORE,
+        before = { param ->
+            if (!PrefReader.powerKeeperPrefs.blockAddPowerSaveWhitelistApps) return@HookSpec
+            param.result = null
+            if (PrefReader.powerKeeperPrefs.isLog) {
+                Logger.warn("阻止 ForceDoze 息屏移除电池未优化名单")
+            }
         }
     )
 

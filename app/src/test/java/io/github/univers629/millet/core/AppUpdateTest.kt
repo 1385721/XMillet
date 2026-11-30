@@ -1,11 +1,18 @@
 package io.github.univers629.millet.core
 
+import io.github.univers629.millet.ui.util.UpdateDownloadRoute
 import io.github.univers629.millet.ui.util.openSecureUpdateConnection
+import io.github.univers629.millet.ui.util.selectFastestDownloadRoutes
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -167,5 +174,82 @@ class AppUpdateTest {
         } catch (_: IOException) {
             // expected
         }
+    }
+
+    @Test
+    fun updateDownloadRoute_buildsDirectAndGhProxyCandidatesForGitHubUrls() {
+        val url = "https://github.com/Xposed-Modules-Repo/io.github.univers629.millet/releases/download/1420-1.4.2/XMillet-1420-1.4.2.apk"
+        val candidates = UpdateDownloadRoute.buildCandidates(url)
+        assertEquals(
+            listOf(
+                UpdateDownloadRoute.DIRECT to url,
+                UpdateDownloadRoute.GH_PROXY to "https://gh-proxy.com/$url",
+            ),
+            candidates,
+        )
+
+        // 非 GitHub 地址或已带代理前缀的地址不重复套代理
+        val customUrl = "https://example.com/app.apk"
+        assertEquals(listOf(UpdateDownloadRoute.DIRECT to customUrl), UpdateDownloadRoute.buildCandidates(customUrl))
+        val alreadyProxied = "https://gh-proxy.com/$url"
+        assertEquals(
+            listOf(UpdateDownloadRoute.DIRECT to alreadyProxied),
+            UpdateDownloadRoute.buildCandidates(alreadyProxied),
+        )
+    }
+
+    @Test
+    fun selectFastestDownloadRoutes_prefersFastestRouteAndKeepsFallback() = runTest {
+        val url = "https://github.com/Xposed-Modules-Repo/io.github.univers629.millet/releases/download/1420-1.4.2/XMillet-1420-1.4.2.apk"
+        val candidates = UpdateDownloadRoute.buildCandidates(url)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // 直连挂起、gh-proxy 快速返回：立即选 gh-proxy 并取消直连探测，直连保留为备用
+        val directCancelled = AtomicBoolean(false)
+        val orderedProxyFirst = selectFastestDownloadRoutes(candidates, probeDispatcher = dispatcher) { target ->
+            if (target.startsWith(UpdateDownloadRoute.GH_PROXY_PREFIX)) {
+                delay(50)
+                true
+            } else {
+                try {
+                    CompletableDeferred<Boolean>().await()
+                } finally {
+                    directCancelled.set(true)
+                }
+            }
+        }
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(UpdateDownloadRoute.GH_PROXY, UpdateDownloadRoute.DIRECT), orderedProxyFirst.map { it.first })
+        assertTrue(directCancelled.get())
+
+        // 直连更快时直接首选直连
+        val orderedDirectFirst = selectFastestDownloadRoutes(candidates, probeDispatcher = dispatcher) { target ->
+            if (target.startsWith(UpdateDownloadRoute.GH_PROXY_PREFIX)) {
+                delay(200)
+                true
+            } else {
+                delay(20)
+                true
+            }
+        }
+        assertEquals(listOf(UpdateDownloadRoute.DIRECT, UpdateDownloadRoute.GH_PROXY), orderedDirectFirst.map { it.first })
+
+        // 直连快速失败、gh-proxy 成功时仍应等待并选择 gh-proxy
+        val orderedAfterFastFailure = selectFastestDownloadRoutes(candidates, probeDispatcher = dispatcher) { target ->
+            if (target.startsWith(UpdateDownloadRoute.GH_PROXY_PREFIX)) {
+                delay(80)
+                true
+            } else {
+                false
+            }
+        }
+        assertEquals(
+            listOf(UpdateDownloadRoute.GH_PROXY, UpdateDownloadRoute.DIRECT),
+            orderedAfterFastFailure.map { it.first },
+        )
+
+        // 两条路径均探测失败时保持原始顺序兜底
+        val orderedFallback = selectFastestDownloadRoutes(candidates, probeDispatcher = dispatcher) { false }
+        assertEquals(candidates, orderedFallback)
     }
 }

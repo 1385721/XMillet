@@ -25,9 +25,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +109,8 @@ object AppUpdateController {
     private const val UPDATE_CACHE_DIR = "updates"
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 8_000
+    private const val PROBE_CONNECT_TIMEOUT_MS = 2_500
+    private const val PROBE_READ_TIMEOUT_MS = 2_500
     private const val DOWNLOAD_CONNECT_TIMEOUT_MS = 10_000
     private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
     private const val MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -530,14 +535,88 @@ object AppUpdateController {
         }
         cleanupOldCachedApks(dir, keepName = targetFile.name)
 
+        val candidates = UpdateDownloadRoute.buildCandidates(asset.downloadUrl)
+        val orderedRoutes = selectFastestDownloadRoutes(
+            candidates = candidates,
+            probe = { candidateUrl -> probeDownloadRoute(candidateUrl) },
+        )
+
+        var lastError: Throwable? = null
+        for ((index, candidate) in orderedRoutes.withIndex()) {
+            val (route, candidateUrl) = candidate
+            try {
+                return downloadVerifiedApkFromUrl(
+                    dir = dir,
+                    targetFile = targetFile,
+                    downloadUrl = candidateUrl,
+                    asset = asset,
+                    onProgress = onProgress,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastError = t
+                if (index + 1 < orderedRoutes.size) {
+                    Logger.warn("更新下载路径 $route 失败，切换备用路径重试: ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+        }
+        throw lastError ?: IOException("下载更新 APK 失败")
+    }
+
+    private suspend fun probeDownloadRoute(url: String): Boolean {
+        val ctx = coroutineContext
+        val currentConn = AtomicReference<HttpURLConnection?>()
+        val job = ctx[Job]
+        val cancelHandle = job?.invokeOnCompletion {
+            runCatching { currentConn.getAndSet(null)?.disconnect() }
+        }
+        return try {
+            val conn = openSecureUpdateConnection(
+                initialUrl = URL(url),
+                accept = "application/octet-stream",
+                connectTimeoutMs = PROBE_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = PROBE_READ_TIMEOUT_MS,
+                userAgent = userAgent(),
+                extraHeaders = mapOf("Range" to "bytes=0-0"),
+                onConnectionOpened = { currentConn.set(it) },
+                checkActive = { ctx.ensureActive() },
+            )
+            try {
+                val code = conn.responseCode
+                val contentType = conn.contentType.orEmpty().lowercase(Locale.US)
+                (code == HttpURLConnection.HTTP_OK || code == HttpURLConnection.HTTP_PARTIAL) &&
+                    !contentType.startsWith("text/html")
+            } finally {
+                currentConn.set(null)
+                conn.disconnect()
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            false
+        } finally {
+            cancelHandle?.dispose()
+            runCatching { currentConn.getAndSet(null)?.disconnect() }
+        }
+    }
+
+    private suspend fun downloadVerifiedApkFromUrl(
+        dir: File,
+        targetFile: File,
+        downloadUrl: String,
+        asset: AppReleaseAsset,
+        onProgress: (Long, Long) -> Unit,
+    ): File {
         val partial = File.createTempFile("xmillet-update-", ".part", dir)
         val ctx = coroutineContext
         try {
             val conn = openSecureUpdateConnection(
-                initialUrl = URL(asset.downloadUrl),
+                initialUrl = URL(downloadUrl),
                 accept = "application/octet-stream",
                 connectTimeoutMs = DOWNLOAD_CONNECT_TIMEOUT_MS,
                 readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
+                userAgent = userAgent(),
                 checkActive = { ctx.ensureActive() },
             )
             try {
@@ -680,6 +759,90 @@ internal class UpdateHttpStatusException(val statusCode: Int) :
     IOException("Update HTTP request failed with status $statusCode")
 
 /**
+ * 更新 APK 下载传输路径：直连 GitHub 与 `gh-proxy.com` 代理。
+ * 下载产物仍以官方 Release 大小与 SHA-256 摘要校验为准，不信任代理端完整性。
+ */
+internal enum class UpdateDownloadRoute {
+    DIRECT,
+    GH_PROXY,
+    ;
+
+    fun url(gitHubUrl: String): String = when (this) {
+        DIRECT -> gitHubUrl
+        GH_PROXY -> GH_PROXY_PREFIX + gitHubUrl
+    }
+
+    companion object {
+        const val GH_PROXY_PREFIX = "https://gh-proxy.com/"
+
+        fun buildCandidates(downloadUrl: String): List<Pair<UpdateDownloadRoute, String>> {
+            val trimmed = downloadUrl.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val direct = DIRECT to trimmed
+            if (!isAcceleratableGitHubUrl(trimmed)) return listOf(direct)
+            return listOf(direct, GH_PROXY to GH_PROXY.url(trimmed))
+        }
+
+        private fun isAcceleratableGitHubUrl(rawUrl: String): Boolean {
+            if (rawUrl.startsWith(GH_PROXY_PREFIX, ignoreCase = true)) return false
+            val parsed = runCatching { URL(rawUrl) }.getOrNull() ?: return false
+            if (!parsed.protocol.equals("https", ignoreCase = true) || parsed.userInfo != null) {
+                return false
+            }
+            val host = parsed.host.lowercase(Locale.US)
+            return host == "github.com" ||
+                host == "api.github.com" ||
+                host.endsWith(".githubusercontent.com")
+        }
+    }
+}
+
+/**
+ * 并发探测全部候选路径，以最先探测成功的路径作为首选并立即取消其余探测；
+ * 剩余路径保留为备用顺序，全部失败时维持原候选顺序。
+ *
+ * 使用挂接在父任务上的独立 [SupervisorJob] 发起并发探测，确保慢速或卡在 DNS 解析中的失败路径
+ * 不会阻塞已胜出路径立刻开始下载，同时父协程取消时仍会级联中止全部探测。
+ */
+internal suspend fun selectFastestDownloadRoutes(
+    candidates: List<Pair<UpdateDownloadRoute, String>>,
+    probeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    probe: suspend (String) -> Boolean,
+): List<Pair<UpdateDownloadRoute, String>> {
+    if (candidates.size <= 1) return candidates
+    val winner = CompletableDeferred<Pair<UpdateDownloadRoute, String>?>()
+    val remaining = AtomicInteger(candidates.size)
+    val probeJob = SupervisorJob(coroutineContext[Job])
+    val probeScope = CoroutineScope(probeJob + probeDispatcher)
+    return try {
+        candidates.forEach { candidate ->
+            probeScope.launch {
+                val ok = try {
+                    probe(candidate.second)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    false
+                }
+                if (ok) {
+                    winner.complete(candidate)
+                } else if (remaining.decrementAndGet() == 0) {
+                    winner.complete(null)
+                }
+            }
+        }
+        val selected = winner.await()
+        if (selected == null) {
+            candidates
+        } else {
+            listOf(selected) + candidates.filter { it != selected }
+        }
+    } finally {
+        probeJob.cancel()
+    }
+}
+
+/**
  * 严格 HTTPS 传输连接器（参考 Duck-Detector-Refactoring 的 `openUpdateConnection`）：
  * 每一跳重定向都强制校验 HTTPS 且拒绝 URL 内嵌凭据，最多跟踪 5 次跳转。
  */
@@ -689,7 +852,9 @@ internal fun openSecureUpdateConnection(
     connectTimeoutMs: Int,
     readTimeoutMs: Int,
     userAgent: String = "XMillet-Android",
+    extraHeaders: Map<String, String> = emptyMap(),
     openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    onConnectionOpened: (HttpURLConnection) -> Unit = {},
     checkActive: () -> Unit = {},
 ): HttpURLConnection {
     var url = initialUrl
@@ -699,6 +864,7 @@ internal fun openSecureUpdateConnection(
             throw IOException("更新请求仅允许不带凭据的 HTTPS 地址")
         }
         val connection = openConnection(url)
+        onConnectionOpened(connection)
         var retained = false
         try {
             connection.requestMethod = "GET"
@@ -711,6 +877,9 @@ internal fun openSecureUpdateConnection(
             connection.setRequestProperty("Cache-Control", "no-cache, no-store")
             connection.setRequestProperty("Pragma", "no-cache")
             connection.setRequestProperty("User-Agent", userAgent)
+            for ((headerName, headerValue) in extraHeaders) {
+                connection.setRequestProperty(headerName, headerValue)
+            }
             if (url.host.equals("api.github.com", ignoreCase = true)) {
                 connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             }

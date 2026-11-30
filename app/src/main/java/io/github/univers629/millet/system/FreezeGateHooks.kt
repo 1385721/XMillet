@@ -20,6 +20,7 @@ import io.github.univers629.millet.core.ServiceRoleProtection
 import io.github.univers629.millet.core.StatsEventOrigin
 import io.github.univers629.millet.core.ThawGateVerdict
 import io.github.univers629.millet.core.UnifiedHookParam
+import io.github.univers629.millet.core.VersionGate
 import io.github.univers629.millet.core.XReflect
 
 /**
@@ -1262,6 +1263,47 @@ object FreezeGateHooks {
             param.result = null
             if (prefs.isLog) {
                 Logger.warn("系统侧拦截官方云墓碑白名单下发")
+            }
+        }
+    )
+
+    /**
+     * S43（fork 独有）：关闭 greezer 的 LaunchMode 批量冻结重试环（LM FZ/LM timeout THAW）。
+     *
+     * 上游 `AurogonImmobulusMode#triggerLaunchMode(String,int)` 在启动任意 app 时发 MSG105，
+     * 对 `mImmobulusTargetList` 里的系统/后台 app 批量冻结，3s 后 MSG106 全部解冻、再冻，
+     * 形成 3s 锯齿（天气/密码管理/cellbroadcast 等被动卷入）。该冻结走 `freezeAction` 的
+     * "launch_mode" 原因，与用户主动启动无关，且 `BLOCK_THAW` 等单 uid 策略拦不到批量路径。
+     *
+     * 本 hook 在入口短路 `triggerLaunchMode`，从源头阻止 LM 环。默认开启；
+     * 回滚开关 `persist.sys.xmillet.keep_launchmode=1` 时放行原方法（需重启 greczer 生效）。
+     * 副作用：取消"启动新 app 时顺带冻结其他后台 app"这一次要省电特性，不影响墓碑主机制。
+     */
+    fun buildS43KeepLaunchModeHook(): HookSpec = HookSpec(
+        id = "S43_KEEP_LAUNCHMODE",
+        name = "AurogonImmobulusMode#triggerLaunchMode",
+        targetClass = CLASS_AUROGON_MODE,
+        methodName = "triggerLaunchMode",
+        paramTypes = listOf(String::class.java, Int::class.javaPrimitiveType!!),
+        paramResolver = { _, clazz ->
+            clazz.declaredMethods
+                .firstOrNull { it.name == "triggerLaunchMode" && it.parameterCount == 2 }
+                ?.parameterTypes?.toList()
+        },
+        mode = HookMode.BEFORE,
+        successLog = "S43: 已挂载 triggerLaunchMode，LaunchMode 批量冻结环默认关闭",
+        failureHint = "S43: triggerLaunchMode 挂载失败（机型无此方法？LM 环仍会存在）",
+        before = { param ->
+            val keep = VersionGate.getSystemProperty("persist.sys.xmillet.keep_launchmode", "0")
+            if (keep == "1") {
+                if (PrefReader.systemPrefs.isLog) {
+                    Logger.info("S43: persist.sys.xmillet.keep_launchmode=1，放行 LaunchMode 原逻辑")
+                }
+                return@HookSpec
+            }
+            param.result = null
+            if (PrefReader.systemPrefs.isLog) {
+                Logger.warn("S43: 已关闭 greezer LaunchMode 批量冻结重试环（LM FZ/LM timeout THAW）")
             }
         }
     )

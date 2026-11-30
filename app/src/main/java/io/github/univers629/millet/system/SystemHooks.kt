@@ -47,6 +47,7 @@ import io.github.univers629.millet.ipc.SystemBinderService
  * - S34: DeviceIdleController#isUpcomingAlarmClock (before, 强制推进期间全状态短路)
  * - S41: AlarmManagerService#adjustIdleUntilTime (before, 强制深睡期间跳过提前唤醒裁切)
  * - S42: DeviceIdleController#updateActiveConstraintsLocked (after, 强制推进前置阶段清零阻塞约束计数)
+ * - S43: AurogonImmobulusMode#triggerLaunchMode (before, fork 独有，关闭 LM 批量冻结重试环；keep_launchmode prop 回滚)
  */
 object SystemHooks {
 
@@ -130,6 +131,7 @@ object SystemHooks {
         FreezeGateHooks.buildS31AurogonUpdateTargetListHook(classLoader),
         FreezeGateHooks.buildS32CloudFrozenWhiteListHook(),
         FreezeGateHooks.buildS33PolicyMakerAllowFreezeHook(),
+        FreezeGateHooks.buildS43KeepLaunchModeHook(),
         BroadcastAndDozeHooks.buildS9BroadcastSkipPolicyHook(),
         BroadcastAndDozeHooks.buildS10BroadcastQueueDeliverHook(),
         FreezeGateHooks.buildS24AllowBroadcastHook(),

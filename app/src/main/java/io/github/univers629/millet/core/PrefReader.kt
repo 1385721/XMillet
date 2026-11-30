@@ -219,7 +219,8 @@ object PrefReader {
                 "blockCloudDoze=${snapshot.blockCloudDozeWhitelist}, " +
                 "blockCloudFrozen=${snapshot.blockCloudFrozenWhitelist}, " +
                 "freezeStats=${snapshot.freezeStats}, freezeDualApp=${snapshot.freezeDualApp}, " +
-                "enableDoze=${snapshot.enableDoze}, whiteAppSet=${snapshot.whiteAppSet.size}, " +
+                "enableDoze=${snapshot.enableDoze}, " +
+                "whiteAppSet=${snapshot.whiteAppSet.size}, " +
                 "messageAppSet=${snapshot.messageAppSet.size}, ignoreNetworkWake=${snapshot.ignoreNetworkWakeSet.size}"
         )
     }

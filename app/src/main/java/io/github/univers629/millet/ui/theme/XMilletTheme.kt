@@ -40,6 +40,8 @@ import androidx.navigationevent.findViewTreeNavigationEventDispatcherOwner
 import androidx.navigationevent.setViewTreeNavigationEventDispatcherOwner
 import androidx.navigationevent.toNavigationEvent
 import io.github.univers629.millet.ui.model.TombSection
+import io.github.univers629.millet.ui.util.CardClickLock
+import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
@@ -90,6 +92,7 @@ class UiThemeState(private val prefs: SharedPreferences) {
         private const val KEY_PROGRESSIVE_BLUR = "ui_progressive_blur" // 顶栏/底栏渐进式模糊
         private const val KEY_TOMB_SECTIONS = "ui_tomb_sections"       // 墓碑统计页显示的板块
         private const val KEY_TOMB_SECTIONS_V2 = "ui_tomb_sections_v2" // 板块偏好迁移标记（新增「深睡归因」后置位）
+        private const val KEY_TOMB_SECTIONS_V3 = "ui_tomb_sections_v3" // 板块偏好迁移标记（补回「系统记录」后置位）
     }
 
     /**
@@ -131,6 +134,15 @@ class UiThemeState(private val prefs: SharedPreferences) {
             prefs.edit()
                 .putStringSet(KEY_TOMB_SECTIONS, next)
                 .putBoolean(KEY_TOMB_SECTIONS_V2, true)
+                .apply()
+        }
+        // 旧版本移除了该板块，已保存的集合可能缺少该 id：迁移时补回一次，之后以用户开关为准
+        if (!prefs.getBoolean(KEY_TOMB_SECTIONS_V3, false)) {
+            val next = tombSections + TombSection.NATIVE_RECORDS.id
+            tombSections = next
+            prefs.edit()
+                .putStringSet(KEY_TOMB_SECTIONS, next)
+                .putBoolean(KEY_TOMB_SECTIONS_V3, true)
                 .apply()
         }
     }
@@ -207,6 +219,26 @@ class UiThemeState(private val prefs: SharedPreferences) {
 
     var enableProgressiveBlur by mutableStateOf(prefs.getBoolean(KEY_PROGRESSIVE_BLUR, true))
         private set
+
+    /**
+     * 统一模糊档位：关闭 / 高斯 / 渐进。由 [enableBlur] 与 [enableProgressiveBlur] 两个持久化键推导，
+     * 写入统一走 [updateBlurMode]，保证界面各处读到的是同一个值。
+     */
+    val blurMode: BlurMode
+        get() = when {
+            !enableBlur -> BlurMode.Off
+            enableProgressiveBlur -> BlurMode.Progressive
+            else -> BlurMode.Gaussian
+        }
+
+    fun updateBlurMode(mode: BlurMode) {
+        enableBlur = mode.enabled
+        enableProgressiveBlur = mode.progressive
+        prefs.edit()
+            .putBoolean(KEY_ENABLE_BLUR, mode.enabled)
+            .putBoolean(KEY_PROGRESSIVE_BLUR, mode.progressive)
+            .apply()
+    }
 
     fun updateEnableProgressiveBlur(enabled: Boolean) {
         enableProgressiveBlur = enabled
@@ -338,6 +370,8 @@ fun XMilletMiuixTheme(
     val systemDark = isSystemInDarkTheme()
     val colorMode = themeState.effectiveColorMode
     val isDark = isInDarkTheme(colorMode, systemDark)
+    // 全局卡片点击锁：跳转与折叠动画期间忽略其它卡片点击，避免连点触发多次跳转。
+    val cardClickLock = remember { CardClickLock() }
 
     val dynamicSeedColor: Color? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (themeState.keyColor == 0) {
@@ -489,11 +523,13 @@ fun XMilletMiuixTheme(
         CompositionLocalProvider(
             LocalNavigationEventDispatcherOwner provides navOwner,
             LocalColorMode provides colorMode,
-            LocalEnableBlur provides themeState.enableBlur,
+            LocalBlurMode provides themeState.blurMode,
+            LocalCardClickLock provides cardClickLock,
+            LocalEnableBlur provides themeState.blurMode.enabled,
             LocalEnableFloatingBottomBar provides themeState.enableFloatingBottomBar,
             LocalEnableFloatingBottomBarBlur provides themeState.enableFloatingBottomBarBlur,
             LocalFloatingBottomBarStyle provides themeState.floatingBottomBarStyle,
-            LocalEnableProgressiveBlur provides themeState.enableProgressiveBlur,
+            LocalEnableProgressiveBlur provides themeState.blurMode.progressive,
         ) {
             content()
         }

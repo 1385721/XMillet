@@ -70,6 +70,38 @@ class FreezeStatsRecorderTest {
         assertEquals(WakeCategory.SCREEN_ON, FreezeReasonClassifier.classifyWakeCategory("screen on-thawAll"))
         assertEquals(WakeCategory.CHARGING, FreezeReasonClassifier.classifyWakeCategory("battery charging"))
         assertEquals(WakeCategory.OTHER, FreezeReasonClassifier.classifyWakeCategory("IMMOBULUS"))
+
+        // HyperOS 4 snake_case classification parity
+        assertTrue(FreezeReasonClassifier.isToFrontReason("activity_start"))
+        assertTrue(FreezeReasonClassifier.isToFrontReason("activity_front"))
+        assertTrue(FreezeReasonClassifier.isToFrontReason("activity_resume"))
+        assertTrue(FreezeReasonClassifier.isToFrontReason("fg_activity"))
+        assertTrue(FreezeReasonClassifier.isToFrontReason("multitask"))
+        assertFalse(FreezeReasonClassifier.isToFrontReason("freeform_mode"))
+        assertFalse(FreezeReasonClassifier.isToFrontReason("smallw"))
+        assertFalse(FreezeReasonClassifier.isToFrontReason("focus"))
+        assertTrue(FreezeReasonClassifier.isUserOpenReason("freeform_mode"))
+        assertTrue(FreezeReasonClassifier.isUserOpenReason("smallw"))
+        assertTrue(FreezeReasonClassifier.isUserOpenReason("focus"))
+        assertFalse(FreezeReasonClassifier.isToFrontReason("pending_notify"))
+
+        assertTrue(FreezeReasonClassifier.isNetworkWakeReason("packet"))
+        assertTrue(FreezeReasonClassifier.isNetworkWakeReason("signal_iso"))
+        assertTrue(FreezeReasonClassifier.isNetworkWakeReason("signal_other9"))
+        assertTrue(FreezeReasonClassifier.isNetworkWakeReason("network_connect"))
+        assertTrue(FreezeReasonClassifier.isSyncBinderThawReason("sync_binder0"))
+        assertTrue(FreezeReasonClassifier.isSyncBinderThawReason("check_binder"))
+
+        assertEquals(WakeCategory.USER_OPEN, FreezeReasonClassifier.classifyWakeCategory("activity_front"))
+        assertEquals(WakeCategory.USER_OPEN, FreezeReasonClassifier.classifyWakeCategory("multitask"))
+        assertEquals(WakeCategory.LAUNCH_MODE, FreezeReasonClassifier.classifyWakeCategory("launch_mode"))
+        assertEquals(WakeCategory.NETWORK, FreezeReasonClassifier.classifyWakeCategory("packet"))
+        assertEquals(WakeCategory.NETWORK, FreezeReasonClassifier.classifyWakeCategory("signal_other9"))
+        assertEquals(WakeCategory.BINDER, FreezeReasonClassifier.classifyWakeCategory("sync_binder0"))
+        assertEquals(WakeCategory.BINDER, FreezeReasonClassifier.classifyWakeCategory("fg_important"))
+        assertEquals(WakeCategory.BROADCAST, FreezeReasonClassifier.classifyWakeCategory("pending_notify"))
+        assertEquals(WakeCategory.SCREEN_ON, FreezeReasonClassifier.classifyWakeCategory("screen_on"))
+        assertEquals(WakeCategory.OTHER, FreezeReasonClassifier.classifyWakeCategory("immobulus"))
     }
 
     @Test
@@ -969,5 +1001,45 @@ class FreezeStatsRecorderTest {
         elapsedMs += 10_000L
         assertEquals(0, engine.backfillBootDozeIntervals(intervals, nowWallMs = nowMs, nowElapsedMs = elapsedMs))
         assertEquals(0, engine.buildSnapshot(StatsWindow.TODAY).dozeSummary.sessionCount)
+    }
+
+    @Test
+    fun `doze session exit resolves and persists package names for never-frozen top uids`() {
+        val storage = File(tempFolder.root, "doze-top-pkg.v1")
+        var nowMs = millisAt(2026, 11, 27, 3, 0)
+        var elapsedMs = 200_000L
+        var cpuMap = mapOf(10335 to 100L)
+        val engine = FreezeStatsEngine(
+            storageFile = storage,
+            zoneId = testZone,
+            clock = { nowMs },
+            elapsedClock = { elapsedMs },
+            enabledProvider = { true },
+            packageResolver = { uid -> if (uid == 10335) "com.ss.android.ugc.trill" else null },
+        )
+
+        engine.onDozeStateObserved(
+            state = 5,
+            wallMs = nowMs,
+            elapsedMs = elapsedMs,
+            batteryPct = 80,
+            isPlugged = false,
+            cpuSnapshotProvider = { io.github.univers629.millet.core.CpuStatSource.PROC_UID_STAT to cpuMap },
+        )
+        nowMs += 90_000L
+        elapsedMs += 90_000L
+        cpuMap = mapOf(10335 to 2_100L)
+        engine.onDozeStateObserved(
+            state = 0,
+            wallMs = nowMs,
+            elapsedMs = elapsedMs,
+            batteryPct = 80,
+            isPlugged = false,
+            cpuSnapshotProvider = { io.github.univers629.millet.core.CpuStatSource.PROC_UID_STAT to cpuMap },
+        )
+
+        assertTrue(storage.exists())
+        val persisted = storage.readText()
+        assertTrue(persisted.contains("10335,com.ss.android.ugc.trill,2000,1"))
     }
 }

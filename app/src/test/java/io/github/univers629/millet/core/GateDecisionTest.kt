@@ -263,6 +263,94 @@ class GateDecisionTest {
     }
 
     @Test
+    fun `decideThaw allows HyperOS 4 snake_case and multitask foreground thaws under blockThaw`() {
+        val prefs = PrefsSnapshot(
+            forceFreezeSet = setOf("com.example.app"),
+            blockThawSet = setOf("com.example.app"),
+            forbidSyncBinderSet = setOf("com.example.app"),
+            ignoreNetworkWakeSet = setOf("com.example.app"),
+            disableCharge = true,
+            disableScreenOnThaw = true,
+        )
+        val ctx = AppGateContext(10250, "com.example.app", isUidFrozen = { true })
+
+        val userOpenReasons = listOf(
+            "activity_start",
+            "activity_front",
+            "activity_resume",
+            "fg_activity",
+            "freeform_mode",
+            "FreeformMode",
+            "multitask",
+            "Multitask",
+            "smallw",
+            "small_win",
+            "focus",
+            "ui_bar",
+            "process_start",
+            "process start",
+            "display_on",
+            "Display_On",
+            "VirtualDisplay",
+            "carwith_cast",
+            "app_function",
+            "keycode",
+        )
+        for (reason in userOpenReasons) {
+            assertEquals(
+                "Expected USER_OPEN for reason=$reason",
+                ThawGateVerdict.Allow(ThawAllowReason.USER_OPEN),
+                GateDecision.decideThaw(ctx, reason, prefs),
+            )
+        }
+
+        // HyperOS 4 snake_case sync binder and network wake still hit dedicated rules.
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.FORBID_SYNC_BINDER),
+            GateDecision.decideThaw(ctx, "sync_binder0", prefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.FORBID_SYNC_BINDER),
+            GateDecision.decideThaw(ctx, "check_binder", prefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.IGNORE_NETWORK),
+            GateDecision.decideThaw(ctx, "packet", prefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.IGNORE_NETWORK),
+            GateDecision.decideThaw(ctx, "signal_other9", prefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.IGNORE_NETWORK),
+            GateDecision.decideThaw(ctx, "network_connect", prefs),
+        )
+
+        // Pure blockThaw still suppresses background wakes while allowing foreground binder / same_uid.
+        val blockOnlyPrefs = PrefsSnapshot(blockThawSet = setOf("com.example.app"))
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "fg_important", blockOnlyPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "same_uid", blockOnlyPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "sync_binder0", blockOnlyPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW),
+            GateDecision.decideThaw(ctx, "execute_service", blockOnlyPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW),
+            GateDecision.decideThaw(ctx, "mipush", blockOnlyPrefs),
+        )
+    }
+
+    @Test
     fun `decideFreeze and decideThaw isolate dual app user 999`() {
         val prefs = PrefsSnapshot(
             whiteAppSet = setOf("com.example.app"),
@@ -306,5 +394,87 @@ class GateDecisionTest {
                 prefs,
             ),
         )
+    }
+
+    @Test
+    fun `decideScreenOnThawExempt allows wallpaper, autofill, foreground binder and unrestricted widgets`() {
+        val prefs = PrefsSnapshot(
+            disableScreenOnThaw = true,
+            blockThawSet = setOf("com.example.blocked.widget"),
+            forceFreezeSet = setOf("com.example.forced.widget"),
+        )
+
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.SCREEN_ON_EXEMPT),
+            GateDecision.decideThaw(
+                AppGateContext(10301, "io.wallpaperengine.weclient", isUidFrozen = { true }, isActiveLiveWallpaper = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.SCREEN_ON_EXEMPT),
+            GateDecision.decideThaw(
+                AppGateContext(10302, "com.x8bit.bitwarden", isUidFrozen = { true }, isActiveAutofillService = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.SCREEN_ON_EXEMPT),
+            GateDecision.decideThaw(
+                AppGateContext(10303, "com.example.helper", isUidFrozen = { true }, isForegroundBinderBound = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.SCREEN_ON_EXEMPT),
+            GateDecision.decideThaw(
+                AppGateContext(10304, "com.example.weather", isUidFrozen = { true }, isWidgetApp = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+
+        // 显式加入 blockThawSet 或 forceFreezeSet 的桌面小组件仍遵守用户压制策略。
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.NO_SCREEN_ON_THAW),
+            GateDecision.decideThaw(
+                AppGateContext(10305, "com.example.blocked.widget", isUidFrozen = { true }, isWidgetApp = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.NO_SCREEN_ON_THAW),
+            GateDecision.decideThaw(
+                AppGateContext(10306, "com.example.forced.widget", isUidFrozen = { true }, isWidgetApp = { true }),
+                "screen on",
+                prefs,
+            ),
+        )
+    }
+
+    @Test
+    fun `screen-on exemption probes are not evaluated on freeze or non-screen-on thaw paths`() {
+        var probesCalled = 0
+        val prefs = PrefsSnapshot(disableScreenOnThaw = true, disableCharge = true)
+        val ctx = AppGateContext(
+            uid = 10310,
+            packageName = "com.example.app",
+            isUidFrozen = { true },
+            isActiveLiveWallpaper = { probesCalled++; true },
+            isActiveAutofillService = { probesCalled++; true },
+            isForegroundBinderBound = { probesCalled++; true },
+            isWidgetApp = { probesCalled++; true },
+        )
+
+        assertEquals(GateReason.ALLOW_FREEZE, GateDecision.decideFreeze(ctx, prefs, checkFgs = true))
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.NO_CHARGE_THAW),
+            GateDecision.decideThaw(ctx, "CHARGE_CHANGE", prefs),
+        )
+        assertEquals(0, probesCalled)
     }
 }

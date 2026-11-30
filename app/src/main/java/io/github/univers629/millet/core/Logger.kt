@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.util.Log
+import java.io.File
 import java.util.Locale
 
 /**
@@ -92,6 +93,39 @@ object Logger {
             ioThread = null
         }
         thread?.quitSafely()
+    }
+
+    /**
+     * 清理 `/data/system/XMillet/` 目录（fork 无日志落盘，故只删磁盘残留，
+     * 不触碰本地 writer / 轮转 / 降级状态，也不退出 IO 线程）。
+     *
+     * @param pauseLocalWrite 保留签名以兼容上游调用方；fork 不落盘，无实际意义。
+     * @param permanentDisable 同上。
+     * @return 实际删除的文件数。
+     */
+    fun suspendLocalWriteAndDeleteDir(
+        pauseLocalWrite: Boolean,
+        permanentDisable: Boolean = false,
+    ): Int {
+        return deleteLocalDirRecursively(File(LOCAL_LOG_DIR))
+    }
+
+    /** 递归删除目录及内部文件，返回删除的文件数（目录本身不计入）。 */
+    internal fun deleteLocalDirRecursively(dir: File): Int {
+        if (!dir.exists()) return 0
+        var deleted = 0
+        val children = dir.listFiles()
+        if (children != null) {
+            for (child in children) {
+                deleted += if (child.isDirectory) {
+                    deleteLocalDirRecursively(child)
+                } else {
+                    if (child.delete()) 1 else 0
+                }
+            }
+        }
+        dir.delete()
+        return deleted
     }
 
     private fun currentSnapshot(): PrefsSnapshot {

@@ -12,7 +12,6 @@ import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
 import io.github.univers629.millet.core.InterceptRule
 import io.github.univers629.millet.core.Logger
-import io.github.univers629.millet.core.NoRestrictSync
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
@@ -141,19 +140,14 @@ object FreezeGateHooks {
             if (ctx != null) {
                 BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx)
                 FreezeStatsRecorder.registerScreenReceiver(ctx)
+                ModuleCleanupManager.registerUninstallReceiver(ctx)
             }
 
             // Greeze 刚就绪：把「强制冻结」名单真正推下去（澎湃 3.0 没有 MilletPolicy 后唯一的下发通道）
             ForceFreezeBridge.applyAsync(force = true)
 
-            // 同时把白名单同步进系统免冻结名单，开机后 millet 内核侧就不会再冻结这些应用
-            val syncCtx = ctx
-            Thread(
-                {
-                    NoRestrictSync.sync(syncCtx, PrefReader.activePrefs().whiteAppSet)
-                },
-                "XMillet-NoRestrictSync"
-            ).start()
+            // 一次性回收旧版本写入的 xmillet_no_restrict_written 及对应系统键；无旧键时直接返回
+            ModuleCleanupManager.scheduleLegacyMigration(ctx)
         }
     )
 
@@ -189,12 +183,19 @@ object FreezeGateHooks {
         }
     )
 
-    private fun buildSystemGateContext(uid: Int, pkg: String?): AppGateContext = AppGateContext(
+    private fun buildSystemGateContext(
+        uid: Int,
+        pkg: String?,
+        includeGreezeLiveForeground: Boolean = false,
+    ): AppGateContext = AppGateContext(
         uid = uid,
         packageName = pkg,
         isGreezeReady = SystemState.isGreezeReady,
         isUidFrozen = { SystemState.isUidFrozen(uid) },
-        isCurrentlyForeground = { SystemState.isPackageCurrentlyForeground(pkg) },
+        isCurrentlyForeground = {
+            SystemState.isPackageCurrentlyForeground(pkg) ||
+                (includeGreezeLiveForeground && SystemState.isUidGreezeForegroundForThaw(uid))
+        },
         serviceRoleProvider = {
             if (pkg.isNullOrEmpty()) {
                 ServiceRoleProtection.NONE
@@ -203,10 +204,20 @@ object FreezeGateHooks {
             }
         },
         hasForegroundService = { SystemState.checkAppFgService(uid) },
+        isActiveLiveWallpaper = { SystemState.isActiveLiveWallpaper(uid, pkg) },
+        isActiveAutofillService = {
+            !pkg.isNullOrEmpty() && ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, pkg, uid)
+        },
+        isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
+        isWidgetApp = { SystemState.isWidgetApp(uid, pkg) },
     )
 
     private fun thawInterceptRule(uid: Int, pkg: String?, reason: String, prefs: PrefsSnapshot): InterceptRule? =
-        (GateDecision.decideThaw(buildSystemGateContext(uid, pkg), reason, prefs) as? ThawGateVerdict.Intercept)?.rule
+        (GateDecision.decideThaw(
+            buildSystemGateContext(uid, pkg, includeGreezeLiveForeground = true),
+            reason,
+            prefs,
+        ) as? ThawGateVerdict.Intercept)?.rule
 
     private fun recordThawIntercept(uid: Int, pkg: String?, reason: String, rule: InterceptRule, prefs: PrefsSnapshot) {
         if (prefs.freezeStats) FreezeStatsRecorder.recordIntercept(uid, rule, reason, pkg)
@@ -598,8 +609,8 @@ object FreezeGateHooks {
                 val processName = resolveProcessNameByPid(pid) ?: "pid:$pid"
                 SystemState.recordPidFreezeState(uid, pid, frozen = false, reason = reason)
                 if (!processName.contains("com.google.android.webview") &&
-                    reason != "LAUNCH_MODE" &&
-                    reason != "IMMOBULUS"
+                    !reason.equals("LAUNCH_MODE", ignoreCase = true) &&
+                    !reason.equals("IMMOBULUS", ignoreCase = true)
                 ) {
                     val (frozenCount, totalCount, mapSnapshot) = SystemState.getUidFreezeSummary(uid)
                     Logger.alwaysInfo(
@@ -658,8 +669,12 @@ object FreezeGateHooks {
             beginStats(param, uids.toList(), reason, freeze = false)
             val kept = ArrayList<Int>(uids.size)
             val blocked = ArrayList<Pair<Int, InterceptRule>>()
+            val updateLastToFront = uids.size == 1 && SystemState.isGreezeReady && isToFrontReason(reason)
             for (uid in uids) {
                 val pkg = SystemState.getPackageNameForUid(uid)
+                if (updateLastToFront && !pkg.isNullOrEmpty()) {
+                    SystemState.lastToFrontPackage = pkg
+                }
                 val rule = thawInterceptRule(uid, pkg, reason, prefs)
                 if (rule == null) kept.add(uid) else blocked.add(uid to rule)
             }

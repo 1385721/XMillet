@@ -12,9 +12,12 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.ConditionalDozeLifecycle
+import io.github.univers629.millet.core.DozeDiagnostics
+import io.github.univers629.millet.core.DozeLiveState
 import io.github.univers629.millet.core.XReflect
 import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookMode
@@ -25,6 +28,7 @@ import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.VersionGate
+import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 
@@ -47,6 +51,8 @@ object BroadcastAndDozeHooks {
     private const val CLASS_BROADCAST_FILTER = "com.android.server.am.BroadcastFilter"
     private const val CLASS_DEVICE_IDLE_CONTROLLER = "com.android.server.DeviceIdleController"
     private const val CLASS_DEVICE_IDLE_SHELL = "com.android.server.DeviceIdleController\$Shell"
+    private const val CLASS_ALARM_MANAGER_SERVICE = "com.android.server.alarm.AlarmManagerService"
+    private const val CLASS_ALARM = "com.android.server.alarm.Alarm"
 
     private const val REASON_XMILLET_FORCE = "XMilletForce"
     private const val REASON_XMILLET_SKIP = "XMilletSkip"
@@ -66,6 +72,7 @@ object BroadcastAndDozeHooks {
     private const val DOZE_SCHEDULE_DELAY_MS = 10_000L
 
     private const val SKIP_FROZEN_BROADCAST_REASON = "Skip frozen process by XMillet"
+    private const val ACTION_WALLPAPER_CHANGED = "android.intent.action.WALLPAPER_CHANGED"
 
     /** DeviceIdleController$Shell 实例缓存（用于执行深度睡眠 shell 指令） */
     @Volatile
@@ -75,6 +82,9 @@ object BroadcastAndDozeHooks {
     private val dozeLifecycle = ConditionalDozeLifecycle()
     private var deepDozeAlarmListener: AlarmManager.OnAlarmListener? = null
     private var deepDozeAlarmToken: Long? = null
+
+    private const val MAX_SCREEN_RECEIVER_RETRY = 3
+    private const val BASE_SCREEN_RECEIVER_RETRY_DELAY_MS = 1_000L
 
     private val receiverLifecycleLock = Any()
 
@@ -86,6 +96,9 @@ object BroadcastAndDozeHooks {
 
     @Volatile
     private var screenReceiverRegistered: Boolean = false
+
+    private var screenReceiverRetryAttempt: Int = 0
+    private var screenRetryHandler: Handler? = null
 
     @Volatile
     private var batteryReceiverContext: Context? = null
@@ -145,6 +158,7 @@ object BroadcastAndDozeHooks {
         val batCtx: Context?
         val wasBatRegistered: Boolean
         synchronized(receiverLifecycleLock) {
+            cancelScreenReceiverRetryLocked()
             screenCtx = screenReceiverContext
             scrReceiver = screenReceiver
             screenReceiver = null
@@ -191,10 +205,19 @@ object BroadcastAndDozeHooks {
         }
     }
 
+    private fun extractBroadcastAction(broadcastRecord: Any?): String? {
+        if (broadcastRecord == null) return null
+        return try {
+            (XReflect.getObjectField(broadcastRecord, "intent") as? Intent)?.action
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
      * S9（PA(1)）：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, BroadcastFilter)
      * 门控：`SDK_INT > 33`（Android 14+ 新广播管线）。
-     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串。
+     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）。
      */
     fun buildS9BroadcastSkipPolicyHook(): HookSpec = HookSpec(
         id = "S9",
@@ -247,6 +270,11 @@ object BroadcastAndDozeHooks {
                 return@HookSpec param.invokeOriginal()
             }
 
+            val action = extractBroadcastAction(param.args.getOrNull(0))
+            if (!HookDecisions.shouldSkipFrozenBroadcast(action)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
             if (prefs.isLog) {
                 val now = android.os.SystemClock.uptimeMillis()
                 val last = skipBroadcastLogAt[procState.processName]
@@ -262,6 +290,10 @@ object BroadcastAndDozeHooks {
     /**
      * S10（PA(0)）：BroadcastQueue#deliverToRegisteredReceiverLocked(BroadcastRecord, BroadcastFilter, boolean, int)
      * 门控：`SDK_INT <= 33`（Android 13 旧广播管线，与 S9 严格二选一安装）。
+     *
+     * 对冻结中的非系统、非白名单应用在投递瞬间临时置空 `receiverList.app` 以跳过派发，
+     * 并在 `finally` 中恢复原引用，避免进程解冻后动态广播接收器永久失效；
+     * 核心网络状态广播不拦截，直接交回系统原路径。
      */
     fun buildS10BroadcastQueueDeliverHook(): HookSpec = HookSpec(
         id = "S10",
@@ -306,21 +338,23 @@ object BroadcastAndDozeHooks {
             }
 
             procState.lock.lock()
+            var clearedReceiverApp = false
             try {
                 if (SystemState.greezeService != null && SystemState.isUidFrozen(procState.uid)) {
-                    XReflect.setObjectField(receiverList, "app", null)
-                    if (prefs.isLog) {
-                        val action = try {
-                            val intent = XReflect.getObjectField(broadcastRecord, "intent") as? Intent
-                            intent?.action ?: "unknown"
-                        } catch (_: Throwable) {
-                            "unknown"
+                    val action = extractBroadcastAction(broadcastRecord)
+                    if (HookDecisions.shouldSkipFrozenBroadcast(action)) {
+                        XReflect.setObjectField(receiverList, "app", null)
+                        clearedReceiverApp = true
+                        if (prefs.isLog) {
+                            Logger.info("屏蔽进程[${procState.processName}]冻结时收到的广播[${action ?: "unknown"}]")
                         }
-                        Logger.info("屏蔽进程[${procState.processName}]冻结时收到的广播[$action]")
                     }
                 }
                 param.invokeOriginal()
             } finally {
+                if (clearedReceiverApp) {
+                    runCatching { XReflect.setObjectField(receiverList, "app", appProcessRecord) }
+                }
                 procState.lock.unlock()
             }
         }
@@ -424,17 +458,37 @@ object BroadcastAndDozeHooks {
                 val state = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
                 val reason = (param.args.getOrNull(1) as? String) ?: ""
                 if (state == 2 && reason != REASON_XMILLET_FORCE) {
-                    param.args[0] = 6
                     val controller = SystemState.deviceIdleController ?: param.thisObject
+                    val forced = controller?.let {
+                        runCatching { XReflect.getObjectField(it, "mForceIdle") as? Boolean }.getOrNull()
+                    }
+                    val targetState = HookDecisions.skipIdlePendingTargetState(forced)
+                    param.args[0] = targetState
                     if (controller != null) {
                         try {
                             XReflect.callMethod(controller, "resetIdleManagementLocked")
                         } catch (_: Throwable) {
                         }
+                        if (targetState == STATE_IDLE_MAINTENANCE) {
+                            runCatching {
+                                val constants = XReflect.getObjectField(controller, "mConstants")
+                                if (constants != null) {
+                                    val idleTimeout = (XReflect.getObjectField(constants, "IDLE_TIMEOUT") as? Long) ?: 0L
+                                    val pendingTimeout =
+                                        (XReflect.getObjectField(constants, "IDLE_PENDING_TIMEOUT") as? Long) ?: 0L
+                                    if (idleTimeout > 0L) {
+                                        XReflect.setObjectField(controller, "mNextIdleDelay", idleTimeout)
+                                    }
+                                    if (pendingTimeout > 0L) {
+                                        XReflect.setObjectField(controller, "mNextIdlePendingDelay", pendingTimeout)
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (prefs.dozeLog) {
                         param.args[1] = REASON_XMILLET_SKIP
-                        Logger.doze(Logger.Level.INFO, "[Doze]:状态IDLE_PENDING,跳过其他进入IDLE")
+                        Logger.doze(Logger.Level.INFO, "[Doze]:状态IDLE_PENDING,跳过其他进入IDLE target=$targetState")
                     }
                 }
             }
@@ -478,14 +532,11 @@ object BroadcastAndDozeHooks {
     /**
      * S34：DeviceIdleController#isUpcomingAlarmClock()
      *
-     * OS4 在 QUICK_DOZE_DELAY(7) 下自锁：`stepIdleStateLocked` 开头只要判定「30 分钟内有一次
-     * 从 idle 唤醒的闹钟」则先 `becomeActiveLocked("alarm")` 再 `becomeInactiveIfAppropriateLocked()`，
-     * 而后者在 QuickDoze 打开时再把状态推回 7，`force-idle deep` 的推进循环无法前进，
-     * 最后以 `Unable to go deep idle; stopped at QUICK_DOZE_DELAY` 失败退出。
-     *
-     * 强制进入深睡是本模块的明确意图，此时跳过「让闹钟先响」这条保护，状态机才能从 7 走到 IDLE(5)。
-     * 只在 `mForceIdle == true` 且状态为 7 时短路，其余路径保持 ROM 原样（该判定还决定闹钟重排时间，
-     * 短路后按 QUICK_DOZE_DELAY_TIMEOUT 重排，不影响其他行为）。
+     * `stepIdleStateLocked` 在检测到 `MIN_TIME_TO_ALARM` 窗口内存在 `FLAG_WAKE_FROM_IDLE` 闹钟时
+     * 会调用 `becomeActiveLocked("alarm")` 并重进 `becomeInactiveIfAppropriateLocked()`，中断强制深睡。
+     * 强制推进期间（`mForceIdle == true`）全状态短路为 false，避免推进循环在中间态回弹死锁；
+     * 系统闹钟自身携带 `FLAG_WAKE_FROM_IDLE`，在深睡状态下仍由 `AlarmManagerService` 准时触发。
+     * 非强制路径保持 ROM 原逻辑。
      */
     fun buildS34DeviceIdleUpcomingAlarmHook(): HookSpec = HookSpec(
         id = "S34",
@@ -501,7 +552,6 @@ object BroadcastAndDozeHooks {
             val forced = runCatching {
                 XReflect.getObjectField(controller, "mForceIdle") as? Boolean
             }.getOrNull()
-            // 只在「强制推进 + 卡在 QUICK_DOZE_DELAY」时短路，其余路径保持 ROM 原行为。
             val state = runCatching {
                 XReflect.getIntField(controller, "mState").takeIf { it in 0..7 }
             }.getOrNull()
@@ -509,6 +559,71 @@ object BroadcastAndDozeHooks {
             param.result = false
             if (PrefReader.systemPrefs.dozeLog) {
                 Logger.doze(Logger.Level.INFO, "[Doze]:强制推进时跳过即将到来的闹钟判定 state=$state")
+            }
+        }
+    )
+
+    /**
+     * S41：AlarmManagerService#adjustIdleUntilTime(Alarm)
+     *
+     * 强制深睡期间跳过 `AlarmManagerService` 对 `FLAG_IDLE_UNTIL` 的提前唤醒裁切，
+     * 避免距系统闹钟不足 2～15 分钟时刚进 `IDLE(5)` 即被拉入 `IDLE_MAINTENANCE(6)`。
+     * 系统闹钟本身的触发不受 `mPendingIdleUntil` 推迟，仍准时响铃。
+     */
+    fun buildS41AlarmAdjustIdleUntilHook(): HookSpec = HookSpec(
+        id = "S41_ALARM_ADJUST_IDLE_UNTIL",
+        name = "AlarmManagerService#adjustIdleUntilTime",
+        targetClass = CLASS_ALARM_MANAGER_SERVICE,
+        methodName = "adjustIdleUntilTime",
+        paramTypes = listOf(CLASS_ALARM),
+        mode = HookMode.BEFORE,
+        successLog = "Doze 闹钟提前唤醒裁切拦截成功",
+        before = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val alarm = param.args.getOrNull(0) ?: return@HookSpec
+            val flags = runCatching { XReflect.getIntField(alarm, "flags") }.getOrNull()
+            val forced = controllerBoolean("mForceIdle")
+            if (!HookDecisions.bypassAlarmIdleUntilFuzz(forced, PrefReader.systemPrefs.enableDoze, flags)) {
+                return@HookSpec
+            }
+            val restored = runCatching {
+                XReflect.callMethod(param.thisObject, "restoreRequestedTime", alarm) as? Boolean
+            }.getOrDefault(false)
+            param.result = restored
+            if (PrefReader.systemPrefs.dozeLog) {
+                Logger.doze(Logger.Level.INFO, "[Doze]:强制深睡期间跳过 AlarmManager 提前唤醒裁切")
+            }
+        }
+    )
+
+    /**
+     * S42：DeviceIdleController#updateActiveConstraintsLocked()
+     *
+     * 强制推进经过 `INACTIVE`～`LOCATING` 阶段时清零 `mNumBlockingConstraints`，
+     * 避免无运动传感器分支中的约束判断中断 `force-idle deep`。
+     */
+    fun buildS42DeviceIdleConstraintsHook(): HookSpec = HookSpec(
+        id = "S42_DOZE_CONSTRAINTS",
+        name = "DeviceIdleController#updateActiveConstraintsLocked",
+        targetClass = CLASS_DEVICE_IDLE_CONTROLLER,
+        methodName = "updateActiveConstraintsLocked",
+        paramTypes = emptyList(),
+        mode = HookMode.AFTER,
+        successLog = "Doze 阻塞约束放行点注册成功",
+        after = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val controller = param.thisObject ?: SystemState.deviceIdleController ?: return@HookSpec
+            val forced = runCatching {
+                XReflect.getObjectField(controller, "mForceIdle") as? Boolean
+            }.getOrNull()
+            val state = runCatching {
+                XReflect.getIntField(controller, "mState").takeIf { it in 0..7 }
+            }.getOrNull()
+            if (!HookDecisions.clearBlockingConstraintsWhileForced(forced, PrefReader.systemPrefs.enableDoze, state)) {
+                return@HookSpec
+            }
+            runCatching {
+                XReflect.setIntField(controller, "mNumBlockingConstraints", 0)
             }
         }
     )
@@ -596,6 +711,44 @@ object BroadcastAndDozeHooks {
     )
 
     /**
+     * S40：DeviceIdleController#addEvent(int cmd, String reason)
+     *
+     * `stepIdleStateLocked`（S39）在部分 ROM 上被 `dex2oat` 内联或方法体过大而无法稳定重装，进入深睡与
+     * 维护切换仍可能漏观测。`addEvent` 是状态机每记录一次迁移都会调用的 5 条指令私有方法，直接读取
+     * 其命令码即可拿到 ROM 自己认可的深度事件：
+     *
+     * - `EVENT_DEEP_IDLE(4)` → `IDLE(5)` 进入或维护结束
+     * - `EVENT_DEEP_MAINTENANCE(5)` → `IDLE_MAINTENANCE(6)` 维护开始
+     * - `EVENT_NORMAL(1)` → 回到 `ACTIVE(0)`，深度会话结束
+     *
+     * 浅睡事件（`EVENT_LIGHT_IDLE` / `EVENT_LIGHT_MAINTENANCE`）不参与深度统计，直接忽略，
+     * 避免浅睡维护把深度会话提前截断。
+     */
+    fun buildS40DeviceIdleEventHook(): HookSpec = HookSpec(
+        id = "S40_DOZE_EVENT",
+        name = "DeviceIdleController#addEvent",
+        targetClass = CLASS_DEVICE_IDLE_CONTROLLER,
+        methodName = "addEvent",
+        paramTypes = listOf(Int::class.javaPrimitiveType!!, String::class.java),
+        mode = HookMode.AFTER,
+        successLog = "Doze 事件记录点订阅成功",
+        after = { param ->
+            val cmd = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
+            val state = HookDecisions.dozeEventToState(cmd) ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.freezeStats || !SystemState.isGreezeReady) return@HookSpec
+            if (param.thisObject != null && SystemState.deviceIdleController == null) {
+                SystemState.deviceIdleController = param.thisObject
+            }
+            val wallMs = System.currentTimeMillis()
+            val elapsedMs = SystemClock.elapsedRealtime()
+            Logger.postIoTask {
+                FreezeStatsRecorder.onDozeStateObserved(state, wallMs, elapsedMs)
+            }
+        }
+    )
+
+    /**
      * 从 `system_server` 内存中的 `DeviceIdleController` 事件环形缓冲区（`mEventCmds`/`mEventTimes`）
      * 按需提取本次开机以来已结束的深度睡眠区间；零轮询、零 Root，仅在查询统计快照时按需读取。
      */
@@ -671,6 +824,38 @@ object BroadcastAndDozeHooks {
         XReflect.getObjectField(SystemState.deviceIdleController, field) as? Boolean
     }.getOrNull()
 
+    /**
+     * 当前 Doze 状态机的实时快照，供环境检查页显示「此刻为什么进不去深睡」。
+     *
+     * 编码格式见 [DozeLiveState.encode]；控制器未捕获或读取失败时返回空串，
+     * 界面按「未知」处理，不会把读取失败误报成「已进入深睡」。
+     */
+    fun describeLiveDoze(): String {
+        val controller = SystemState.deviceIdleController ?: return ""
+        return runCatching {
+            DozeLiveState(
+                state = XReflect.getIntField(controller, "mState"),
+                forced = controllerBoolean("mForceIdle") == true,
+                charging = controllerBoolean("mCharging") == true,
+                screenOn = controllerBoolean("mScreenOn") == true,
+                blockingConstraints = XReflect.getIntField(controller, "mNumBlockingConstraints"),
+                blockerNames = activeConstraintNames(controller),
+            ).encode()
+        }.onFailure { Logger.debug("Doze 实时状态读取失败 ${it.javaClass.simpleName}") }
+            .getOrDefault("")
+    }
+
+    /** 正在生效的约束名（active=true），最多取前 4 个，避免提示过长。 */
+    private fun activeConstraintNames(controller: Any): List<String> {
+        val map = XReflect.getObjectField(controller, "mConstraints") as? Map<*, *> ?: return emptyList()
+        return map.values.mapNotNull { tracker ->
+            if (tracker == null) return@mapNotNull null
+            val active = runCatching { XReflect.getObjectField(tracker, "active") as? Boolean }.getOrNull()
+            if (active != true) return@mapNotNull null
+            runCatching { XReflect.getObjectField(tracker, "name") as? String }.getOrNull()
+        }.filter { it.isNotBlank() }.distinct().take(4)
+    }
+
     private fun queryDozeEnabled(): Boolean {
         if (!PrefReader.systemPrefs.enableDoze) return false
         return runCatching {
@@ -721,7 +906,8 @@ object BroadcastAndDozeHooks {
         if (listener != null) {
             runCatching {
                 val ctx = screenReceiverContext ?: SystemState.systemContext
-                ctx?.getSystemService(AlarmManager::class.java)?.cancel(listener)
+                val am = ctx?.getSystemService(AlarmManager::class.java)
+                am?.cancel(listener)
             }
         }
     }
@@ -739,13 +925,23 @@ object BroadcastAndDozeHooks {
      * 身份 step 推进到 IDLE，再补一次 force-idle 只登记强制标记（该路径不推进状态机，不会被拦截）。
      */
     private fun enterDeepDozeLocked(): Boolean {
+        val attemptWall = System.currentTimeMillis()
+        DozeDiagnostics.onAttempt(attemptWall)
         val (code, out) = execIdleShellCommand("force-idle", "deep")
-        if (code == 0) return true
+        if (code == 0) {
+            DozeDiagnostics.onSuccess(System.currentTimeMillis())
+            return true
+        }
         Logger.alwaysWarn("深度睡眠失败 $out")
-        logIdleConstraintsLocked()
+        val blockers = logIdleConstraintsLocked()
+        val controller = SystemState.deviceIdleController
         var state = idleStateLocked()
         for (attempt in 1..4) {
             if (state == null || state == STATE_IDLE) break
+            // force-idle 失败后会退出强制态，这里清零约束计数再以 step 推进。
+            if (controller != null) {
+                runCatching { XReflect.setIntField(controller, "mNumBlockingConstraints", 0) }
+            }
             val (stepCode, stepOut) = execIdleShellCommand("step", "deep")
             if (stepCode != 0) {
                 Logger.alwaysWarn("Doze 推进失败 $stepOut")
@@ -754,16 +950,24 @@ object BroadcastAndDozeHooks {
             state = idleStateLocked()
             Logger.alwaysWarn("Doze 推进 $attempt 次: state=$state")
         }
+        if (controller != null && state != STATE_IDLE && state != STATE_IDLE_MAINTENANCE) {
+            runCatching { XReflect.callMethod(controller, "updateActiveConstraintsLocked") }
+        }
         if (state == STATE_IDLE) {
             val (retryCode, retryOut) = execIdleShellCommand("force-idle", "deep")
             if (retryCode == 0) {
                 Logger.alwaysWarn("深度睡眠成功")
+                DozeDiagnostics.onSuccess(System.currentTimeMillis())
                 return true
             }
             Logger.alwaysWarn("深度睡眠强制标记补登失败 $retryOut")
         }
-        if (state == STATE_IDLE || state == STATE_IDLE_MAINTENANCE) return true
-        // 深睡被 ROM 状态机拒绝（典型是 10 分钟内有时钟闹钟）：退化为浅睡兜底，稍后由重试闹钟再升级。
+        if (state == STATE_IDLE || state == STATE_IDLE_MAINTENANCE) {
+            DozeDiagnostics.onSuccess(System.currentTimeMillis())
+            return true
+        }
+        DozeDiagnostics.onFailure(System.currentTimeMillis(), deepDozeFailureText(out, state, blockers))
+        // 深睡仍被系统状态机拒绝（例如紧急通话中）：退化为浅睡兜底。
         val (lightCode, lightOut) = execIdleShellCommand("force-idle", "light")
         if (lightCode == 0) {
             Logger.alwaysWarn("浅度睡眠成功（深睡被系统拒绝）")
@@ -773,10 +977,23 @@ object BroadcastAndDozeHooks {
         return false
     }
 
-    /** 打印当前阻塞约束，便于定位 ROM 侧是谁拦住了 force-idle。 */
-    private fun logIdleConstraintsLocked() {
-        val controller = SystemState.deviceIdleController ?: return
-        runCatching {
+    /**
+     * 把 ROM 的失败输出压成一行短原因，供环境检查页直接显示。
+     *
+     * dumpsys 输出通常形如 `Unable to go deep idle; stopped at INACTIVE`，
+     * 这里保留状态值、阻塞约束与 ROM 原文，去掉换行并截断，避免占满提示位。
+     */
+    private fun deepDozeFailureText(out: String, state: Int?, blockers: String): String {
+        val reason = out.trim().replace(Regex("[\\r\\n]+"), " ").take(110)
+        val stateText = if (state == null) "状态未知" else "停在 state=$state"
+        val head = if (reason.isEmpty()) stateText else "$stateText：$reason"
+        return if (blockers.isEmpty()) head else "$head｜约束：$blockers"
+    }
+
+    /** 记录当前阻塞约束并返回可读摘要，便于定位 ROM 侧是谁拦住了 force-idle。 */
+    private fun logIdleConstraintsLocked(): String {
+        val controller = SystemState.deviceIdleController ?: return ""
+        return runCatching {
             val blocking = XReflect.getIntField(controller, "mNumBlockingConstraints")
             val map = XReflect.getObjectField(controller, "mConstraints") as? Map<*, *>
             val detail = map?.values?.mapNotNull { tracker ->
@@ -788,7 +1005,19 @@ object BroadcastAndDozeHooks {
                 "$name(active=$active,monitoring=$monitoring,minState=$minState)"
             }?.joinToString(" | ") ?: ""
             Logger.alwaysWarn("Doze约束: blocking=$blocking total=${map?.size ?: -1} [$detail]")
-        }.onFailure { Logger.debug("Doze约束读取失败 ${it.javaClass.simpleName}") }
+            // 只把正在生效的约束带进诊断，避免把全部约束名塞进一行提示。
+            val activeNames = map?.values?.mapNotNull { tracker ->
+                if (tracker == null) return@mapNotNull null
+                val active = runCatching { XReflect.getObjectField(tracker, "active") as? Boolean }.getOrNull()
+                if (active != true) null
+                else runCatching { XReflect.getObjectField(tracker, "name") as? String }.getOrNull()
+            }.orEmpty()
+            if (activeNames.isEmpty()) {
+                if (blocking > 0) "blocking=$blocking" else ""
+            } else {
+                "blocking=$blocking ${activeNames.joinToString("、")}"
+            }
+        }.onFailure { Logger.debug("Doze约束读取失败 ${it.javaClass.simpleName}") }.getOrDefault("")
     }
 
     /** 清除强制标记；残留的 mForceIdle 会让控制器立刻重新进入 INACTIVE。 */
@@ -847,7 +1076,25 @@ object BroadcastAndDozeHooks {
         if (!PrefReader.systemPrefs.enableDoze || hotReloading) releaseDeepDozeLocked("config")
     }
 
-    private fun scheduleDeepDoze(handler: Handler, screenOnOverride: Boolean? = null, chargingOverride: Boolean? = null) = withDozeLock {
+    /** 清理残留或卸载前显式取消延时闹钟并解除强制 Doze。 */
+    fun releaseDozeForCleanup(): Boolean = withDozeLock {
+        dozeLifecycle.cancel()
+        cancelDeepDozeAlarmLocked()
+        releaseDeepDozeLocked("cleanup")
+        controllerBoolean("mForceIdle") != true
+    }
+
+    /**
+     * 排期进入深睡。
+     *
+     * @param delayMillis 触发延迟，默认为 [DEEP_DOZE_ENTER_DELAY_MS]
+     */
+    private fun scheduleDeepDoze(
+        handler: Handler,
+        screenOnOverride: Boolean? = null,
+        chargingOverride: Boolean? = null,
+        delayMillis: Long = DEEP_DOZE_ENTER_DELAY_MS,
+    ) = withDozeLock {
         cancelDeepDozeAlarmLocked()
         val conditions = readDozeConditions(screenOnOverride, chargingOverride)
         Logger.alwaysWarn(
@@ -863,7 +1110,7 @@ object BroadcastAndDozeHooks {
                 ?: return@withDozeLock dozeLifecycle.cancel()
             deepDozeAlarmListener = listener
             deepDozeAlarmToken = token
-            val triggerAt = SystemClock.elapsedRealtime() + DEEP_DOZE_ENTER_DELAY_MS
+            val triggerAt = SystemClock.elapsedRealtime() + delayMillis
             val exact = runCatching {
                 am.setExact(
                     AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -1044,6 +1291,7 @@ object BroadcastAndDozeHooks {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_POWER_CONNECTED)
                     addAction(Intent.ACTION_POWER_DISCONNECTED)
+                    addAction(ACTION_WALLPAPER_CHANGED)
                 }
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -1054,15 +1302,45 @@ object BroadcastAndDozeHooks {
                 screenReceiver = receiver
                 screenReceiverContext = targetCtx
                 screenReceiverRegistered = true
+                cancelScreenReceiverRetryLocked()
                 Logger.alwaysWarn("registerReceiverScreenStatus")
             } catch (t: Throwable) {
-                Logger.error("registerScreenStatusReceiver failed", t)
+                if (screenReceiverRetryAttempt < MAX_SCREEN_RECEIVER_RETRY) {
+                    Logger.alwaysWarn("屏幕状态广播暂不可注册（${t.javaClass.simpleName}，系统尚未就绪），将自动补挂")
+                } else {
+                    Logger.error("registerScreenStatusReceiver failed", t)
+                }
+                scheduleScreenReceiverRetryLocked(targetCtx)
             }
         }
     }
 
+    private fun scheduleScreenReceiverRetryLocked(context: Context) {
+        if (hotReloading || screenReceiverRegistered || screenReceiverRetryAttempt >= MAX_SCREEN_RECEIVER_RETRY) {
+            return
+        }
+        val looper = android.os.Looper.getMainLooper() ?: return
+        val attempt = ++screenReceiverRetryAttempt
+        val delayMs = BASE_SCREEN_RECEIVER_RETRY_DELAY_MS shl (attempt - 1)
+        val handler = screenRetryHandler ?: Handler(looper).also { screenRetryHandler = it }
+        Logger.alwaysWarn("屏幕状态广播注册失败，${delayMs}ms 后补挂（第 $attempt/$MAX_SCREEN_RECEIVER_RETRY 次）")
+        handler.postDelayed({
+            if (!hotReloading) registerScreenStatusReceiver(context)
+        }, delayMs)
+    }
+
+    private fun cancelScreenReceiverRetryLocked() {
+        screenReceiverRetryAttempt = 0
+        screenRetryHandler?.removeCallbacksAndMessages(null)
+        screenRetryHandler = null
+    }
+
     private fun handleScreenBroadcast(action: String?) {
         if (action == null) return
+        if (action == ACTION_WALLPAPER_CHANGED) {
+            if (!hotReloading) SystemState.refreshLiveWallpaperCacheAsync(force = true)
+            return
+        }
         Logger.alwaysWarn("屏幕广播:$action hot=$hotReloading ready=${SystemState.isGreezeReady}")
         when (action) {
             Intent.ACTION_SCREEN_ON -> ForegroundState.setScreenState(true)
@@ -1125,21 +1403,35 @@ object BroadcastAndDozeHooks {
                     }
                 }
                 if (prefs.disableScreenOnThaw) {
+                    val sysCtx = SystemState.systemContext
                     val protectedPkgs = buildList {
-                        ActiveImeTracker.resolveDefaultImePackage(SystemState.systemContext)?.let(::add)
-                        addAll(ActiveImeTracker.resolveAccessibilityPackages(SystemState.systemContext))
+                        ActiveImeTracker.resolveDefaultImePackage(sysCtx)?.let(::add)
+                        addAll(ActiveImeTracker.resolveAccessibilityPackages(sysCtx))
                     }
+                    val screenOnExemptPkgs = LinkedHashSet<String>().apply {
+                        ActiveImeTracker.resolveAutofillPackage(sysCtx)?.let(::add)
+                        addAll(SystemState.getActiveLiveWallpaperPackages())
+                    }
+                    val thawTargets = LinkedHashSet<Int>()
                     for (svcPkg in protectedPkgs.distinct()) {
                         val svcUid = SystemState.getPackageUid(svcPkg)
-                        if (svcUid <= 0 ||
-                            !ActiveImeTracker.isProtectedSystemServiceApp(SystemState.systemContext, svcPkg, prefs, svcUid)
+                        if (svcUid > 0 &&
+                            ActiveImeTracker.isProtectedSystemServiceApp(sysCtx, svcPkg, prefs, svcUid)
                         ) {
-                            continue
+                            thawTargets.add(svcUid)
                         }
-                        if (SystemState.isUidFrozen(svcUid)) {
+                    }
+                    for (exemptPkg in screenOnExemptPkgs) {
+                        val exemptUid = SystemState.getPackageUid(exemptPkg)
+                        if (AppUidUtils.isManagedAppUid(exemptUid)) {
+                            thawTargets.add(exemptUid)
+                        }
+                    }
+                    for (targetUid in thawTargets) {
+                        if (SystemState.isUidFrozen(targetUid)) {
                             handler.post {
                                 SystemState.greezeService?.let { greeze ->
-                                    runCatching { XReflect.callMethod(greeze, "thawUid", svcUid, 1000, "screen on") }
+                                    runCatching { XReflect.callMethod(greeze, "thawUid", targetUid, 1000, "screen on") }
                                 }
                             }
                         }

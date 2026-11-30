@@ -9,17 +9,78 @@ import org.junit.Test
 class HookDecisionsTest {
 
     @Test
-    fun `bypassUpcomingAlarmWhileForced needs both forced flag and quick doze state`() {
-        // 只有「强制推进 + 卡在 QUICK_DOZE_DELAY(7)」才短路。
-        assertTrue(HookDecisions.bypassUpcomingAlarmWhileForced(true, HookDecisions.STATE_QUICK_DOZE_DELAY))
-        // 强制但状态不在 7：ROM 的闹钟保护照常生效，避免把用户闹钟推迟。
-        assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(true, 0))
-        assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(true, 5))
-        assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(true, null))
-        // 未强制：无论状态如何都不接管。
+    fun `skipIdlePendingTargetState uses LOCATING while forced and MAINTENANCE otherwise`() {
+        assertEquals(HookDecisions.STATE_LOCATING, HookDecisions.skipIdlePendingTargetState(true))
+        assertEquals(HookDecisions.STATE_IDLE_MAINTENANCE, HookDecisions.skipIdlePendingTargetState(false))
+        assertEquals(HookDecisions.STATE_IDLE_MAINTENANCE, HookDecisions.skipIdlePendingTargetState(null))
+    }
+
+    @Test
+    fun `bypassUpcomingAlarmWhileForced bypasses across all states only when forced`() {
+        // 强制推进期间全状态短路，防止 force-idle 循环在中间态被闹钟判定打回并死锁。
+        for (state in 0..HookDecisions.STATE_QUICK_DOZE_DELAY) {
+            assertTrue(HookDecisions.bypassUpcomingAlarmWhileForced(true, state))
+        }
+        assertTrue(HookDecisions.bypassUpcomingAlarmWhileForced(true, null))
+        // 未强制或读取失败时保持 ROM 原逻辑。
         assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(false, HookDecisions.STATE_QUICK_DOZE_DELAY))
-        // 反射读不到 mForceIdle 时按「未强制」处理，保持 ROM 原行为。
+        assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(false, HookDecisions.STATE_INACTIVE))
         assertFalse(HookDecisions.bypassUpcomingAlarmWhileForced(null, HookDecisions.STATE_QUICK_DOZE_DELAY))
+    }
+
+    @Test
+    fun `bypassAlarmIdleUntilFuzz requires forced doze, enabled flag and idle-until alarm bit`() {
+        val idleUntilFlag = HookDecisions.ALARM_FLAG_IDLE_UNTIL
+        assertTrue(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = true, alarmFlags = idleUntilFlag))
+        assertTrue(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = true, alarmFlags = idleUntilFlag or 1))
+        // 普通闹钟或系统闹钟（FLAG_STANDALONE=1 | FLAG_WAKE_FROM_IDLE=2）不含 FLAG_IDLE_UNTIL，不干预。
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = true, alarmFlags = 0x3))
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = true, alarmFlags = 0x8))
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = true, alarmFlags = null))
+        // 非强制或未启用 Doze 增强时不干预。
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(false, dozeEnabled = true, alarmFlags = idleUntilFlag))
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(null, dozeEnabled = true, alarmFlags = idleUntilFlag))
+        assertFalse(HookDecisions.bypassAlarmIdleUntilFuzz(true, dozeEnabled = false, alarmFlags = idleUntilFlag))
+    }
+
+    @Test
+    fun `clearBlockingConstraintsWhileForced applies only to forced pre-idle states`() {
+        for (state in 1..4) {
+            assertTrue(HookDecisions.clearBlockingConstraintsWhileForced(true, dozeEnabled = true, state = state))
+        }
+        // ACTIVE(0)、IDLE(5)、IDLE_MAINTENANCE(6)、QUICK_DOZE_DELAY(7) 与 null 不清零。
+        for (state in listOf(0, 5, 6, 7, null)) {
+            assertFalse(HookDecisions.clearBlockingConstraintsWhileForced(true, dozeEnabled = true, state = state))
+        }
+        assertFalse(HookDecisions.clearBlockingConstraintsWhileForced(false, dozeEnabled = true, state = 3))
+        assertFalse(HookDecisions.clearBlockingConstraintsWhileForced(null, dozeEnabled = true, state = 3))
+        assertFalse(HookDecisions.clearBlockingConstraintsWhileForced(true, dozeEnabled = false, state = 3))
+    }
+
+    @Test
+    fun `dozeEventToState keeps only deep and normal events`() {
+        // ROM 记录的深度事件：4=IDLE(5)、5=IDLE_MAINTENANCE(6)、1=回到活动态(0)。
+        assertEquals(5, HookDecisions.dozeEventToState(4))
+        assertEquals(6, HookDecisions.dozeEventToState(5))
+        assertEquals(0, HookDecisions.dozeEventToState(1))
+        // 浅睡事件（2/3）与空事件（0）不参与深度统计。
+        assertNull(HookDecisions.dozeEventToState(0))
+        assertNull(HookDecisions.dozeEventToState(2))
+        assertNull(HookDecisions.dozeEventToState(3))
+        assertNull(HookDecisions.dozeEventToState(9))
+    }
+
+    @Test
+    fun `allowPowerSaveMutation follows the choice stored in the database`() {
+        // 库里是「无限制」：放行添加，拦截自动移除。
+        assertTrue(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = true))
+        assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = true))
+        // 库里不是「无限制」：放行移除（用户已改回默认），拦截自动添加。
+        assertTrue(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = false))
+        assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = false))
+        // 读不到配置行时按「未知」处理，保持拦截。
+        assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = null))
+        assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = null))
     }
 
     @Test
@@ -75,5 +136,29 @@ class HookDecisionsTest {
         assertEquals(1_500, HookDecisions.clampScreenOffFreezeDelayMs(1_500, fastScreenOffFreeze = true))
         assertEquals(0, HookDecisions.clampScreenOffFreezeDelayMs(0, fastScreenOffFreeze = true))
         assertEquals(-1, HookDecisions.clampScreenOffFreezeDelayMs(-1, fastScreenOffFreeze = true))
+    }
+
+    @Test
+    fun `shouldSkipFrozenBroadcast allows core network state actions and skips others`() {
+        val networkActions = listOf(
+            "android.net.conn.CONNECTIVITY_CHANGE",
+            "android.net.wifi.STATE_CHANGE",
+            "android.net.wifi.WIFI_STATE_CHANGED",
+            "android.net.conn.INET_CONDITION_ACTION",
+        )
+        for (action in networkActions) {
+            assertTrue(HookDecisions.isNetworkStateBroadcastAction(action))
+            assertFalse(HookDecisions.shouldSkipFrozenBroadcast(action))
+        }
+        for (action in listOf(
+            "android.intent.action.BATTERY_CHANGED",
+            "android.intent.action.SCREEN_ON",
+            "com.example.CUSTOM_ACTION",
+            "",
+            null,
+        )) {
+            assertFalse(HookDecisions.isNetworkStateBroadcastAction(action))
+            assertTrue(HookDecisions.shouldSkipFrozenBroadcast(action))
+        }
     }
 }

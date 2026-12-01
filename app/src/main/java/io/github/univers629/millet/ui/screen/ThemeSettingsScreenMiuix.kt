@@ -85,18 +85,19 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.ListView
-import top.yukonga.miuix.kmp.icon.glass.Hd
-import top.yukonga.miuix.kmp.icon.glass.ChevronBackward
-import top.yukonga.miuix.kmp.icon.glass.BottomSplitScreenFill
-import top.yukonga.miuix.kmp.icon.glass.Album
-import top.yukonga.miuix.kmp.icon.glass.DigitalStatistics
-import top.yukonga.miuix.kmp.icon.glass.Reset
-import top.yukonga.miuix.kmp.icon.glass.Theme
-import top.yukonga.miuix.kmp.icon.glass.Wallpaper
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.glass.Back
-import top.yukonga.miuix.kmp.icon.extended.Show
+import top.yukonga.miuix.kmp.icon.symbol.Album1
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.BottomSplitScreen1
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
+import top.yukonga.miuix.kmp.icon.symbol.Hd
+import top.yukonga.miuix.kmp.icon.symbol.ListView
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Reset
+import top.yukonga.miuix.kmp.icon.symbol.Show
+import top.yukonga.miuix.kmp.icon.symbol.Theme
+import top.yukonga.miuix.kmp.icon.symbol.Wallpaper
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
@@ -169,7 +170,7 @@ fun ThemeSettingsScreenMiuix(
                                     .graphicsLayer {
                                         if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
                                     },
-                                imageVector = MiuixIcons.Glass.Back,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Back),
                                 contentDescription = "返回",
                                 tint = colorScheme.onBackground
                             )
@@ -205,7 +206,7 @@ fun ThemeSettingsScreenMiuix(
                         GlassDropdownPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.BottomSplitScreenFill,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.BottomSplitScreen1),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -224,7 +225,7 @@ fun ThemeSettingsScreenMiuix(
                         GlassDropdownPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Wallpaper,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Wallpaper),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -246,7 +247,7 @@ fun ThemeSettingsScreenMiuix(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.DigitalStatistics,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DigitalStatistics),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -264,7 +265,7 @@ fun ThemeSettingsScreenMiuix(
                                 FoldablePreferenceSection(
                                     title = "墓碑统计显示板块",
                                     summary = "已显示 ${themeState.tombSections.size}/${TombSection.entries.size} 个板块",
-                                    icon = MiuixIcons.Glass.ListView,
+                                    icon = MiuixIcons.Symbol.ListView,
                                 ) {
                                     TombSection.entries.forEach { section ->
                                         SwitchPreference(
@@ -280,7 +281,7 @@ fun ThemeSettingsScreenMiuix(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Show,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Show),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -317,7 +318,7 @@ fun ThemeSettingsScreenMiuix(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.ChevronBackward,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronBackward),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -342,7 +343,7 @@ fun ThemeSettingsScreenMiuix(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Reset,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Reset),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -369,7 +370,7 @@ fun ThemeSettingsScreenMiuix(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Album,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Album1),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -393,7 +394,7 @@ fun ThemeSettingsScreenMiuix(
                                     title = "调色板风格 (PaletteStyle)",
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.Hd,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Hd),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -412,7 +413,7 @@ fun ThemeSettingsScreenMiuix(
                                     title = "色彩规范版本 (ColorSpec)",
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.Theme,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -553,7 +554,7 @@ private fun ColorButtonMiuix(
                     exit = fadeOut() + scaleOut()
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Basic.Check,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(14.dp)

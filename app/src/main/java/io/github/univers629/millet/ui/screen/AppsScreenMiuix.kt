@@ -72,11 +72,13 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Back
-import top.yukonga.miuix.kmp.icon.glass.Cloud
-import top.yukonga.miuix.kmp.icon.glass.ListView
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.CloudFill
+import top.yukonga.miuix.kmp.icon.symbol.ListView
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Next
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -228,7 +230,7 @@ fun AppsContent(
                     navigationIcon = {
                         if (onBack != null) {
                             BarIconButton(
-                                icon = MiuixIcons.Glass.Back,
+                                icon = MiuixIcons.Symbol.Back,
                                 contentDescription = "返回",
                                 onClick = onBack,
                             )
@@ -237,7 +239,7 @@ fun AppsContent(
                     actions = {
                         val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
-                            icon = MiuixIcons.Glass.MoreCircle,
+                            icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多选项",
                             onClick = { showTopPopup.value = true },
                             holdDownState = showTopPopup.value,
@@ -547,7 +549,7 @@ private fun AppItemCardMiuix(
                 }
             }
             Icon(
-                imageVector = MiuixIcons.Basic.ArrowRight,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariantActions,
                 modifier = Modifier.size(16.dp)
@@ -593,7 +595,7 @@ private fun PolicyHubCards(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PolicyEntryCard(
-            icon = MiuixIcons.Glass.ListView,
+            icon = MiuixIcons.Symbol.ListView,
             title = "策略模板",
             subtitle = templateSubtitle,
             onClick = onOpenTemplates,
@@ -602,7 +604,7 @@ private fun PolicyHubCards(
                 .fillMaxHeight(),
         )
         PolicyEntryCard(
-            icon = MiuixIcons.Glass.Cloud,
+            icon = MiuixIcons.Symbol.CloudFill,
             title = "官方云白名单",
             subtitle = cloudSubtitle,
             onClick = onOpenCloudWhitelist,
@@ -615,7 +617,7 @@ private fun PolicyHubCards(
 
 @Composable
 private fun PolicyEntryCard(
-    icon: ImageVector,
+    icon: VariableSymbol,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
@@ -638,13 +640,13 @@ private fun PolicyEntryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Icon(
-                    imageVector = icon,
+                    painter = rememberSymbolPainter(icon),
                     contentDescription = null,
                     tint = colorScheme.primary,
                     modifier = Modifier.size(22.dp),
                 )
                 Icon(
-                    imageVector = MiuixIcons.Basic.ArrowRight,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                     contentDescription = null,
                     tint = colorScheme.onSurfaceVariantActions,
                     modifier = Modifier.size(14.dp),

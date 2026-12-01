@@ -30,11 +30,12 @@ import io.github.univers629.millet.ipc.HookCoverage
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.theme.isInDarkTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Close2
-import top.yukonga.miuix.kmp.icon.glass.Error
-import top.yukonga.miuix.kmp.icon.glass.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Close2
+import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 
 /**
  * Hook 点位与系统环境状态等级。
@@ -849,11 +850,13 @@ internal fun OverallStatusHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = when (level) {
-                    HookDiagnosticLevel.PASSED -> MiuixIcons.Glass.Ok
-                    HookDiagnosticLevel.WARNING -> MiuixIcons.Glass.Error
-                    HookDiagnosticLevel.FAILED -> MiuixIcons.Glass.Close2
-                },
+                painter = rememberSymbolPainter(
+                    when (level) {
+                        HookDiagnosticLevel.PASSED -> MiuixIcons.Symbol.Ok
+                        HookDiagnosticLevel.WARNING -> MiuixIcons.Symbol.Error1
+                        HookDiagnosticLevel.FAILED -> MiuixIcons.Symbol.Close2
+                    },
+                ),
                 contentDescription = null,
                 tint = iconColor,
                 modifier = Modifier.size(32.dp)

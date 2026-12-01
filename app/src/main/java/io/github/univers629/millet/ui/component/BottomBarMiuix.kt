@@ -51,14 +51,14 @@ import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.DigitalStatistics
-import top.yukonga.miuix.kmp.icon.glass.HomeFill
-import top.yukonga.miuix.kmp.icon.glass.HomeOutline
-import top.yukonga.miuix.kmp.icon.glass.NotesFill
-import top.yukonga.miuix.kmp.icon.glass.NotesOutline
-import top.yukonga.miuix.kmp.icon.glass.SettingsFill
-import top.yukonga.miuix.kmp.icon.glass.SettingsOutline
+import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
+import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
+import top.yukonga.miuix.kmp.icon.symbol.Notes
+import top.yukonga.miuix.kmp.icon.symbol.NotesFill
+import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
@@ -135,11 +135,26 @@ enum class BottomBarDestination(
     val iconOutline: ImageVector,
     val iconFill: ImageVector,
 ) {
-    Home("主页", MiuixIcons.Glass.HomeOutline, MiuixIcons.Glass.HomeFill),
-    Processes("进程列表", MiuixIcons.Glass.NotesOutline, MiuixIcons.Glass.NotesFill),
-    // DigitalStatistics 没有 Fill 变体，选中态改用同一图标的 Demibold 字重变体（其余 Tab 沿用 Outline/Fill）。
-    TombStats("墓碑统计", MiuixIcons.Glass.DigitalStatistics, MiuixIcons.Glass.Demibold.DigitalStatistics),
-    Settings("设置", MiuixIcons.Glass.SettingsOutline, MiuixIcons.Glass.SettingsFill);
+    Home(
+        "主页",
+        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Regular),
+        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Demibold),
+    ),
+    Processes(
+        "进程列表",
+        MiuixIcons.Symbol.Notes.toImageVector(weight = SymbolWeights.Regular),
+        MiuixIcons.Symbol.NotesFill.toImageVector(weight = SymbolWeights.Regular),
+    ),
+    TombStats(
+        "墓碑统计",
+        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Regular),
+        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Demibold),
+    ),
+    Settings(
+        "设置",
+        MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Regular),
+        MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Demibold),
+    );
 
     fun icon(selected: Boolean): ImageVector = if (selected) iconFill else iconOutline
 

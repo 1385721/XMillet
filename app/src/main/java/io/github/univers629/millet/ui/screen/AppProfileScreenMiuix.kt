@@ -80,16 +80,17 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
-import top.yukonga.miuix.kmp.icon.glass.Battery100
-import top.yukonga.miuix.kmp.icon.glass.Blocklist
-import top.yukonga.miuix.kmp.icon.glass.CoolingFan
-import top.yukonga.miuix.kmp.icon.glass.NoNetwork
-import top.yukonga.miuix.kmp.icon.glass.NotificationsStatusBar
-import top.yukonga.miuix.kmp.icon.glass.PlayCircleFill
-import top.yukonga.miuix.kmp.icon.glass.Back
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
-import top.yukonga.miuix.kmp.icon.extended.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
+import top.yukonga.miuix.kmp.icon.symbol.Blocklist
+import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
+import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
+import top.yukonga.miuix.kmp.icon.symbol.Play
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -191,7 +192,7 @@ fun AppProfileContent(
                                     .graphicsLayer {
                                         if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
                                     },
-                                imageVector = MiuixIcons.Glass.Back,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Back),
                                 contentDescription = "返回",
                                 tint = colorScheme.onBackground
                             )
@@ -200,7 +201,7 @@ fun AppProfileContent(
                     actions = {
                         val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
-                            icon = MiuixIcons.Glass.MoreCircle,
+                            icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
                             onClick = { showTopPopup.value = true },
                             holdDownState = showTopPopup.value,
@@ -374,7 +375,7 @@ fun AppProfileContent(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Refresh,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
                                 contentDescription = "刷新进程状态",
                                 tint = colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
@@ -598,7 +599,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.SecurityStatus,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -618,7 +619,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.NotificationsStatusBar,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NotificationsStatusBar),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -634,7 +635,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.PlayCircleFill,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Play),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -660,7 +661,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.CoolingFan,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.CoolingFan),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -682,7 +683,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.Blocklist,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Blocklist),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -698,7 +699,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.NoNetwork,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoNetwork1),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -714,7 +715,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.NoNetwork,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoNetwork1),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -744,7 +745,7 @@ fun AppProfileContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Battery100,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.BatteryNew100Normal),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)

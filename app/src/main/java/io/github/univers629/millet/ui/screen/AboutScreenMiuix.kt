@@ -92,13 +92,14 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import io.github.univers629.millet.ui.component.XMilletIcons
-import top.yukonga.miuix.kmp.icon.glass.Document
-import top.yukonga.miuix.kmp.icon.glass.HtmlViewer
-import top.yukonga.miuix.kmp.icon.glass.MyDevice
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
-import top.yukonga.miuix.kmp.icon.glass.SuperXiaoai
-import top.yukonga.miuix.kmp.icon.glass.Back
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Document
+import top.yukonga.miuix.kmp.icon.symbol.HtmlViewer
+import top.yukonga.miuix.kmp.icon.symbol.MyDevice
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.icon.symbol.SuperXiaoai
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -226,7 +227,7 @@ fun AboutScreenMiuix(
                     defaultWindowInsetsPadding = false,
                     navigationIcon = {
                         BarIconButton(
-                            icon = MiuixIcons.Glass.Back,
+                            icon = MiuixIcons.Symbol.Back,
                             contentDescription = "返回",
                             onClick = onBack,
                         )
@@ -433,7 +434,7 @@ fun AboutScreenMiuix(
                         BasicComponent(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.MyDevice,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.MyDevice),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -461,7 +462,7 @@ fun AboutScreenMiuix(
                         BasicComponent(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.SuperXiaoai,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SuperXiaoai),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -504,7 +505,7 @@ fun AboutScreenMiuix(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Document,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Document),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -519,7 +520,7 @@ fun AboutScreenMiuix(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.HtmlViewer,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.HtmlViewer),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -534,7 +535,7 @@ fun AboutScreenMiuix(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.SecurityStatus,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -625,7 +626,7 @@ fun AboutKnowledgeScreenMiuix(
                     contentScrolledSignal = { lazyListState.canScrollBackward },
                     navigationIcon = {
                         BarIconButton(
-                            icon = MiuixIcons.Glass.Back,
+                            icon = MiuixIcons.Symbol.Back,
                             contentDescription = "返回",
                             onClick = onBack,
                         )
@@ -724,7 +725,7 @@ fun AboutRepoScreenMiuix(
                     contentScrolledSignal = { repoListState.canScrollBackward },
                     navigationIcon = {
                         BarIconButton(
-                            icon = MiuixIcons.Glass.Back,
+                            icon = MiuixIcons.Symbol.Back,
                             contentDescription = "返回",
                             onClick = onBack,
                         )
@@ -763,7 +764,7 @@ fun AboutRepoScreenMiuix(
                         summary = repoUrl,
                         startAction = {
                             Icon(
-                                imageVector = MiuixIcons.Glass.HtmlViewer,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.HtmlViewer),
                                 contentDescription = null,
                                 modifier = Modifier.padding(end = 8.dp),
                                 tint = colorScheme.onSurface
@@ -991,7 +992,7 @@ fun AboutLicensesScreenMiuix(
                     contentScrolledSignal = { licensesListState.canScrollBackward },
                     navigationIcon = {
                         BarIconButton(
-                            icon = MiuixIcons.Glass.Back,
+                            icon = MiuixIcons.Symbol.Back,
                             contentDescription = "返回",
                             onClick = onBack,
                         )
@@ -1024,7 +1025,7 @@ fun AboutLicensesScreenMiuix(
                     BasicComponent(
                         startAction = {
                             Icon(
-                                imageVector = MiuixIcons.Glass.SecurityStatus,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                 contentDescription = null,
                                 modifier = Modifier.padding(end = 8.dp),
                                 tint = colorScheme.onSurface,

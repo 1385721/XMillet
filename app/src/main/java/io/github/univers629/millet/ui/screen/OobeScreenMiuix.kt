@@ -118,11 +118,12 @@ import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
-import top.yukonga.miuix.kmp.icon.glass.GridView
-import top.yukonga.miuix.kmp.icon.glass.Widget
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.glass.Back
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.GridView
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.icon.symbol.Widget
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -405,7 +406,7 @@ fun OobeScreenMiuix(
                                     bandless = true,
                                     navigationIcon = {
                                         BarIconButton(
-                                            icon = MiuixIcons.Glass.Back,
+                                            icon = MiuixIcons.Symbol.Back,
                                             contentDescription = "返回欢迎页",
                                             onClick = { currentStep = OobeStep.Startup },
                                         )
@@ -468,7 +469,7 @@ fun OobeScreenMiuix(
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Icon(
-                                                imageVector = MiuixIcons.Glass.SecurityStatus,
+                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                                 contentDescription = null,
                                                 modifier = Modifier.size(72.dp),
                                                 tint = colorScheme.primary
@@ -513,7 +514,7 @@ fun OobeScreenMiuix(
                                             BasicComponent(
                                                 startAction = {
                                                     Icon(
-                                                        imageVector = MiuixIcons.Glass.Widget,
+                                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Widget),
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .padding(end = 8.dp)
@@ -540,7 +541,7 @@ fun OobeScreenMiuix(
                                             BasicComponent(
                                                 startAction = {
                                                     Icon(
-                                                        imageVector = MiuixIcons.Glass.GridView,
+                                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .padding(end = 8.dp)
@@ -976,7 +977,7 @@ private fun GrantedCheckIndicator() {
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = MiuixIcons.Basic.Check,
+            painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
             contentDescription = "已授予",
             tint = colorScheme.primary,
             modifier = Modifier.size(20.dp)

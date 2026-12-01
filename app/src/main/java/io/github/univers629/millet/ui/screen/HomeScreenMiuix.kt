@@ -83,12 +83,14 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import io.github.univers629.millet.ui.component.XMilletIcons
-import top.yukonga.miuix.kmp.icon.glass.Filter
-import top.yukonga.miuix.kmp.icon.glass.MyDevice
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.extended.Info as ExtendedInfo
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Filter
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.MyDevice
+import top.yukonga.miuix.kmp.icon.symbol.Next
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
@@ -221,7 +223,7 @@ fun HomeScreenMiuix(
                             onClick = { showHookCheckDialog = true },
                         )
                         BarIconButton(
-                            icon = MiuixIcons.Glass.MoreCircle,
+                            icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
                             onClick = { showTopPopup = true },
                             holdDownState = showTopPopup,
@@ -367,7 +369,7 @@ fun HomeScreenMiuix(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.ExtendedInfo,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Info),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -645,12 +647,38 @@ private fun DataSummaryCard(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .size(16.dp),
-                imageVector = MiuixIcons.Basic.ArrowRight,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariantActions
             )
         }
     }
+}
+
+@Composable
+private fun InfoText(
+    icon: VariableSymbol,
+    title: String,
+    content: String,
+    bottomPadding: Dp = 24.dp,
+    contentColor: Color = colorScheme.onSurfaceVariantSummary,
+) {
+    InfoTextRow(
+        icon = {
+            Icon(
+                painter = rememberSymbolPainter(icon),
+                contentDescription = title,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(24.dp),
+                tint = colorScheme.onSurface,
+            )
+        },
+        title = title,
+        content = content,
+        bottomPadding = bottomPadding,
+        contentColor = contentColor,
+    )
 }
 
 @Composable
@@ -661,20 +689,39 @@ private fun InfoText(
     bottomPadding: Dp = 24.dp,
     contentColor: Color = colorScheme.onSurfaceVariantSummary,
 ) {
+    InfoTextRow(
+        icon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(24.dp),
+                tint = colorScheme.onSurface,
+            )
+        },
+        title = title,
+        content = content,
+        bottomPadding = bottomPadding,
+        contentColor = contentColor,
+    )
+}
+
+@Composable
+private fun InfoTextRow(
+    icon: @Composable () -> Unit,
+    title: String,
+    content: String,
+    bottomPadding: Dp,
+    contentColor: Color,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = bottomPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            modifier = Modifier
-                .padding(end = 12.dp)
-                .size(24.dp),
-            tint = colorScheme.onSurface,
-        )
+        icon()
         Column {
             Text(
                 text = title,
@@ -731,7 +778,7 @@ private fun SystemInfoCard(
                 content = kernelVer,
             )
             InfoText(
-                icon = MiuixIcons.Glass.MyDevice,
+                icon = MiuixIcons.Symbol.MyDevice,
                 title = "设备型号",
                 content = deviceDesc,
                 bottomPadding = 0.dp,
@@ -760,7 +807,7 @@ private fun CoreServicesStatusCard(
                 content = if (greezeReady) "已就绪" else "未就绪",
             )
             InfoText(
-                icon = MiuixIcons.Glass.Filter,
+                icon = MiuixIcons.Symbol.Filter,
                 title = "Aurogon",
                 content = if (aurogonReady) "已就绪" else "未就绪",
             )

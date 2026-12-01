@@ -1,6 +1,8 @@
 package io.github.univers629.millet.ui.component
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -65,18 +67,17 @@ import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Copy
-import top.yukonga.miuix.kmp.icon.glass.Close2
-import top.yukonga.miuix.kmp.icon.glass.Error
-import top.yukonga.miuix.kmp.icon.glass.Ok
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Copy
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close2
+import top.yukonga.miuix.kmp.icon.symbol.Copy
+import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
@@ -186,12 +187,14 @@ fun HookCheckSheetMiuix(
     var running by remember { mutableStateOf(false) }
     val revealTimestamps = remember { mutableStateListOf<String>() }
     val clock = remember { DateTimeFormatter.ofPattern("HH:mm:ss") }
+    val outerScroll = rememberScrollState()
 
     LaunchedEffect(show, runToken) {
         if (!show) {
             running = false
             return@LaunchedEffect
         }
+        outerScroll.scrollTo(0)
         revealed = 0
         revealTimestamps.clear()
         running = true
@@ -222,24 +225,29 @@ fun HookCheckSheetMiuix(
         }
     }
 
-    val outerScroll = rememberScrollState()
     LaunchedEffect(streamItems.size, running) {
         if (running && streamItems.isNotEmpty()) {
             outerScroll.animateScrollTo(outerScroll.maxValue)
         }
     }
 
-    // OverlayBottomSheet 的关闭动画由 DismissState 驱动，这里提前取出来供各按钮复用。
+    // BottomSheet 的关闭动画由 DismissState 驱动，这里提前取出来供各按钮复用。
     val dismissState = LocalDismissState.current
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
-    GlassBottomSheet(backdrop = PopupBackdropHolder.current, 
+    GlassBottomSheet(
+        backdrop = backdrop,
         show = show,
         title = "运行环境与服务检测",
         insideMargin = DpSize(16.dp, 8.dp),
-        // miuix 6aa8324 起 progressiveBlur 默认改为 false：顶栏改为栈式排布，不再以浅色带覆盖正文
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { outerScroll.value.toFloat() },
         startAction = {
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Copy,
+                contentDescription = "复制检测结果",
                 onClick = {
                     val report = buildHookCheckReportText(
                         envLines = envFingerprintLines,
@@ -250,27 +258,18 @@ fun HookCheckSheetMiuix(
                     clipboard?.setPrimaryClip(ClipData.newPlainText("XMillet 诊断报告", report))
                     Toast.makeText(context, "已复制完整诊断报告", Toast.LENGTH_SHORT).show()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Glass.Copy,
-                    contentDescription = "复制检测结果",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         endAction = {
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
                     onDismiss()
                     dismissState?.invoke()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Close,
-                    contentDescription = "关闭",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         onDismissRequest = {
             onDismiss()
@@ -286,7 +285,7 @@ fun HookCheckSheetMiuix(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
                     .verticalScroll(outerScroll)
                     .padding(innerPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -569,7 +568,7 @@ private fun HookCheckStreamItemBlock(
             verticalAlignment = Alignment.Top,
         ) {
             Icon(
-                imageVector = iconForLevel(item.level),
+                painter = rememberSymbolPainter(iconForLevel(item.level)),
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier
@@ -894,9 +893,9 @@ private fun collectEnvFingerprintInfo(context: Context): EnvFingerprintInfo {
 }
 
 private fun iconForLevel(level: HookDiagnosticLevel) = when (level) {
-    HookDiagnosticLevel.PASSED -> MiuixIcons.Glass.Ok
-    HookDiagnosticLevel.WARNING -> MiuixIcons.Glass.Error
-    HookDiagnosticLevel.FAILED -> MiuixIcons.Glass.Close2
+    HookDiagnosticLevel.PASSED -> MiuixIcons.Symbol.Ok
+    HookDiagnosticLevel.WARNING -> MiuixIcons.Symbol.Error1
+    HookDiagnosticLevel.FAILED -> MiuixIcons.Symbol.Close2
 }
 
 private fun iconColorForLevel(level: HookDiagnosticLevel, dark: Boolean): Color = when (level) {

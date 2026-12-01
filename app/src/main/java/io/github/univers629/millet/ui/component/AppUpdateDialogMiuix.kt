@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,16 +35,16 @@ import io.github.univers629.millet.core.AppUpdateVersionParser
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateDownloadState
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
@@ -91,28 +92,30 @@ fun AppUpdateDialogMiuix(
     val configuration = LocalConfiguration.current
     val bodyMaxHeight = (configuration.screenHeightDp.dp * 0.56f).coerceIn(220.dp, 460.dp)
     val scrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) scrollState.scrollTo(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
     GlassBottomSheet(
-        backdrop = PopupBackdropHolder.current,
+        backdrop = backdrop,
         show = show,
         title = "发现新版本",
         insideMargin = DpSize(20.dp, 8.dp),
-        // 与运行环境检测 / 配置与备份面板一致：顶栏栈式排布，不以浅色带覆盖正文
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
             val dismissState = LocalDismissState.current
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
                     onDismiss()
                     dismissState?.invoke()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Close,
-                    contentDescription = "关闭",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         onDismissRequest = onDismiss,
     ) { innerPadding ->
@@ -126,7 +129,7 @@ fun AppUpdateDialogMiuix(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
                     .verticalScroll(scrollState)
                     .padding(innerPadding),
             ) {

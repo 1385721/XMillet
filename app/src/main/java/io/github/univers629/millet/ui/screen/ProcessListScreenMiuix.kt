@@ -1,7 +1,7 @@
 package io.github.univers629.millet.ui.screen
 import io.github.univers629.millet.ui.util.MilletRefreshTexts
 import io.github.univers629.millet.ui.util.GlassOverlayListPopup
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import io.github.univers629.millet.ui.util.MilletTopAppBar
@@ -69,9 +69,10 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
-import top.yukonga.miuix.kmp.icon.glass.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Next
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -145,12 +146,12 @@ fun ProcessListContent(
                     title = "进程列表 (${filteredProcesses.size})",
                     actions = {
                         BarIconButton(
-                            icon = MiuixIcons.Glass.Refresh,
+                            icon = MiuixIcons.Symbol.Refresh,
                             contentDescription = "刷新进程列表",
                             onClick = onRefresh,
                         )
                         BarIconButton(
-                            icon = MiuixIcons.Glass.MoreCircle,
+                            icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
                             onClick = { showTopPopup = true },
                             holdDownState = showTopPopup,
@@ -240,7 +241,7 @@ fun ProcessListContent(
                                 summary = "为单个应用配置冻结、唤醒与保护策略",
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.SecurityStatus,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -410,7 +411,7 @@ fun ProcessListContent(
                                         }
                                     }
                                     Icon(
-                                        imageVector = MiuixIcons.Basic.ArrowRight,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                                         contentDescription = "查看详情与进程列表",
                                         tint = colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
                                         modifier = Modifier

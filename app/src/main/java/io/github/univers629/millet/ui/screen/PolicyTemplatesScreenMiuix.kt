@@ -4,6 +4,8 @@ import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
+import io.github.univers629.millet.ui.util.sheetScrollOffsetPx
 
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,12 +113,13 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Add
-import top.yukonga.miuix.kmp.icon.glass.ListView
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.glass.Back
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.ListView
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.LocalDismissState
@@ -195,7 +199,7 @@ internal fun PolicySubPageScaffold(
                                     .graphicsLayer {
                                         if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
                                     },
-                                imageVector = MiuixIcons.Glass.Back,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Back),
                                 contentDescription = "返回",
                                 tint = colorScheme.onBackground
                             )
@@ -385,7 +389,7 @@ fun PolicyTemplatesContent(
         onBack = onBack,
         actions = {
             BarIconButton(
-                icon = MiuixIcons.Glass.Add,
+                icon = MiuixIcons.Symbol.Add,
                 contentDescription = "新建自定义模板",
                 onClick = { showEditor = true },
             )
@@ -438,7 +442,7 @@ fun PolicyTemplatesContent(
                 ArrowPreference(
                     startAction = {
                         Icon(
-                            imageVector = MiuixIcons.Glass.Add,
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Add),
                             contentDescription = null,
                             modifier = Modifier
                                 .padding(end = 8.dp)
@@ -475,7 +479,7 @@ private fun TemplateArrowRow(
     ArrowPreference(
         startAction = {
             Icon(
-                imageVector = MiuixIcons.Glass.ListView,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ListView),
                 contentDescription = null,
                 modifier = Modifier
                     .padding(end = 8.dp)
@@ -593,7 +597,7 @@ private fun PolicyTemplateDetailContent(
             if (!template.builtIn) {
                 val showTopPopup = remember { mutableStateOf(false) }
                 BarIconButton(
-                    icon = MiuixIcons.Glass.MoreCircle,
+                    icon = MiuixIcons.Symbol.MoreCircle,
                     contentDescription = "模板操作",
                     onClick = { showTopPopup.value = true },
                     holdDownState = showTopPopup.value,
@@ -644,7 +648,7 @@ private fun PolicyTemplateDetailContent(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = MiuixIcons.Glass.ListView,
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.ListView),
                             contentDescription = null,
                             tint = colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(26.dp)
@@ -806,7 +810,7 @@ private fun PolicyTemplateDetailContent(
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Close,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
                                 contentDescription = "移除策略",
                                 tint = colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.size(18.dp)
@@ -938,12 +942,20 @@ internal fun PolicyTemplateEditorSheet(
     }
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
+    val scrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) scrollState.scrollTo(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
-    GlassBottomSheet(backdrop = PopupBackdropHolder.current, 
+    GlassBottomSheet(
+        backdrop = backdrop,
         show = show,
         title = if (initial == null) "新建自定义模板" else "编辑模板",
         insideMargin = DpSize(16.dp, 0.dp),
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         onDismissRequest = onDismiss,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
@@ -956,7 +968,7 @@ internal fun PolicyTemplateEditorSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(innerPadding)
             ) {
                 TemplateNameField(
@@ -1139,62 +1151,77 @@ private fun PolicyAppPickerSheet(
     val listMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.5f).dp
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
+    val listState = rememberLazyListState()
+    LaunchedEffect(show) {
+        if (show) listState.scrollToItem(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
-    GlassBottomSheet(backdrop = PopupBackdropHolder.current, 
+    GlassBottomSheet(
+        backdrop = backdrop,
         show = show,
         title = "套用「${template.name}」",
         insideMargin = DpSize(16.dp, 0.dp),
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { if (candidates.isEmpty()) 0f else listState.sheetScrollOffsetPx() },
+        headerBottomContent = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                MiuixCapsuleSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "搜索应用名称或包名..."
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PickerChip(
+                        text = "含系统应用",
+                        selected = includeSystem,
+                        onClick = { includeSystem = !includeSystem }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    PickerChip(
+                        text = "全选结果",
+                        selected = false,
+                        onClick = { selected = selected + candidates.map { keyOf(it.first) } }
+                    )
+                    PickerChip(
+                        text = "清空",
+                        selected = false,
+                        onClick = { selected = emptySet() }
+                    )
+                }
+            }
+        },
         onDismissRequest = onDismiss,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(innerPadding)
                 .padding(bottom = navBottomPadding + 16.dp)
         ) {
-            MiuixCapsuleSearchBar(
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = "搜索应用名称或包名..."
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PickerChip(
-                    text = "含系统应用",
-                    selected = includeSystem,
-                    onClick = { includeSystem = !includeSystem }
-                )
-                Spacer(Modifier.weight(1f))
-                PickerChip(
-                    text = "全选结果",
-                    selected = false,
-                    onClick = { selected = selected + candidates.map { keyOf(it.first) } }
-                )
-                PickerChip(
-                    text = "清空",
-                    selected = false,
-                    onClick = { selected = emptySet() }
-                )
-            }
             if (candidates.isEmpty()) {
                 Text(
                     text = if (query.isBlank()) "没有可套用的应用" else "没有匹配的应用",
                     fontSize = 14.sp,
                     color = colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 24.dp)
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .padding(horizontal = 12.dp, vertical = 24.dp)
                 )
             } else {
                 LazyColumn(
+                    state = listState,
+                    contentPadding = innerPadding,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = listMaxHeight)
+                        .heightIn(max = listMaxHeight + innerPadding.calculateTopPadding())
                 ) {
                     items(candidates, key = { "pick:${keyOf(it.first)}" }) { (app, flags) ->
                         val key = keyOf(app)
@@ -1297,7 +1324,7 @@ private fun SelectionIndicator(checked: Boolean) {
     ) {
         if (checked) {
             Icon(
-                imageVector = MiuixIcons.Basic.Check,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
                 contentDescription = null,
                 tint = colorScheme.onPrimary,
                 modifier = Modifier.size(14.dp)

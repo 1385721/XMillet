@@ -43,8 +43,9 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.glass.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Next
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
@@ -234,7 +235,7 @@ private fun CloudWhitelistContent(
         },
         actions = {
             BarIconButton(
-                icon = MiuixIcons.Glass.Refresh,
+                icon = MiuixIcons.Symbol.Refresh,
                 contentDescription = "刷新云端名单",
                 onClick = onRefresh,
                 enabled = !isRefreshing,
@@ -492,7 +493,7 @@ private fun CloudWhitelistContent(
                             Spacer(Modifier.width(8.dp))
                         }
                         Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                             contentDescription = null,
                             tint = colorScheme.onSurfaceVariantActions,
                             modifier = Modifier

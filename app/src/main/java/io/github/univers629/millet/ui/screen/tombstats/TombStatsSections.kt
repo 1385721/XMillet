@@ -106,6 +106,8 @@ import io.github.univers629.millet.ui.util.AppIconCache
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,12 +124,12 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Filter
-import top.yukonga.miuix.kmp.icon.glass.QuietMode
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Filter
-import top.yukonga.miuix.kmp.icon.glass.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Filter
+import top.yukonga.miuix.kmp.icon.symbol.QuietMode
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -447,7 +449,7 @@ private fun ScreenOffBanner(snap: FreezeStatsSnapshot) {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = MiuixIcons.Glass.QuietMode,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.QuietMode),
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(20.dp),
@@ -700,7 +702,7 @@ private fun DozeRecentSessionsSection(sessions: List<DozeSessionUiModel>) {
             )
             Spacer(Modifier.width(6.dp))
             Icon(
-                imageVector = MiuixIcons.Glass.ChevronForward,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
                 contentDescription = "最近待机时段",
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier
@@ -1103,7 +1105,7 @@ private fun AppRankSection(
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Glass.Filter,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Filter),
                         contentDescription = if (hideSystemApps) "显示系统应用" else "隐藏系统应用",
                         tint = if (hideSystemApps) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.size(20.dp),
@@ -1121,7 +1123,7 @@ private fun AppRankSection(
                 ) {
                     // 图标固定在标题行末尾，只用配色表达开合状态，避免切换图标造成的位置跳动。
                     Icon(
-                        imageVector = MiuixIcons.Basic.Search,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Search),
                         contentDescription = if (searchVisible) "收起搜索" else "搜索应用排行",
                         tint = if (searchVisible) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.size(20.dp),
@@ -1274,7 +1276,7 @@ private fun RankOverflowSection(
             )
             Spacer(Modifier.width(6.dp))
             Icon(
-                imageVector = MiuixIcons.Glass.ChevronForward,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
                 contentDescription = if (expanded) "收起" else "查看全部",
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier
@@ -1865,19 +1867,26 @@ internal fun AppStatsDetailSheet(
 
     val navBottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
+    val scrollState = rememberScrollState()
+    LaunchedEffect(app?.uid) {
+        if (app != null) scrollState.scrollTo(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
     GlassBottomSheet(
-        backdrop = PopupBackdropHolder.current,
+        backdrop = backdrop,
         show = app != null,
         insideMargin = DpSize(16.dp, 0.dp),
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
             val dismissState = LocalDismissState.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.width(48.dp))
+                Spacer(Modifier.width(44.dp))
                 Text(
                     text = a.label,
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -1888,19 +1897,15 @@ internal fun AppStatsDetailSheet(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                IconButton(
+                SheetHeaderIconButton(
+                    progressiveBlur = progressiveBlur,
+                    icon = MiuixIcons.Symbol.Close1,
+                    contentDescription = "关闭",
                     onClick = {
                         onDismiss()
                         dismissState?.invoke()
                     },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = MiuixIcons.Close,
-                        contentDescription = "关闭",
-                        tint = colorScheme.onBackground,
-                    )
-                }
+                )
             }
         },
         onDismissRequest = onDismiss,
@@ -1914,7 +1919,7 @@ internal fun AppStatsDetailSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(innerPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

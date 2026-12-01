@@ -203,6 +203,9 @@ object ModuleCleanupManager {
     ): CleanupReport {
         val targetCtx = context ?: SystemState.systemContext
         val dozeReleased = runCatching { BroadcastAndDozeHooks.releaseDozeForCleanup() }.getOrDefault(false)
+        if (pausePersistence) {
+            runCatching { BroadcastAndDozeHooks.clearProjectedMessageDozeWhitelist() }
+        }
         val reclaim = reclaimLegacyNoRestrict(targetCtx)
         if (!reclaim.deferred && (!reclaim.hadLegacyKey || reclaim.keyDeleted)) {
             legacyMigrationCompleted.set(true)

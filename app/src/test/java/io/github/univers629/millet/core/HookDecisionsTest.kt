@@ -71,16 +71,67 @@ class HookDecisionsTest {
     }
 
     @Test
-    fun `allowPowerSaveMutation follows the choice stored in the database`() {
+    fun `allowPowerSaveMutation never allows background removals and preserves unrestricted or reachable additions`() {
         // 库里是「无限制」：放行添加，拦截自动移除。
         assertTrue(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = true))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = true))
-        // 库里不是「无限制」：放行移除（用户已改回默认），拦截自动添加。
-        assertTrue(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = false))
+        // 库里不是「无限制」（例如用户仅在 AOSP 原生页设为无限制、库中仍是 miuiAuto）：
+        // 租约之外绝不放行移除，同时仍拦截非保护包的自动添加。
+        assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = false))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = false))
+        // 需要保持深睡可达的包（消息应用 / 免冻白名单 / com.xiaomi.xmsf）：放行添加，拦截自动移除。
+        assertTrue(
+            HookDecisions.allowPowerSaveMutation(
+                isAdd = true,
+                unrestrictedInDatabase = false,
+                keepDozeReachable = true,
+            )
+        )
+        assertFalse(
+            HookDecisions.allowPowerSaveMutation(
+                isAdd = false,
+                unrestrictedInDatabase = false,
+                keepDozeReachable = true,
+            )
+        )
         // 读不到配置行时按「未知」处理，保持拦截。
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = null))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = null))
+    }
+
+    @Test
+    fun `resolveMessageDozePackages and isDozeKeepReachablePackage honor suppression and push protection`() {
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.example.white"),
+            messageAppSet = setOf("com.tencent.mm", "com.tencent.mobileqq#999", "com.example.suppressed"),
+            forceFreezeSet = setOf("com.example.suppressed"),
+            ignoreNetworkWakeSet = setOf("com.tencent.mobileqq"),
+        )
+        // 主用户微信与双开 QQ（未被双开压制）进入深睡网络可达集合；被强冻压制的条目剔除。
+        assertEquals(
+            setOf("com.tencent.mm", "com.tencent.mobileqq"),
+            HookDecisions.resolveMessageDozePackages(prefs),
+        )
+        assertTrue(HookDecisions.isDozeKeepReachablePackage("com.xiaomi.xmsf", prefs))
+        assertTrue(HookDecisions.isDozeKeepReachablePackage("com.example.white", prefs))
+        assertTrue(HookDecisions.isDozeKeepReachablePackage("com.tencent.mm", prefs))
+        assertFalse(HookDecisions.isDozeKeepReachablePackage("com.example.suppressed", prefs))
+        assertFalse(HookDecisions.isDozeKeepReachablePackage("com.xiaomi.market", prefs))
+    }
+
+    @Test
+    fun `isFrozenBroadcastExempt exempts system apps, whiteAppSet, and unsuppressed messageAppSet`() {
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.example.white"),
+            messageAppSet = setOf("com.tencent.mm", "com.tencent.mm#999", "com.example.blocked"),
+            blockThawSet = setOf("com.example.blocked"),
+        )
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.android.systemui", 1000, isSystemApp = true, prefs = prefs))
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.example.white", 10200, isSystemApp = false, prefs = prefs))
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 10201, isSystemApp = false, prefs = prefs))
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 99910201, isSystemApp = false, prefs = prefs))
+        assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.blocked", 10202, isSystemApp = false, prefs = prefs))
+        assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.normal", 10203, isSystemApp = false, prefs = prefs))
     }
 
     @Test

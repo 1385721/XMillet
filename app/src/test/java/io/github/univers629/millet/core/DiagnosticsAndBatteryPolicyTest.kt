@@ -87,6 +87,114 @@ class DiagnosticsAndBatteryPolicyTest {
     }
 
     @Test
+    fun powerSaveFilter_blocksUnleasedRemovalsAndAllowsMessageAndXmsfAdditions() {
+        val now = 300_000L
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.example.keep"),
+            messageAppSet = setOf("com.tencent.mm"),
+        )
+
+        // P7: 放行消息应用、白名单和系统推送，拦截无关应用自动加入
+        val (addAllowed, addBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
+            packages = arrayOf("com.tencent.mm", "com.xiaomi.xmsf", "com.example.keep", "com.xiaomi.market"),
+            isAdd = true,
+            nowMs = now,
+            prefs = prefs,
+        )
+        assertEquals(listOf("com.tencent.mm", "com.xiaomi.xmsf", "com.example.keep"), addAllowed)
+        assertEquals(listOf("com.xiaomi.market"), addBlocked)
+
+        // P8: 租约之外一律拦截移除（防止 AOSP 原生「无限制」与微信/小米推送被还原为优化）
+        val (remAllowed, remBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
+            packages = arrayOf("com.tencent.mobileqq", "com.tencent.mm", "com.xiaomi.xmsf"),
+            isAdd = false,
+            nowMs = now,
+            prefs = prefs,
+        )
+        assertTrue(remAllowed.isEmpty())
+        assertEquals(listOf("com.tencent.mobileqq", "com.tencent.mm", "com.xiaomi.xmsf"), remBlocked)
+
+        // 仅在 15s 手动租约内放行用户在 MIUI 省电策略里明确切出「无限制」的目标包
+        PowerKeeperState.recordUserPowerSaveIntent("com.example.manual", expectAdd = false, nowMs = now)
+        val (manualAllowed, manualBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
+            packages = arrayOf("com.example.manual", "com.tencent.mobileqq"),
+            isAdd = false,
+            nowMs = now + 1_000L,
+            prefs = prefs,
+        )
+        assertEquals(listOf("com.example.manual"), manualAllowed)
+        assertEquals(listOf("com.tencent.mobileqq"), manualBlocked)
+    }
+
+    @Suppress("unused")
+    private class FakeDeviceIdleController {
+        @JvmField
+        val mPowerSaveWhitelistApps: MutableMap<String, Int> = LinkedHashMap<String, Int>().apply {
+            put("com.xiaomi.xmsf", 10050)
+        }
+        var updateCount: Int = 0
+        var broadcastCount: Int = 0
+
+        fun updateWhitelistAppIdsLocked() {
+            updateCount++
+        }
+
+        fun reportPowerSaveWhitelistChangedLocked() {
+            broadcastCount++
+        }
+    }
+
+    @Test
+    fun messageDozeProjection_projectsInMemoryOnlyAndCleansUpWithoutTouchingRomEntries() {
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
+        val fakeController = FakeDeviceIdleController()
+        val appIds = mapOf(
+            "com.tencent.mm" to 10201,
+            "com.tencent.mobileqq" to 10202,
+            "com.xiaomi.xmsf" to 10050,
+        )
+        val prefs1 = PrefsSnapshot(
+            messageAppSet = setOf("com.tencent.mm", "com.tencent.mobileqq", "com.xiaomi.xmsf"),
+            ignoreNetworkWakeSet = setOf("com.tencent.mobileqq"),
+        )
+
+        // 首次同步：仅投射活跃的 com.tencent.mm；com.tencent.mobileqq 被忽略网络唤醒压制；
+        // com.xiaomi.xmsf 已在 ROM 原生名单中，不记入模块投射集合。
+        assertTrue(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
+                controllerOverride = fakeController,
+                prefsOverride = prefs1,
+                appIdResolver = { appIds[it] ?: -1 },
+            )
+        )
+        assertEquals(mapOf("com.xiaomi.xmsf" to 10050, "com.tencent.mm" to 10201), fakeController.mPowerSaveWhitelistApps)
+        assertEquals(1, fakeController.updateCount)
+        assertEquals(1, fakeController.broadcastCount)
+
+        // 幂等重跑：无变更时不重复刷新/广播
+        assertFalse(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
+                controllerOverride = fakeController,
+                prefsOverride = prefs1,
+                appIdResolver = { appIds[it] ?: -1 },
+            )
+        )
+        assertEquals(1, fakeController.updateCount)
+        assertEquals(1, fakeController.broadcastCount)
+
+        // 卸载/清空回收：只移除模块投射的 com.tencent.mm，完整保留 ROM 原生的 com.xiaomi.xmsf
+        assertTrue(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.clearProjectedMessageDozeWhitelist(
+                controllerOverride = fakeController,
+            )
+        )
+        assertEquals(mapOf("com.xiaomi.xmsf" to 10050), fakeController.mPowerSaveWhitelistApps)
+        assertEquals(2, fakeController.updateCount)
+        assertEquals(2, fakeController.broadcastCount)
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
+    }
+
+    @Test
     fun resolveControllerRegistered_supportsBothOs3FrozenCtrlAndOs4KillActiveStack() {
         // OS3: 存在 FrozenAppController 时必须注册 P23_FROZEN_DECISION
         assertFalse(

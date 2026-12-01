@@ -135,6 +135,7 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "P34" to "AppClusterController#isControlApp",
     "P35_FAST_SCREEN_OFF_FREEZE" to "AppStateFrozenControl#frozenAppLater",
     "P36_BRIGHT_FROZEN_THAW" to "BrightController#frozenThaw",
+    "P37_FORCE_DOZE_WHITELIST" to "ForceDozeController#removeWhiteListAppsIfEnterForceIdle",
     "S1" to "ActivityManagerService#registerReceiverWithFeature",
     "S2" to "GreezeManagerService#<init>",
     "S2_Gate" to "GreezeManagerService#<init>_Lifecycle",

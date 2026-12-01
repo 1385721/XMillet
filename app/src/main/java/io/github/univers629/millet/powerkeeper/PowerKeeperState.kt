@@ -530,11 +530,12 @@ object PowerKeeperState {
         )
     }
 
-    /** 按短时租约 + 配置库真值过滤 `CommonAdapter#add/removePowerSaveWhitelistApps` 的包名数组。 */
+    /** 按短时租约 + 策略保护 + 配置库真值过滤 `CommonAdapter#add/removePowerSaveWhitelistApps` 的包名数组。 */
     internal fun filterPowerSaveWhitelistMutation(
         packages: Array<String>,
         isAdd: Boolean,
         nowMs: Long = android.os.SystemClock.elapsedRealtime(),
+        prefs: io.github.univers629.millet.core.PrefsSnapshot = PrefReader.powerKeeperPrefs,
     ): Pair<List<String>, List<String>> {
         val allowed = ArrayList<String>()
         val blocked = ArrayList<String>()
@@ -551,13 +552,27 @@ object PowerKeeperState {
             }
         }
         if (unmatched.isEmpty()) return allowed to blocked
-        // 租约只覆盖「设置后约 1 秒」的那一次同步；PowerKeeper 后续重建名单（开机、云策略更新）
-        // 早已超出租约。此时以配置库的 bgControl 为准：库里是「无限制」就放行添加、不是就放行移除，
-        // 避免用户手动选「无限制」后被自动同步改回「智能推荐」。
-        val bgControls = BatteryPolicyApplier.readBgControls(unmatched)
+        if (!isAdd) {
+            // 租约之外的移除请求一律拦截，避免 PowerKeeper 后台同步将 AOSP 原生「无限制」
+            // 以及微信、小米推送移出 Doze 白名单。
+            blocked.addAll(unmatched)
+            return allowed to blocked
+        }
+        val needDbLookup = ArrayList<String>()
         for (pkg in unmatched) {
+            if (HookDecisions.isDozeKeepReachablePackage(pkg, prefs)) {
+                allowed.add(pkg)
+            } else {
+                needDbLookup.add(pkg)
+            }
+        }
+        if (needDbLookup.isEmpty()) return allowed to blocked
+        // 租约只覆盖「设置后约 1 秒」的那一次同步；PowerKeeper 后续重建名单（开机、云策略更新）
+        // 早已超出租约。此时仅对配置库中明确为「无限制」的包放行添加，避免系统设置页回弹为智能推荐。
+        val bgControls = BatteryPolicyApplier.readBgControls(needDbLookup)
+        for (pkg in needDbLookup) {
             val unrestricted = bgControls[pkg]?.let { it == BatteryPolicyApplier.BG_NO_RESTRICT }
-            if (HookDecisions.allowPowerSaveMutation(isAdd = isAdd, unrestrictedInDatabase = unrestricted)) {
+            if (HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = unrestricted)) {
                 allowed.add(pkg)
             } else {
                 blocked.add(pkg)

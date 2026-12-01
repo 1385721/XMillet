@@ -147,6 +147,9 @@ object FreezeGateHooks {
             // Greeze 刚就绪：把「强制冻结」名单真正推下去（澎湃 3.0 没有 MilletPolicy 后唯一的下发通道）
             ForceFreezeBridge.applyAsync(force = true)
 
+            // 同步活跃消息应用的深睡网络白名单（纯内存投射）
+            BroadcastAndDozeHooks.scheduleMessageDozeSync()
+
             // 一次性回收旧版本写入的 xmillet_no_restrict_written 及对应系统键；无旧键时直接返回
             ModuleCleanupManager.scheduleLegacyMigration(ctx)
         }

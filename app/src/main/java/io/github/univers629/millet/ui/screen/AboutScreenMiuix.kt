@@ -90,6 +90,7 @@ import top.yukonga.miuix.kmp.blur.BlurColors
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import io.github.univers629.millet.ui.component.XMilletIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
@@ -194,18 +195,6 @@ fun AboutScreenMiuix(
         }
     }
 
-    val cardBlurColors = remember(isDark) {
-        if (isDark) {
-            listOf(
-                BlendColorEntry(Color(0x991E1E22), BlurBlendMode.SrcOver),
-            )
-        } else {
-            listOf(
-                BlendColorEntry(Color(0xCCF7F7FA), BlurBlendMode.SrcOver),
-            )
-        }
-    }
-
     Scaffold(
         topBar = {
             // 与设置/应用策略等子页共用同一套 BlurredBar + 玻璃按钮实现：
@@ -252,7 +241,7 @@ fun AboutScreenMiuix(
         BgEffectBackground(
             dynamicBackground = true,
             isOs3Effect = true,
-            // 两层采样源：背景 Spacer 录制 [backdrop]（供 Logo / 卡片的 textureBlur 自采样）；
+            // 两层采样源：背景 Spacer 录制 [backdrop]（供 Logo 的 textureBlur 自采样）；
             // 整页这一层录制 [barBackdrop]，只给顶栏的渐进模糊用，能采到 Logo 与列表内容的渐隐。
             modifier = Modifier
                 .fillMaxSize()
@@ -265,7 +254,7 @@ fun AboutScreenMiuix(
                 ),
             bgModifier = backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier,
             effectBackground = true,
-            isFullSize = false,
+            isFullSize = true,
             isDarkTheme = isDark,
             alpha = { (1f - scrollProgress).coerceIn(0f, 1f) },
         ) {
@@ -408,28 +397,11 @@ fun AboutScreenMiuix(
                 // 系统与环境卡片
                 item {
                     SmallTitle(text = "系统与环境")
-                    Card(
+                    GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp)
-                            .then(
-                                if (backdrop != null) {
-                                    Modifier.textureBlur(
-                                        backdrop = backdrop,
-                                        shape = RoundedCornerShape(16.dp),
-                                        blurRadius = 60f,
-                                        noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                        colors = BlurColors(blendColors = cardBlurColors),
-                                        enabled = true,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        colors = CardDefaults.defaultColors(
-                            color = colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                        ),
+                            .padding(bottom = 12.dp),
                     ) {
                         BasicComponent(
                             startAction = {
@@ -479,28 +451,11 @@ fun AboutScreenMiuix(
                 // 核心功能子页入口
                 item {
                     SmallTitle(text = "内容与许可")
-                    Card(
+                    GlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp)
-                            .then(
-                                if (backdrop != null) {
-                                    Modifier.textureBlur(
-                                        backdrop = backdrop,
-                                        shape = RoundedCornerShape(16.dp),
-                                        blurRadius = 60f,
-                                        noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                        colors = BlurColors(blendColors = cardBlurColors),
-                                        enabled = true,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        colors = CardDefaults.defaultColors(
-                            color = colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                        ),
+                            .padding(bottom = 12.dp),
                     ) {
                         ArrowPreference(
                             startAction = {

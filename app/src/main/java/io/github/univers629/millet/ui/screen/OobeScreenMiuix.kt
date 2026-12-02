@@ -104,8 +104,6 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -117,6 +115,7 @@ import top.yukonga.miuix.kmp.blur.BlurColors
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.GridView
@@ -418,6 +417,7 @@ fun OobeScreenMiuix(
                         BgEffectBackground(
                             dynamicBackground = true,
                             isOs3Effect = true,
+                            isFullSize = true,
                             // 采样源必须录在整页这一层：动态背景 + 列表 + 底部按钮。
                             // 只录背景 Spacer 时顶栏的渐进模糊只能采到一层平滑渐变，看不到内容向下渐隐。
                             modifier = Modifier
@@ -495,20 +495,17 @@ fun OobeScreenMiuix(
                                         }
                                     }
 
-                                    // 2. 核心系统权限卡片区域：Miuix 透光 Squircle 卡片
+                                    // 2. 核心系统权限卡片区域：Miuix 透光玻璃卡片（GlassCard）
                                     item(key = "permissions_card") {
                                         SmallTitle(
                                             text = "系统与服务权限",
                                             modifier = Modifier.fillMaxWidth()
                                         )
 
-                                        Card(
+                                        GlassCard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(bottom = 16.dp),
-                                            colors = CardDefaults.defaultColors(
-                                                color = colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                                            ),
                                         ) {
                                             // 权限 1：在 Xposed 管理器中激活
                                             BasicComponent(

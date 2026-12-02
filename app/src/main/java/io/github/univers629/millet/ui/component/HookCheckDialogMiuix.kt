@@ -173,6 +173,9 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S31" to "AurogonImmobulusMode#updateTargetList",
     "S32_CLOUD_FROZEN_WL" to "ListAppsManager#dealCloudWhiteList",
     "S33_POLICY_ALLOW_FREEZE" to "PolicyMaker#isAllowFreeze",
+    "S43_LIST_APPS_INIT" to "ListAppsManager#<init>",
+    "S44_WHITE_LIST_QUERY" to "ListAppsManager#isInWhiteList",
+    "S45_AUROGON_FILTER" to "AurogonFilterManager#filter",
     "S34" to "DeviceIdleController#isUpcomingAlarmClock",
     "S38_DOZE_BECOME_ACTIVE" to "DeviceIdleController#becomeActiveLocked",
     "S39_DOZE_STEP_IDLE" to "DeviceIdleController#stepIdleStateLocked",
@@ -230,8 +233,9 @@ fun generateHookDiagnostics(
                     "澎湃 OS3 的适配路径使用 KillProcessController 与 FrozenAppController 等新入口，不要求已移除的 com.miui.powerkeeper.millet 旧点位；" +
                         "具体宿主能力与注册结果仍以本机上报为准。"
                 VersionGate.RomTier.OS4 ->
-                    "澎湃 OS4 移除了 PowerKeeper 侧的 FrozenAppController 与 PowerCheckerController，冻结决策收归系统侧 Greeze/ListAppsManager，" +
-                        "PowerKeeper 侧由 KillProcessController 与 ActiveStateController 承担；具体注册结果以本机上报为准。"
+                    "澎湃 OS4 移除了 PowerKeeper 侧的 com.miui.powerkeeper.millet 整包与 FrozenAppController/PowerCheckerController，" +
+                        "冻结策略收归系统侧 Greeze 的 PolicyMaker、ListAppsManager 与 AurogonFilterManager（S32/S33/S43–S45），" +
+                        "PowerKeeper 侧由 KillProcessController 与 ActiveStateController 承担；旧电量侧点位在本版本无宿主属正常现象，具体注册结果以本机上报为准。"
                 null ->
                     "未能读取 ro.mi.os.version.name 与 ro.miui.ui.version.name，无法判断宿主版本；下面的条目按运行时探测结果展示。"
             } + "版本属性不能证明官方冻结链路已注册或内核冻结已完成。",

@@ -47,6 +47,7 @@ object FreezeGateHooks {
     private const val CLASS_RUNNING_PROCESS = "com.miui.server.greeze.RunningProcess"
     private const val CLASS_LIST_APPS_MANAGER = "com.miui.server.greeze.power.ListAppsManager"
     private const val CLASS_POLICY_MAKER = "com.miui.server.greeze.power.PolicyMaker"
+    private const val CLASS_AUROGON_FILTER_MANAGER = "com.miui.server.greeze.AurogonFilterManager"
 
     /** 统计边界深度超过该时长未更新，视为上次调用未配对退出，归零自愈。 */
     private const val STATS_DEPTH_STALE_NS = 200_000_000L
@@ -1265,6 +1266,123 @@ object FreezeGateHooks {
             param.result = null
             if (prefs.isLog) {
                 Logger.warn("系统侧拦截官方云墓碑白名单下发")
+            }
+        }
+    )
+
+    /** `AurogonFilterManager.MSG_FILTER_NO_RESTRICT_CASE`（无限制/白名单原因位）。 */
+    internal const val MSG_FILTER_NO_RESTRICT_CASE = 64
+
+    /** `PolicyMaker#checkFilterWhitelist` 传入 `AurogonFilterManager#filter` 的不可冻结组合掩码。 */
+    internal const val POLICY_CANNOT_FREEZE = 537029184
+
+    /**
+     * S43（澎湃 OS3 / OS4）：ListAppsManager#&lt;init&gt;(Context, PowerStrategyMode)
+     *
+     * 构造完成后记录类句柄，并将主用户免冻白名单（仅 `whiteAppSet`，不含 `messageAppSet`）
+     * 差分同步进 `USE_DATA_WHITE_LIST`，必要时同步屏蔽官方云墓碑白名单。
+     */
+    fun buildS43ListAppsManagerInitHook(): HookSpec = HookSpec(
+        id = "S43_LIST_APPS_INIT",
+        name = "ListAppsManager#<init>",
+        targetClass = CLASS_LIST_APPS_MANAGER,
+        methodName = null,
+        paramResolver = { _, clazz ->
+            val ctors = clazz.declaredConstructors
+            (ctors.firstOrNull { it.parameterCount == 2 } ?: ctors.minByOrNull { it.parameterCount })
+                ?.parameterTypes?.toList()
+        },
+        mode = HookMode.AFTER,
+        after = { param ->
+            val host = param.thisObject?.javaClass ?: return@HookSpec
+            SystemState.recordCloudFrozenWhiteListRaw(host, null)
+            val delta = SystemState.syncUserWhiteListToListAppsManager(clazz = host)
+            if (delta != null && (delta.first > 0 || delta.second > 0)) {
+                Logger.alwaysInfo("OS4 ListAppsManager 初始化：同步免冻白名单 +${delta.first}/-${delta.second}")
+            }
+            if (PrefReader.systemPrefs.blockCloudFrozenWhitelist) {
+                runCatching {
+                    SystemState.syncCloudFrozenWhiteListToListAppsManager(block = true, classLoader = host.classLoader)
+                }
+            }
+        }
+    )
+
+    /**
+     * S44（澎湃 OS3 / OS4）：ListAppsManager#isInWhiteList(String)
+     *
+     * 查询层补充主用户免冻白名单（仅 `whiteAppSet`），使 `preCheckSystemApp` 与
+     * `checkFilterWhitelist` 的 `WHITE_APP` 原因与模块配置保持一致。
+     */
+    fun buildS44WhiteListQueryHook(): HookSpec = HookSpec(
+        id = "S44_WHITE_LIST_QUERY",
+        name = "ListAppsManager#isInWhiteList",
+        targetClass = CLASS_LIST_APPS_MANAGER,
+        methodName = "isInWhiteList",
+        paramTypes = listOf(String::class.java),
+        mode = HookMode.AFTER,
+        after = { param ->
+            val pkg = param.args.getOrNull(0) as? String ?: return@HookSpec
+            if (param.result == true) return@HookSpec
+            if (!SystemState.isPrimaryUserWhitePackage(pkg)) return@HookSpec
+            param.result = true
+        }
+    )
+
+    /**
+     * 校验 `AurogonFilterManager#filter(uid, pkg, policy)` 是否应由模块免冻白名单收紧拦截。
+     *
+     * 仅在 `policy` 包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 且目标按 UID 命中 `whiteAppSet`
+     * 时拦截（不干扰仅查可见性 32、动态岛/下载 33554436 等不含 64 位的调用，也不把消息应用免冻）。
+     */
+    internal fun shouldInterceptAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_NO_RESTRICT_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        return AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, uid)
+    }
+
+    /**
+     * S45（澎湃 OS4 / Android 17）：AurogonFilterManager#filter(int, String, int): boolean
+     *
+     * 当宿主请求包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 的过滤检查并放行（返回 true）时，
+     * 若目标按 UID 命中用户免冻白名单（`whiteAppSet`，主用户与双开隔离），改写为 false 并写入
+     * `mContinueReason = 64`。仅对冻结主路径（`policy == 537029184`）计入冻结保护统计，
+     * 避免把闲置降级或高负载限频误记为冻结拦截，也不会与 S33 重复记账。
+     */
+    fun buildS45AurogonFilterHook(): HookSpec = HookSpec(
+        id = "S45_AUROGON_FILTER",
+        name = "AurogonFilterManager#filter",
+        targetClass = CLASS_AUROGON_FILTER_MANAGER,
+        methodName = "filter",
+        paramTypes = listOf(
+            Int::class.javaPrimitiveType!!,
+            String::class.java,
+            Int::class.javaPrimitiveType!!
+        ),
+        mode = HookMode.AFTER,
+        after = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            if (param.throwable != null) return@HookSpec
+            if (param.result != true) return@HookSpec
+            val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
+            val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            if (!shouldInterceptAurogonFilter(uid, pkg, policy, prefs)) return@HookSpec
+            param.result = false
+            runCatching { XReflect.setObjectField(param.thisObject, "mContinueReason", MSG_FILTER_NO_RESTRICT_CASE) }
+            if (policy == POLICY_CANNOT_FREEZE) {
+                if (prefs.freezeStats) {
+                    FreezeStatsRecorder.recordProtect(uid, "filter", pkg)
+                }
+                if (prefs.isLog) {
+                    Logger.warn("过滤层拦截冻结 $pkg (UID=$uid, 免冻白名单)")
+                }
             }
         }
     )

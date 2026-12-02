@@ -85,6 +85,11 @@ object SystemHooks {
                 PrefGroup.DOZE_FLAGS -> BroadcastAndDozeHooks.onDozeConfigChanged()
 
                 PrefGroup.APP_SETS -> {
+                    if (changedKey == PrefsKeys.WHITE_APP_SET || changedKey == "*") {
+                        // 白名单变更时同步刷新 S44 快照并对 ListAppsManager.USE_DATA_WHITE_LIST 做差分增删
+                        runCatching { SystemState.syncUserWhiteListToListAppsManager() }
+                            .onFailure { Logger.error("热同步 ListAppsManager 免冻白名单失败", it) }
+                    }
                     when (changedKey) {
                         PrefsKeys.MESSAGE_APP_SET,
                         PrefsKeys.FORCE_FREEZE_SET,
@@ -133,6 +138,10 @@ object SystemHooks {
         FreezeGateHooks.buildS31AurogonUpdateTargetListHook(classLoader),
         FreezeGateHooks.buildS32CloudFrozenWhiteListHook(),
         FreezeGateHooks.buildS33PolicyMakerAllowFreezeHook(),
+        // OS3/OS4：ListAppsManager 免冻白名单同步与查询、AurogonFilterManager NO_RESTRICT 过滤收紧
+        FreezeGateHooks.buildS43ListAppsManagerInitHook(),
+        FreezeGateHooks.buildS44WhiteListQueryHook(),
+        FreezeGateHooks.buildS45AurogonFilterHook(),
         BroadcastAndDozeHooks.buildS9BroadcastSkipPolicyHook(),
         BroadcastAndDozeHooks.buildS10BroadcastQueueDeliverHook(),
         FreezeGateHooks.buildS24AllowBroadcastHook(),
@@ -189,6 +198,15 @@ object SystemHooks {
         if (PrefReader.systemPrefs.blockCloudFrozenWhitelist) {
             SystemState.syncCloudFrozenWhiteListToListAppsManager(block = true, classLoader = classLoader)
         }
+        // OS3/OS4：ListAppsManager 可能早于 Hook 完成构造，启动期补同步一次主用户免冻白名单
+        SystemState.refreshPrimaryUserWhitePackageSnapshot()
+        runCatching { SystemState.syncUserWhiteListToListAppsManager(loader = classLoader) }
+            .onSuccess { delta ->
+                if (delta != null && (delta.first > 0 || delta.second > 0)) {
+                    Logger.alwaysInfo("ListAppsManager 免冻白名单同步：+${delta.first}/-${delta.second}")
+                }
+            }
+            .onFailure { Logger.error("ListAppsManager 免冻白名单同步失败", it) }
         if (SystemState.isGreezeReady) {
             SystemState.syncMessageAppsToAurogon()
             BroadcastAndDozeHooks.scheduleMessageDozeSync()

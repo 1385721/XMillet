@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 42 项）
+## 二、`system_server` 作用域 Hook 清单（共 45 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -50,6 +50,9 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S26` | `GreezeManagerService#thawUidAsync` | `BEFORE` | 存在即装 | 异步单 UID 解冻入口 `(int uid, int caller, String reason) -> void`，与 `S20` 共享裁决 |
 | `S27` | `GreezeManagerService#thawAll` | `BEFORE` | 全版本 | 全量解冻入口 `(String reason) -> boolean`；按 `disableCharge` / `disableScreenOnThaw` 拦截全量解冻，并在拦截后异步单独放行白名单与亮屏豁免目标 |
 | `S33_POLICY_ALLOW_FREEZE` | `com.miui.server.greeze.power.PolicyMaker#isAllowFreeze` | `AFTER` | OS4 | OS4 移除 `FrozenAppController` 后，冻结资格判定下沉至 `PolicyMaker`；命中硬保护目标时将 `FREEZE_ABLE` 改写为 `CANNOT_FREEZE` |
+| `S43_LIST_APPS_INIT` | `com.miui.server.greeze.power.ListAppsManager#<init>` | `AFTER` | OS3–OS4 | 构造完成后记录类句柄并将主用户免冻白名单（`whiteAppSet`）差分同步进 `USE_DATA_WHITE_LIST`，按需触发云白名单屏蔽 |
+| `S44_WHITE_LIST_QUERY` | `com.miui.server.greeze.power.ListAppsManager#isInWhiteList` | `AFTER` | OS3–OS4 | 查询层补充主用户免冻白名单，使 `preCheckSystemApp` 与 `checkFilterWhitelist` 的 `WHITE_APP` 原因与模块策略一致 |
+| `S45_AUROGON_FILTER` | `com.miui.server.greeze.AurogonFilterManager#filter` | `AFTER` | OS4 | 当 `policy` 含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 且目标按 UID 命中 `whiteAppSet` 时改写为 `false` 并置位 `mContinueReason = 64`；仅对冻结主路径（`537029184`）计入保护统计 |
 
 ### 4. 广播、WakeLock、查杀防护与双开 / 云白名单
 

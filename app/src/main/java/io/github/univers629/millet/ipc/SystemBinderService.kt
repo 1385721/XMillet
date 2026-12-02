@@ -1,5 +1,7 @@
 package io.github.univers629.millet.ipc
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Handler
 import android.os.HandlerThread
@@ -208,6 +210,18 @@ class SystemBinderService : Binder() {
                     true
                 }
 
+                MilletIpcContract.TX_ENSURE_POWER_KEEPER -> {
+                    data.enforceInterface(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+                    if (!isAuthorizedModuleCaller()) {
+                        Logger.alwaysWarn("拒绝未授权进程调用 TX_ENSURE_POWER_KEEPER: uid=${Binder.getCallingUid()}")
+                        reply?.writeException(SecurityException("Unauthorized caller"))
+                        return true
+                    }
+                    reply?.writeNoException()
+                    reply?.writeInt(ensurePowerKeeperAlive())
+                    true
+                }
+
                 MilletIpcContract.TX_GET_FREEZE_STATS -> {
                     data.enforceInterface(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
                     val windowName = data.readString()
@@ -296,6 +310,58 @@ class SystemBinderService : Binder() {
             Logger.error("SystemBinderService onTransact(code=$code) failed", t)
             false
         }
+    }
+
+    /**
+     * 启用并拉起「电量与性能（com.miui.powerkeeper）」。
+     *
+     * 当宿主包被 `pm disable` 禁用时，进程不会创建，电量侧 Hook 无法注入。
+     * 此处由 `system_server` 以自身身份检查组件启用状态，必要时恢复为默认并拉起常驻服务。
+     *
+     * @return 位掩码（[MilletIpcContract.ENSURE_PK_BIT_ENABLED] /
+     *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）。
+     */
+    private fun ensurePowerKeeperAlive(): Int {
+        if (clientCallbacks[MilletIpcContract.CLIENT_POWER_KEEPER]?.binder?.isBinderAlive == true) {
+            return MilletIpcContract.ENSURE_PK_BIT_CONNECTED
+        }
+        val ctx = SystemState.systemContext ?: return 0
+        val pkg = MilletIpcContract.PACKAGE_POWER_KEEPER
+        var bits = 0
+        val token = Binder.clearCallingIdentity()
+        try {
+            val pm = ctx.packageManager
+            val state = runCatching { pm.getApplicationEnabledSetting(pkg) }
+                .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+            ) {
+                runCatching {
+                    pm.setApplicationEnabledSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0)
+                }.onSuccess {
+                    bits = bits or MilletIpcContract.ENSURE_PK_BIT_ENABLED
+                    Logger.alwaysWarn("电量与性能处于禁用状态（state=$state），已由系统侧重新启用")
+                }.onFailure {
+                    Logger.error("重新启用 $pkg 失败: ${it.message}", it)
+                }
+            }
+            // startService 对已运行的常驻服务是幂等的，无论是否刚改写启用状态均补一次启动请求。
+            runCatching {
+                ctx.startService(Intent().setClassName(pkg, MilletIpcContract.POWER_KEEPER_BACKGROUND_SERVICE))
+            }.onSuccess {
+                bits = bits or MilletIpcContract.ENSURE_PK_BIT_STARTED
+                Logger.alwaysWarn("已向 $pkg 发起 PowerKeeperBackgroundService 启动请求")
+            }.onFailure {
+                Logger.error("拉起 $pkg 失败: ${it.message}", it)
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        if (clientCallbacks[MilletIpcContract.CLIENT_POWER_KEEPER]?.binder?.isBinderAlive == true) {
+            bits = bits or MilletIpcContract.ENSURE_PK_BIT_CONNECTED
+        }
+        return bits
     }
 
     /**

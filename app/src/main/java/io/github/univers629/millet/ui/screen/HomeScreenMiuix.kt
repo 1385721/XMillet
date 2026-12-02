@@ -3,6 +3,7 @@ import io.github.univers629.millet.ui.util.GlassOverlayListPopup
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
+import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import io.github.univers629.millet.BuildConfig
@@ -98,6 +99,9 @@ import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
+/** 「电量与性能」宿主包名，与模块作用域 `com.miui.powerkeeper` 保持一致。 */
+private const val POWER_KEEPER_PACKAGE = "com.miui.powerkeeper"
+
 @Immutable
 data class RunningProcessUiModel(
     val appName: String,
@@ -134,14 +138,52 @@ fun HomeRoute(
     val runtimeRepo = remember(context) { context.appUiContainer.runtimeAndAppsRepository }
     val vm: HomeViewModel = viewModel { HomeViewModel(runtimeRepo) }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val repairScope = rememberCoroutineScope()
+    var repairing by remember { mutableStateOf(false) }
+    var pkProbeGeneration by remember { mutableStateOf(0) }
+
+    // 仅在用户点击提示卡时请求 system_server 重新启用并拉起电量与性能，不在进入主页时静默修改系统包状态。
+    val ensurePowerKeeper: () -> Unit = remember(context, vm) {
+        {
+            if (!repairing) {
+                repairing = true
+                repairScope.launch {
+                    try {
+                        val bits = vm.ensurePowerKeeper()
+                        val message = when {
+                            bits == null -> "未连接到 XMillet 系统服务，请检查 LSPosed 作用域"
+                            bits == 0 -> "启用或拉起电量与性能失败，请检查系统日志"
+                            bits and io.github.univers629.millet.ipc.MilletIpcContract.ENSURE_PK_BIT_CONNECTED != 0 ->
+                                "电量与性能已连接"
+                            bits and io.github.univers629.millet.ipc.MilletIpcContract.ENSURE_PK_BIT_ENABLED != 0 ->
+                                "已重新启用并请求拉起电量与性能"
+                            else -> "已请求拉起电量与性能，等待双向握手"
+                        }
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        pkProbeGeneration++
+                        kotlinx.coroutines.delay(1_500L)
+                        vm.refresh()
+                        pkProbeGeneration++
+                    } finally {
+                        repairing = false
+                    }
+                }
+            }
+        }
+    }
 
     HomeScreenMiuix(
         runtimeStatus = uiState.runtimeStatus,
         configuredRuleCount = uiState.configuredRuleCount,
         runningProcesses = uiState.runningProcesses,
         bottomInnerPadding = bottomInnerPadding,
-        onRefresh = vm::refresh,
+        onRefresh = {
+            pkProbeGeneration++
+            vm.refresh()
+        },
         onThawAll = vm::thawAll,
+        onEnsurePowerKeeper = ensurePowerKeeper,
+        pkProbeGeneration = pkProbeGeneration,
         onNavigateToTab = onNavigateToTab,
         onNavigateToProcessList = onNavigateToProcessList,
         onOpenApps = onOpenApps,
@@ -160,6 +202,10 @@ fun HomeScreenMiuix(
     bottomInnerPadding: Dp,
     onRefresh: () -> Unit,
     onThawAll: () -> Unit = {},
+    /** 启用并拉起「电量与性能」；仅在电量侧未连接时由提示卡点击触发。 */
+    onEnsurePowerKeeper: () -> Unit = {},
+    /** 刷新电量与性能组件启用态探针的版本号。 */
+    pkProbeGeneration: Int = 0,
     onNavigateToTab: (io.github.univers629.millet.ui.component.BottomBarDestination) -> Unit,
     onNavigateToProcessList: (filterIndex: Int) -> Unit = {
         onNavigateToTab(io.github.univers629.millet.ui.component.BottomBarDestination.Processes)
@@ -334,13 +380,39 @@ fun HomeScreenMiuix(
                     }
                 }
 
-                // 2. 若 PowerKeeper 尚未握手连接，展示提示卡片
+                // 2. 若 PowerKeeper 尚未握手连接，按成因区分：缺失作用域 / 包被禁用 / 仅未运行
                 if (runtimeStatus.binderAlive && !runtimeStatus.powerKeeperConnected) {
                     item {
+                        val missingPkScope = frameworkState.isServiceConnected && !frameworkState.hasPowerKeeperScope
+                        val pkDisabled = remember(runtimeStatus.powerKeeperConnected, pkProbeGeneration) {
+                            runCatching {
+                                context.packageManager.getApplicationEnabledSetting(POWER_KEEPER_PACKAGE)
+                            }.getOrNull()?.let { state ->
+                                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                    state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                                    state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+                            } ?: false
+                        }
                         WarningCard(
-                            message = "「电量与性能 (PowerKeeper)」尚未连接到系统服务。重启电量与性能进程或亮灭屏一次即可自动完成双向握手。",
-                            level = WarningLevel.Notice,
-                            onClick = onRefresh
+                            message = when {
+                                missingPkScope ->
+                                    "LSPosed 作用域尚未勾选「电量与性能 (com.miui.powerkeeper)」。点按此处请求授权作用域。"
+                                pkDisabled ->
+                                    "「电量与性能 (PowerKeeper)」已被禁用，模块无法注入电量侧 Hook。点按此处由系统服务重新启用并拉起。"
+                                else ->
+                                    "「电量与性能 (PowerKeeper)」尚未连接到系统服务。点按此处尝试拉起；也可重启电量与性能进程或亮灭屏一次等待双向握手。"
+                            },
+                            level = if (missingPkScope || pkDisabled) WarningLevel.Error else WarningLevel.Notice,
+                            onClick = {
+                                if (missingPkScope) {
+                                    XposedPrefsBridge.requestMissingScopes { _, message ->
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        onRefresh()
+                                    }
+                                } else {
+                                    onEnsurePowerKeeper()
+                                }
+                            }
                         )
                     }
                 } else if (!runtimeStatus.binderAlive) {

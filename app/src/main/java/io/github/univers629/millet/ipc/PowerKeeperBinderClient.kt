@@ -461,6 +461,32 @@ object PowerKeeperBinderClient {
     }
 
     /**
+     * 请求 system_server 启用并拉起「电量与性能」（事务码 22）。
+     *
+     * App 侧无改写系统组件启用状态的权限，需由 system_server 以自身身份恢复并拉起服务。
+     *
+     * @return 位掩码（[MilletIpcContract.ENSURE_PK_BIT_ENABLED] /
+     *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）；
+     *   系统服务未连接时返回 null。
+     */
+    fun ensurePowerKeeperAlive(): Int? {
+        val binder = remoteSystemBinder ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+            binder.transact(MilletIpcContract.TX_ENSURE_POWER_KEEPER, data, reply, 0)
+            reply.readException()
+            reply.readInt()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    /**
      * 读取 system_server 采集的应用进程快照（事务码 14）。
      *
      * system_server 有权限直接读 `/proc/<pid>/…`，所以这条路径不需要 App 起 root shell。

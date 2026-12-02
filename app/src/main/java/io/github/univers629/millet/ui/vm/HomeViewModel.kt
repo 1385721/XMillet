@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class HomeUiState(
@@ -73,5 +74,14 @@ class HomeViewModel(
         viewModelScope.launch {
             runtimeRepo.thawAllFrozenUids()
         }
+    }
+
+    /**
+     * 启用并拉起「电量与性能」。
+     *
+     * 只解决「包被 pm disable / 进程被清掉」这一类断链；系统服务本身没连上时返回 null。
+     */
+    suspend fun ensurePowerKeeper(): Int? = withContext(Dispatchers.IO) {
+        PowerKeeperBinderClient.ensurePowerKeeperAlive()
     }
 }

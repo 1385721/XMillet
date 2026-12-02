@@ -231,4 +231,130 @@ class CloudWhitelistControlTest {
         assertTrue("com.os4.cloud.app" in FakeOs4ListAppsManager.USE_CLOUD_WHITE_LIST)
         assertTrue("com.os4.cloud.app" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
     }
+
+    @Test
+    fun os4ListAppsManager_userWhiteDifferentialSyncAddsAndRemovesWithoutTouchingBuiltInOrCloud() {
+        FakeOs4ListAppsManager.USE_DATA_WHITE_LIST.addAll(
+            listOf("com.miui.voiceassist", "com.os4.active.cloud")
+        )
+        FakeOs4ListAppsManager.USE_CLOUD_WHITE_LIST.add("com.os4.active.cloud")
+
+        // 1. 新增用户免冻白名单（含已存在于云名单与内置名单的包）
+        val first = SystemState.syncUserWhiteListToListAppsManagerClass(
+            clazz = FakeOs4ListAppsManager::class.java,
+            desiredUserWhitePackages = setOf("com.user.a", "com.user.b", "com.miui.voiceassist", "com.os4.active.cloud")
+        )
+        assertEquals(2 to 0, first)
+        assertTrue("com.user.a" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+        assertTrue("com.user.b" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+
+        // 2. 取消 com.user.b、com.miui.voiceassist 与 com.os4.active.cloud：
+        // 仅移除非内置且不在活跃云名单中的 com.user.b，保留内置与活跃云名单条目
+        val second = SystemState.syncUserWhiteListToListAppsManagerClass(
+            clazz = FakeOs4ListAppsManager::class.java,
+            desiredUserWhitePackages = setOf("com.user.a")
+        )
+        assertEquals(0 to 1, second)
+        assertTrue("com.user.a" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+        assertFalse("com.user.b" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+        assertTrue("com.miui.voiceassist" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+        assertTrue("com.os4.active.cloud" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+
+        // 3. 屏蔽云名单后若用户也移除了 com.user.a，应从 USE_DATA_WHITE_LIST 移除无粘滞残留
+        FakeOs4ListAppsManager.USE_CLOUD_WHITE_LIST.clear()
+        val third = SystemState.syncUserWhiteListToListAppsManagerClass(
+            clazz = FakeOs4ListAppsManager::class.java,
+            desiredUserWhitePackages = emptySet()
+        )
+        assertEquals(0 to 1, third)
+        assertFalse("com.user.a" in FakeOs4ListAppsManager.USE_DATA_WHITE_LIST)
+    }
+
+    @Test
+    fun s45AurogonFilter_onlyInterceptsNoRestrictMaskAndIsolatesMessageAndDualApps() {
+        val primaryUid = 10387
+        val dualUid = 999 * 100_000 + 10387
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.white.primary", "com.white.dual#999"),
+            messageAppSet = setOf("com.msg.only", "com.msg.only#999")
+        )
+
+        // 含 NO_RESTRICT(64) 掩码且命中主用户白名单：允许拦截
+        assertTrue(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.white.primary",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        // 不含 64 位的可见性(32)或动态岛+下载(33554436)调用：不得拦截
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.white.primary",
+                policy = 32,
+                prefs = prefs
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.white.primary",
+                policy = 33554436,
+                prefs = prefs
+            )
+        )
+        // 仅在 messageAppSet 中（未入免冻白名单）：不得在过滤层免冻
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.msg.only",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = dualUid,
+                pkg = "com.msg.only",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        // 主用户与双开按 UID 严格隔离
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = dualUid,
+                pkg = "com.white.primary",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        assertTrue(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = dualUid,
+                pkg = "com.white.dual",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.white.dual",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+        // 非受管系统 UID：不得拦截
+        assertFalse(
+            FreezeGateHooks.shouldInterceptAurogonFilter(
+                uid = 1000,
+                pkg = "com.white.primary",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs
+            )
+        )
+    }
 }

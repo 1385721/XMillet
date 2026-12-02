@@ -45,6 +45,22 @@ object MilletIpcContract {
     const val TX_GET_DUAL_APPS = 19           // 查询双开空间 (user 999) 已安装应用清单 -> String (`pkg|uid|flags`)
     const val TX_QUERY_UID_PACKAGES = 20     // 批量查询完整 UID 的成员包名，只读
     const val TX_CLEANUP_RESIDUE = 21        // 卸载前清理残留（释放 Doze、回收旧键、按需还原省电策略、删除 /data/system/XMillet）
+    const val TX_ENSURE_POWER_KEEPER = 22    // 启用并拉起电量与性能 -> 位掩码 int（见 ENSURE_PK_BIT_*）
+
+    /** `TX_ENSURE_POWER_KEEPER` 返回位掩码：本次改写了组件启用状态。 */
+    const val ENSURE_PK_BIT_ENABLED = 1
+
+    /** `TX_ENSURE_POWER_KEEPER` 返回位掩码：已发起常驻服务启动请求。 */
+    const val ENSURE_PK_BIT_STARTED = 2
+
+    /** `TX_ENSURE_POWER_KEEPER` 返回位掩码：调用返回时电量侧回调已连接。 */
+    const val ENSURE_PK_BIT_CONNECTED = 4
+
+    /** 电量与性能的宿主包名（模块作用域之一） */
+    const val PACKAGE_POWER_KEEPER = "com.miui.powerkeeper"
+
+    /** 电量与性能的后台常驻服务组件（system_server 侧拉起时使用） */
+    const val POWER_KEEPER_BACKGROUND_SERVICE = "com.miui.powerkeeper.PowerKeeperBackgroundService"
 
     const val MAX_UID_PACKAGES_QUERY = 512
     const val MAX_CLEANUP_BATTERY_REVERTS = 512

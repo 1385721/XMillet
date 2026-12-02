@@ -1163,8 +1163,9 @@ object SystemState {
 
     private val cloudFrozenWhiteListLock = Any()
     private val cachedCloudFrozenEntries = LinkedHashSet<String>()
+    private val injectedUserWhiteEntries = LinkedHashSet<String>()
 
-    /** 记录 S32 捕获到的 OS3/OS4 `ListAppsManager` 类与最近一次云墓碑白名单原始串。 */
+    /** 记录 S32/S43 捕获到的 OS3/OS4 `ListAppsManager` 类与最近一次云墓碑白名单原始串。 */
     fun recordCloudFrozenWhiteListRaw(clazz: Class<*>?, values: String?) {
         if (clazz != null) listAppsManagerClass = clazz
         if (!values.isNullOrBlank()) {
@@ -1172,12 +1173,114 @@ object SystemState {
         }
     }
 
+    /** 主用户免冻白名单（`whiteAppSet`）包名快照，供 S44 高频判定无分配读取；不含消息应用与仅双开条目。 */
+    @Volatile
+    private var primaryUserWhitePackageSnapshot: Set<String> = emptySet()
+
+    @Volatile
+    private var primaryUserWhiteSnapshotInitialized: Boolean = false
+
+    /** 刷新主用户免冻白名单包名快照；配置变更与启动期调用。 */
+    fun refreshPrimaryUserWhitePackageSnapshot(): Set<String> {
+        val primaryWhite = AppUidUtils.policyPackagesForUser(
+            PrefReader.systemPrefs.whiteAppSet,
+            AppUidUtils.PRIMARY_USER_ID
+        )
+        primaryUserWhitePackageSnapshot = primaryWhite
+        primaryUserWhiteSnapshotInitialized = true
+        return primaryWhite
+    }
+
+    /** 包名是否属于主用户显式配置的免冻白名单（不含消息应用）。 */
+    fun isPrimaryUserWhitePackage(packageName: String): Boolean {
+        if (!primaryUserWhiteSnapshotInitialized) refreshPrimaryUserWhitePackageSnapshot()
+        return packageName in primaryUserWhitePackageSnapshot
+    }
+
+    /**
+     * 将主用户免冻白名单（仅 `whiteAppSet`，不含 `messageAppSet` 与双开条目）差分同步进
+     * OS3/OS4 `ListAppsManager` 的 `USE_DATA_WHITE_LIST`。
+     *
+     * 新增条目写入并记录在 [injectedUserWhiteEntries]；取消白名单时仅移除非 ROM 内置且不在当前活跃云名单中的条目，
+     * 避免永久粘滞，也不会误删系统内置白名单。双开（user 999）按 UID 交由 S33/S45/S6/S7/S8/S23 独立保护。
+     *
+     * @return `(added, removed)`；宿主不存在 `ListAppsManager` 或找不到目标集合时返回 null。
+     */
+    fun syncUserWhiteListToListAppsManager(
+        clazz: Class<*>? = null,
+        loader: ClassLoader? = null
+    ): Pair<Int, Int>? {
+        val target = clazz
+            ?: listAppsManagerClass
+            ?: XReflect.findClassIfExists(
+                CLASS_LIST_APPS_MANAGER,
+                loader ?: greezeService?.javaClass?.classLoader ?: SystemState::class.java.classLoader
+            )?.also { listAppsManagerClass = it }
+            ?: return null
+        val desired = refreshPrimaryUserWhitePackageSnapshot()
+        return syncUserWhiteListToListAppsManagerClass(target, desired)
+    }
+
+    /** 供单测直接驱动的 `ListAppsManager` 用户免冻白名单差分同步。 */
+    internal fun syncUserWhiteListToListAppsManagerClass(
+        clazz: Class<*>,
+        desiredUserWhitePackages: Set<String>
+    ): Pair<Int, Int>? {
+        synchronized(cloudFrozenWhiteListLock) {
+            val dataWhiteSet = resolveStaticMutableSet(clazz, LIST_APPS_DATA_WHITE_FIELDS)
+                ?: resolveUseDataWhiteSetByMethod(clazz)
+                ?: return null
+            val cloudSet = resolveStaticMutableSet(clazz, LIST_APPS_CLOUD_FIELDS)
+            val builtInEntries = collectListAppsBuiltInEntries(clazz)
+
+            var removed = 0
+            for (pkg in ArrayList(injectedUserWhiteEntries)) {
+                if (pkg !in desiredUserWhitePackages) {
+                    val protectedByRom = pkg in builtInEntries || (cloudSet != null && pkg in cloudSet)
+                    if (!protectedByRom && dataWhiteSet.remove(pkg)) {
+                        removed++
+                    }
+                    injectedUserWhiteEntries.remove(pkg)
+                }
+            }
+
+            var added = 0
+            for (pkg in desiredUserWhitePackages) {
+                if (pkg.isEmpty()) continue
+                if (dataWhiteSet.add(pkg)) {
+                    added++
+                }
+                if (pkg !in builtInEntries) {
+                    injectedUserWhiteEntries.add(pkg)
+                }
+            }
+            return added to removed
+        }
+    }
+
+    private fun collectListAppsBuiltInEntries(clazz: Class<*>): Set<String> =
+        LinkedHashSet<String>().apply {
+            add(VOICE_ASSIST_PACKAGE)
+            for (fieldName in LIST_APPS_BUILTIN_WHITE_FIELDS) {
+                if (!RomCapabilities.hasField(clazz, fieldName)) continue
+                val raw = runCatching { XReflect.getStaticObjectField(clazz, fieldName) }.getOrNull()
+                if (raw is Collection<*>) {
+                    for (item in raw) {
+                        if (item is String && item.isNotEmpty()) add(item)
+                    }
+                }
+            }
+        }
+
     /** 仅供单测清理静态缓存。 */
     internal fun resetCloudFrozenWhiteListCacheForTest() {
         synchronized(cloudFrozenWhiteListLock) {
             listAppsManagerClass = null
             lastCloudFrozenWhiteListRaw = null
             cachedCloudFrozenEntries.clear()
+            injectedUserWhiteEntries.clear()
+            primaryUserWhitePackageSnapshot = emptySet()
+            primaryUserWhiteSnapshotInitialized = false
         }
     }
 

@@ -318,6 +318,7 @@ object PowerKeeperHooks {
             PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp)
         },
         after = { param ->
+            if (param.throwable != null) return@HookSpec
             val policy = param.thisObject ?: return@HookSpec
             if (PowerKeeperState.milletPolicyInstance == null) {
                 PowerKeeperState.milletPolicyInstance = policy
@@ -544,13 +545,28 @@ object PowerKeeperHooks {
             val bundle = param.args.getOrNull(0) as? Bundle ?: return@HookSpec
             val pkg = bundle.getString("App")?.takeIf { it.isNotBlank() } ?: return@HookSpec
             val cfg = bundle.getString("AppConfigure") ?: return@HookSpec
+            val prefs = PrefReader.powerKeeperPrefs
+            if (HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                    packageName = pkg,
+                    config = cfg,
+                    insideGetPowerSaveConfigure = PowerKeeperState.isInsideGetPowerSaveConfigure(),
+                    prefs = prefs,
+                )
+            ) {
+                PowerKeeperState.markAutoPromoteBlockedInGetConfigure()
+                param.result = -1
+                if (prefs.isLog) {
+                    Logger.info("拦截省电配置首次读取自动升格无限制: $pkg")
+                }
+                return@HookSpec
+            }
             val expectAdd = when (cfg) {
                 "no_restrict" -> true
                 "miui_auto", "restrict_bg", "no_bg" -> false
                 else -> return@HookSpec
             }
             PowerKeeperState.recordUserPowerSaveIntent(pkg, expectAdd)
-            if (PrefReader.powerKeeperPrefs.isLog && !PowerKeeperState.isInsideGetPowerSaveConfigure()) {
+            if (prefs.isLog && !PowerKeeperState.isInsideGetPowerSaveConfigure()) {
                 Logger.info("记录系统设置手动省电策略: $pkg -> $cfg")
             }
         },
@@ -596,8 +612,8 @@ object PowerKeeperHooks {
 
     /**
      * P32（全版本 MIUI 14 ~ OS4）：PowerSaveConfigureManager#getPowerSaveAppConfigure(Bundle, Bundle)
-     * 仅标记读取重入深度，防止 `getPowerSaveAppConfigure` 内部自发回退调用 `setPowerSaveAppConfigure`
-     * 被误判为用户手动操作。
+     * 标记读取重入深度，防止 `getPowerSaveAppConfigure` 内部自发回退/升格调用 `setPowerSaveAppConfigure`
+     * 被误判为用户手动操作；若 P31 拦截了首次访问的自动升格无限制，则同步将输出配置还原为 `miui_auto`。
      */
     private fun buildP32GetPowerSaveAppConfigureHook(): HookSpec = HookSpec(
         id = "P32_GET_POWER_SAVE_CONFIG",
@@ -607,7 +623,18 @@ object PowerKeeperHooks {
         paramTypes = listOf(Bundle::class.java, Bundle::class.java),
         mode = HookMode.BEFORE_AND_AFTER,
         before = { PowerKeeperState.enterGetPowerSaveConfigure() },
-        after = { PowerKeeperState.exitGetPowerSaveConfigure() }
+        after = { param ->
+            try {
+                if (PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure() && param.throwable == null) {
+                    val outBundle = param.args.getOrNull(1) as? Bundle
+                    if ((param.result as? Int) == 0 && outBundle?.getString("AppConfigure") == "no_restrict") {
+                        outBundle.putString("AppConfigure", "miui_auto")
+                    }
+                }
+            } finally {
+                PowerKeeperState.exitGetPowerSaveConfigure()
+            }
+        }
     )
 
     /**

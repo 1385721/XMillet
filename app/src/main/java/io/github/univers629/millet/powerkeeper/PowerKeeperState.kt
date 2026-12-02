@@ -216,7 +216,7 @@ object PowerKeeperState {
         val forceFreezeApps = AppUidUtils.policyPackagesForUser(prefs.forceFreezeSet, AppUidUtils.PRIMARY_USER_ID)
             .filterTo(LinkedHashSet()) { canRestrictPackage(it, prefs) }
         val whiteApps = AppUidUtils.policyPackagesForUser(prefs.whiteAppSet, AppUidUtils.PRIMARY_USER_ID)
-        val suppressMessageApps = LinkedHashSet(forceFreezeApps).apply {
+        val suppressMessageApps = LinkedHashSet<String>().apply {
             addAll(AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID))
             addAll(AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID))
         }.filterTo(LinkedHashSet()) { canRestrictPackage(it, prefs) }
@@ -502,19 +502,39 @@ object PowerKeeperState {
     private val inGetPowerSaveConfigureDepth = object : ThreadLocal<Int>() {
         override fun initialValue(): Int = 0
     }
+    private val autoPromoteBlockedInGetConfigure = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
 
     fun enterGetPowerSaveConfigure() {
         val current = inGetPowerSaveConfigureDepth.get() ?: 0
+        if (current == 0) autoPromoteBlockedInGetConfigure.set(false)
         inGetPowerSaveConfigureDepth.set(current + 1)
     }
 
     fun exitGetPowerSaveConfigure() {
         val current = inGetPowerSaveConfigureDepth.get() ?: 0
-        if (current <= 1) inGetPowerSaveConfigureDepth.remove()
-        else inGetPowerSaveConfigureDepth.set(current - 1)
+        if (current <= 1) {
+            inGetPowerSaveConfigureDepth.remove()
+            autoPromoteBlockedInGetConfigure.remove()
+        } else {
+            inGetPowerSaveConfigureDepth.set(current - 1)
+        }
     }
 
     fun isInsideGetPowerSaveConfigure(): Boolean = (inGetPowerSaveConfigureDepth.get() ?: 0) > 0
+
+    fun markAutoPromoteBlockedInGetConfigure() {
+        if (isInsideGetPowerSaveConfigure()) {
+            autoPromoteBlockedInGetConfigure.set(true)
+        }
+    }
+
+    fun consumeAutoPromoteBlockedInGetConfigure(): Boolean {
+        val blocked = autoPromoteBlockedInGetConfigure.get() == true
+        if (blocked) autoPromoteBlockedInGetConfigure.set(false)
+        return blocked
+    }
 
     fun recordUserPowerSaveIntent(
         packageName: String?,
@@ -553,9 +573,34 @@ object PowerKeeperState {
         }
         if (unmatched.isEmpty()) return allowed to blocked
         if (!isAdd) {
-            // 租约之外的移除请求一律拦截，避免 PowerKeeper 后台同步将 AOSP 原生「无限制」
-            // 以及微信、小米推送移出 Doze 白名单。
-            blocked.addAll(unmatched)
+            // 租约之外默认拦截移除，保护 AOSP 原生「无限制」与系统推送；
+            // 仅对明确加入强制冻结且配置库并非「无限制」的非保护包放行移除，避免滞留持久化 AOSP 白名单。
+            val forceFreezePkgs = AppUidUtils.policyPackagesForUser(prefs.forceFreezeSet, AppUidUtils.PRIMARY_USER_ID)
+            val removalCandidates = ArrayList<String>()
+            for (pkg in unmatched) {
+                if (pkg in forceFreezePkgs && !HookDecisions.isDozeKeepReachablePackage(pkg, prefs)) {
+                    removalCandidates.add(pkg)
+                } else {
+                    blocked.add(pkg)
+                }
+            }
+            if (removalCandidates.isNotEmpty()) {
+                val bgControls = BatteryPolicyApplier.readBgControls(removalCandidates)
+                for (pkg in removalCandidates) {
+                    val unrestricted = bgControls[pkg]?.let { it == BatteryPolicyApplier.BG_NO_RESTRICT }
+                    if (HookDecisions.allowPowerSaveMutation(
+                            isAdd = false,
+                            unrestrictedInDatabase = unrestricted,
+                            keepDozeReachable = false,
+                            allowForceFreezeRemoval = true,
+                        )
+                    ) {
+                        allowed.add(pkg)
+                    } else {
+                        blocked.add(pkg)
+                    }
+                }
+            }
             return allowed to blocked
         }
         val needDbLookup = ArrayList<String>()
@@ -592,6 +637,7 @@ object PowerKeeperState {
     internal fun clearUserPowerSaveLeasesForTest() {
         userPowerSaveLeases.clear()
         inGetPowerSaveConfigureDepth.remove()
+        autoPromoteBlockedInGetConfigure.remove()
     }
 
     // ==================== UID / 包名查询辅助方法 ====================

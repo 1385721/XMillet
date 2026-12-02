@@ -39,8 +39,8 @@ object ForceFreezeBridge {
         data class Failed(val error: Throwable) : FreezeOutcome
     }
 
-    /** 名单变化或 Greeze 刚就绪时触发一次异步下发。 */
-    fun applyAsync(force: Boolean = false) {
+    /** 名单变化、Greeze 就绪或息屏兜底时触发一次异步下发。 */
+    fun applyAsync(force: Boolean = false, checkAudioGps: Boolean = false) {
         if (!SystemState.isGreezeReady) return
         val snapshot = PrefReader.systemPrefs.forceFreezeSet
         if (snapshot.isEmpty()) {
@@ -58,7 +58,7 @@ object ForceFreezeBridge {
                         lastApplied = emptySet()
                         break
                     }
-                    if (applyNow(target)) {
+                    if (applyNow(target, checkAudioGps)) {
                         lastApplied = target
                     }
                     // 执行期间名单再次变化则追赶一轮，避免丢最后一次更新
@@ -72,7 +72,7 @@ object ForceFreezeBridge {
         }, "XMillet-ForceFreeze").start()
     }
 
-    private fun applyNow(target: Set<String>): Boolean {
+    private fun applyNow(target: Set<String>, checkAudioGps: Boolean): Boolean {
         val service = SystemState.greezeService ?: return false
         val invoker = resolveInvoker(service.javaClass)
         if (invoker == null) {
@@ -122,7 +122,7 @@ object ForceFreezeBridge {
                 skipped++
                 continue
             }
-            when (val outcome = invoker(service, uid, FORCE_FREEZE_REASON, false)) {
+            when (val outcome = invoker(service, uid, FORCE_FREEZE_REASON, checkAudioGps)) {
                 is FreezeOutcome.Done -> if (outcome.accepted) {
                     frozen++
                 } else {

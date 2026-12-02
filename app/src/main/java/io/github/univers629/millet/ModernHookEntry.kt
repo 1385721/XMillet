@@ -90,7 +90,12 @@ class ModernHookEntry : XposedModule() {
             )
             else -> null
         }
-        param.setSavedInstanceState(arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot))
+        val projectedDozePkgs = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM ->
+                runCatching { BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages() }.getOrNull()
+            else -> null
+        }
+        param.setSavedInstanceState(arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot, projectedDozePkgs))
         Logger.alwaysWarn("XMillet 热重载：接受重装请求（$savedRole）")
 
         when (savedRole) {
@@ -107,6 +112,7 @@ class ModernHookEntry : XposedModule() {
         val savedRole = saved?.getOrNull(0) as? String
         val savedLoader = saved?.getOrNull(1) as? ClassLoader
         val carriedSnapshot = saved?.getOrNull(2) as? Array<*>
+        val carriedProjectedDoze = saved?.getOrNull(3) as? Array<*>
 
         // 新一代代码有全新的静态字段，这里必须先挂上模块实例，
         // 否则它之前的日志会落在「模块实例为 null」的空档里丢掉。
@@ -138,13 +144,27 @@ class ModernHookEntry : XposedModule() {
                     if (!servicesReady) {
                         Logger.alwaysWarn("XMillet 热重载：未能重新获取 Greezer 服务，Hook 会装上但闸门保持放行，请重启设备")
                     }
+                    BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(carriedProjectedDoze)
                     bootstrapSystemServer(savedLoader, "热重载")
+                    // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单与深睡网络可达投射
+                    runCatching { SystemState.syncMessageAppsToAurogon() }
+                    runCatching { BroadcastAndDozeHooks.scheduleMessageDozeSync() }
+                    runCatching { SystemState.syncDualAppSupportToAurogon(PrefReader.systemPrefs.freezeDualApp) }
+                    runCatching { SystemState.syncUserWhiteListToListAppsManager() }
+                    runCatching {
+                        SystemState.syncCloudFrozenWhiteListToListAppsManager(
+                            PrefReader.systemPrefs.blockCloudFrozenWhitelist
+                        )
+                    }
                     runCatching { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) }
                 }
                 ROLE_POWERKEEPER -> {
                     PowerKeeperState.reacquireApplicationContext()
                     PowerKeeperState.restoreHostHandles(carriedSnapshot)
                     bootstrapPowerKeeper(savedLoader)
+                    runCatching { PowerKeeperState.applyMessageAndWhiteLists() }
+                    runCatching { PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp) }
+                    runCatching { PowerKeeperState.syncFastScreenOffFreeze(true) }
                 }
                 else -> Logger.alwaysWarn("XMillet 热重载：未知装机角色 $savedRole，跳过重装")
             }

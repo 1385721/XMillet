@@ -375,9 +375,12 @@ class GateDecisionTest {
     }
 
     @Test
-    fun `decideBroadcastAllow exempts message apps unless restricted`() {
+    fun `decideBroadcastAllow exempts message apps with forceFreeze unless blockThaw or ignoreNetworkWake`() {
         val prefs = PrefsSnapshot(
-            messageAppSet = setOf("com.tencent.mm", "com.example.muted"),
+            messageAppSet = setOf("com.tencent.mm", "com.example.muted", "com.example.blocked"),
+            forceFreezeSet = setOf("com.tencent.mm", "com.example.fgs"),
+            notFreezeWhenHasFgsSet = setOf("com.example.fgs"),
+            blockThawSet = setOf("com.example.blocked"),
             ignoreNetworkWakeSet = setOf("com.example.muted"),
         )
         assertEquals(
@@ -391,6 +394,20 @@ class GateDecisionTest {
             BroadcastGateVerdict.DelegateToRom,
             GateDecision.decideBroadcastAllow(
                 AppGateContext(10151, "com.example.muted", isUidFrozen = { true }),
+                prefs,
+            ),
+        )
+        assertEquals(
+            BroadcastGateVerdict.DelegateToRom,
+            GateDecision.decideBroadcastAllow(
+                AppGateContext(10152, "com.example.blocked", isUidFrozen = { true }),
+                prefs,
+            ),
+        )
+        assertEquals(
+            BroadcastGateVerdict.DelegateToRom,
+            GateDecision.decideBroadcastAllow(
+                AppGateContext(10153, "com.example.fgs", isUidFrozen = { true }, hasForegroundService = { true }),
                 prefs,
             ),
         )

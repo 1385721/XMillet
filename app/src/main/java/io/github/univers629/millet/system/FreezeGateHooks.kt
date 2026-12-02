@@ -1347,12 +1347,33 @@ object FreezeGateHooks {
     }
 
     /**
-     * S45（澎湃 OS4 / Android 17）：AurogonFilterManager#filter(int, String, int): boolean
+     * 校验 `AurogonFilterManager#filter(uid, pkg, policy)` 调用前是否应剥离 `MSG_FILTER_NO_RESTRICT_CASE(64)`：
+     * 当目标按 UID 命中用户显式配置的 `forceFreezeSet` 且不处于硬保护（白名单/内置保护）时剥离 64 位，
+     * 仅跳过 `NO_RESTRICT_APP` 豁免检查，其余前台/音视频/定位/输入法/动态岛等安全位保持原样生效。
+     */
+    internal fun shouldClearNoRestrictBitInAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_NO_RESTRICT_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, uid)) return false
+        if (pkg in io.github.univers629.millet.core.BuiltinProtect.FREEZE_EXEMPT_PACKAGES) return false
+        return AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, uid)
+    }
+
+    /**
+     * S45（澎湃 OS3 / OS4）：AurogonFilterManager#filter(int, String, int): boolean
      *
-     * 当宿主请求包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 的过滤检查并放行（返回 true）时，
-     * 若目标按 UID 命中用户免冻白名单（`whiteAppSet`，主用户与双开隔离），改写为 false 并写入
-     * `mContinueReason = 64`。仅对冻结主路径（`policy == 537029184`）计入冻结保护统计，
-     * 避免把闲置降级或高负载限频误记为冻结拦截，也不会与 S33 重复记账。
+     * - before：对按 UID 命中 `forceFreezeSet`（且非白名单/内置保护/输入法/无障碍）的目标，
+     *   从 `policy` 中剥离 `MSG_FILTER_NO_RESTRICT_CASE(64)`，使其不再因系统 `MILLET_NO_RESTRICT_APP`
+     *   而恒返 `NO_RESTRICT_APP`，同时完整保留其余运行态安全过滤位；
+     * - after：当宿主请求包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 并放行（返回 true）时，
+     *   若目标按 UID 命中用户免冻白名单（`whiteAppSet`，主用户与双开隔离），改写为 false 并写入
+     *   `mContinueReason = 64`。仅对冻结主路径（`policy == 537029184`）计入冻结保护统计，
+     *   避免把闲置降级或高负载限频误记为冻结拦截，也不会与 S33 重复记账。
      */
     fun buildS45AurogonFilterHook(): HookSpec = HookSpec(
         id = "S45_AUROGON_FILTER",
@@ -1364,7 +1385,20 @@ object FreezeGateHooks {
             String::class.java,
             Int::class.javaPrimitiveType!!
         ),
-        mode = HookMode.AFTER,
+        mode = HookMode.BEFORE_AND_AFTER,
+        before = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
+            val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            if (!shouldClearNoRestrictBitInAurogonFilter(uid, pkg, policy, prefs)) return@HookSpec
+            if (GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)) return@HookSpec
+            param.args[2] = policy and MSG_FILTER_NO_RESTRICT_CASE.inv()
+            if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
+                Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+            }
+        },
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
             if (param.throwable != null) return@HookSpec

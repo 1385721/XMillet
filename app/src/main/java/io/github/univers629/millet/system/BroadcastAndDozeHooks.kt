@@ -187,6 +187,7 @@ object BroadcastAndDozeHooks {
             runCatching {
                 val am = ctx.getSystemService(AlarmManager::class.java)
                 am?.cancel(dualScreenOffFreezeListener)
+                am?.cancel(forceFreezeScreenOffListener)
             }
         }
         val thread: HandlerThread?
@@ -208,6 +209,18 @@ object BroadcastAndDozeHooks {
     private val dualScreenOffPostRunnable = Runnable {
         if (!SystemState.hasAurogonIsUidValid && PrefReader.systemPrefs.freezeDualApp) {
             ForceFreezeBridge.freezeDualAppsOnScreenOffAsync()
+        }
+    }
+
+    private val forceFreezeScreenOffListener = AlarmManager.OnAlarmListener {
+        if (!hotReloading && PrefReader.systemPrefs.forceFreezeSet.isNotEmpty()) {
+            ForceFreezeBridge.applyAsync(force = true, checkAudioGps = true)
+        }
+    }
+
+    private val forceFreezeScreenOffPostRunnable = Runnable {
+        if (!hotReloading && PrefReader.systemPrefs.forceFreezeSet.isNotEmpty()) {
+            ForceFreezeBridge.applyAsync(force = true, checkAudioGps = true)
         }
     }
 
@@ -508,6 +521,7 @@ object BroadcastAndDozeHooks {
             }
         },
         after = { param ->
+            if (param.throwable != null) return@HookSpec
             val state = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
             val reason = (param.args.getOrNull(1) as? String) ?: ""
             val prefs = PrefReader.systemPrefs
@@ -1398,6 +1412,33 @@ object BroadcastAndDozeHooks {
                         "dualScrOff 未触发: hasUidValid=${SystemState.hasAurogonIsUidValid}, freezeDual=${prefs.freezeDualApp}"
                     )
                 }
+                handler.removeCallbacks(forceFreezeScreenOffPostRunnable)
+                if (prefs.forceFreezeSet.isNotEmpty()) {
+                    val ctx = SystemState.systemContext
+                    var forceAlarmScheduled = false
+                    if (ctx != null) {
+                        try {
+                            val am = ctx.getSystemService(AlarmManager::class.java)
+                            am?.cancel(forceFreezeScreenOffListener)
+                            am?.setExact(
+                                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                SystemClock.elapsedRealtime() + HookDecisions.FAST_SCREEN_OFF_FREEZE_MS.toLong(),
+                                "XMillet.ForceFreezeScrOff",
+                                forceFreezeScreenOffListener,
+                                handler
+                            )
+                            forceAlarmScheduled = am != null
+                        } catch (t: Throwable) {
+                            Logger.warn("forceFreezeScrOff setExact 回退 postDelayed: ${t.javaClass.simpleName}:${t.message}")
+                        }
+                    }
+                    if (!forceAlarmScheduled) {
+                        handler.postDelayed(
+                            forceFreezeScreenOffPostRunnable,
+                            HookDecisions.FAST_SCREEN_OFF_FREEZE_MS.toLong()
+                        )
+                    }
+                }
                 if (prefs.isLog || prefs.dozeLog) {
                     val batteryPct = queryCurrentBatteryPercent()
                     Logger.doze(Logger.Level.WARN, "========[屏幕关闭,电量$batteryPct%]========")
@@ -1410,9 +1451,12 @@ object BroadcastAndDozeHooks {
 
             Intent.ACTION_SCREEN_ON -> {
                 handler.removeCallbacks(dualScreenOffPostRunnable)
+                handler.removeCallbacks(forceFreezeScreenOffPostRunnable)
                 SystemState.systemContext?.let { ctx ->
                     try {
-                        ctx.getSystemService(AlarmManager::class.java)?.cancel(dualScreenOffFreezeListener)
+                        val am = ctx.getSystemService(AlarmManager::class.java)
+                        am?.cancel(dualScreenOffFreezeListener)
+                        am?.cancel(forceFreezeScreenOffListener)
                     } catch (_: Throwable) {
                     }
                 }
@@ -1553,6 +1597,25 @@ object BroadcastAndDozeHooks {
     internal fun clearProjectedMessageDozeWhitelist(controllerOverride: Any? = null): Boolean {
         val controller = controllerOverride ?: SystemState.deviceIdleController ?: return false
         return applyMessageDozeProjection(controller, emptyMap())
+    }
+
+    /** 导出已投射的纯内存深睡消息包名快照（纯 JDK `Array<String>`，供 API 102 热重载跨代交接）。 */
+    internal fun snapshotProjectedMessageDozePackages(): Array<String> =
+        synchronized(projectedMessageDozeLock) {
+            projectedMessageDozePackages.toTypedArray()
+        }
+
+    /** 恢复上一代通过热重载交接过来的纯内存深睡消息包名跟踪集。 */
+    internal fun restoreProjectedMessageDozePackages(packages: Array<*>?) {
+        if (packages == null || packages.isEmpty()) return
+        synchronized(projectedMessageDozeLock) {
+            for (item in packages) {
+                val pkg = item as? String
+                if (!pkg.isNullOrBlank()) {
+                    projectedMessageDozePackages.add(pkg)
+                }
+            }
+        }
     }
 
     internal fun resetProjectedMessageDozeForTest() {

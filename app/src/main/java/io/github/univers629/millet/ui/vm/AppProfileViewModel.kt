@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BatteryPolicyHelper
+import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
@@ -34,11 +35,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * 根据系统省电记录、AOSP 电池优化忽略状态以及活跃消息应用深睡白名单状态，生成单应用页展示文案。
+ */
+internal fun resolveSystemBatteryPolicyLabel(
+    noRestrict: Boolean,
+    ignoringBatteryOptimizations: Boolean,
+    isMessageDozeActive: Boolean,
+): String = when {
+    noRestrict -> "无限制（系统将跳过常规冻结）"
+    ignoringBatteryOptimizations && isMessageDozeActive ->
+        "深睡网络可达（仅 AOSP 白名单，不影响正常墓碑冻结）"
+    ignoringBatteryOptimizations -> "已忽略电池优化（AOSP 白名单）"
+    else -> "智能优化（未设为无限制）"
+}
+
+/**
  * 单应用策略页的系统交互桥接（进程快照扫描与系统省电策略读写，支持纯 JVM 测试替换）。
  */
 interface AppProfileSystemBridge {
     suspend fun scanAppProcesses(uid: Int): List<RootHelper.ProcessRawEntry>?
     suspend fun readSystemBatteryPolicy(packageName: String): Pair<Boolean, String>
+    suspend fun isIgnoringBatteryOptimizations(packageName: String): Boolean = false
     suspend fun setIgnoringBatteryOptimization(packageName: String): Boolean
     suspend fun restoreBatteryOptimization(packageName: String): Boolean
     fun buildFallbackAppModel(packageName: String, uid: Int): InstalledAppUiModel
@@ -60,13 +77,20 @@ internal class AndroidAppProfileSystemBridge(
     override suspend fun readSystemBatteryPolicy(packageName: String): Pair<Boolean, String> =
         withContext(ioDispatcher) {
             val noRestrict = BatteryPolicyHelper.isPackageNoRestrict(appContext, packageName)
-            val label = when {
-                noRestrict -> "无限制（系统包名级记录）"
-                appContext.getSystemService(PowerManager::class.java)
-                    ?.isIgnoringBatteryOptimizations(packageName) == true -> "已忽略电池优化（AOSP 白名单）"
-                else -> "未记录为无限制或忽略电池优化"
-            }
+            val ignoring = appContext.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(packageName) == true
+            val label = resolveSystemBatteryPolicyLabel(
+                noRestrict = noRestrict,
+                ignoringBatteryOptimizations = ignoring,
+                isMessageDozeActive = false,
+            )
             noRestrict to label
+        }
+
+    override suspend fun isIgnoringBatteryOptimizations(packageName: String): Boolean =
+        withContext(ioDispatcher) {
+            appContext.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(packageName) == true
         }
 
     override suspend fun setIgnoringBatteryOptimization(packageName: String): Boolean =
@@ -123,7 +147,9 @@ private data class LocalProfileState(
     val isScanningProcesses: Boolean = false,
     val processSnapshotUnavailable: Boolean = false,
     val hasScannedProcesses: Boolean = false,
+    val systemPolicyLoaded: Boolean = false,
     val systemUnrestricted: Boolean = false,
+    val systemIgnoringBatteryOpt: Boolean = false,
     val systemPolicyLabel: String = "读取中…",
 )
 
@@ -271,38 +297,57 @@ class AppProfileViewModel(
     }
 
     private suspend fun refreshSystemPolicy() {
-        runCatching { bridge.readSystemBatteryPolicy(packageName) }
-            .onSuccess { (unrestricted, label) ->
-                localState.update {
-                    it.copy(
-                        systemUnrestricted = unrestricted,
-                        systemPolicyLabel = label,
-                    )
-                }
+        runCatching {
+            val (unrestricted, label) = bridge.readSystemBatteryPolicy(packageName)
+            val ignoring = bridge.isIgnoringBatteryOptimizations(packageName)
+            Triple(unrestricted, ignoring, label)
+        }.onSuccess { (unrestricted, ignoring, label) ->
+            localState.update {
+                it.copy(
+                    systemPolicyLoaded = true,
+                    systemUnrestricted = unrestricted,
+                    systemIgnoringBatteryOpt = ignoring,
+                    systemPolicyLabel = label,
+                )
             }
+        }
     }
 
     private fun buildUiState(
         app: InstalledAppUiModel,
         prefs: PrefsSnapshot,
         local: LocalProfileState,
-    ): AppProfileUiState = AppProfileUiState(
-        app = app,
-        isDualApp = isDualApp,
-        inWhite = AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid),
-        inMessage = AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid),
-        inForceFreeze = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, packageName, uid),
-        inBlockThaw = AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, uid),
-        inForbidSync = AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, packageName, uid),
-        inNotFreezeFgs = AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, packageName, uid),
-        inIgnoreNetworkWake = AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid),
-        appProcesses = local.appProcesses,
-        isScanningProcesses = local.isScanningProcesses,
-        processSnapshotUnavailable = local.processSnapshotUnavailable,
-        hasScannedProcesses = local.hasScannedProcesses,
-        systemUnrestricted = local.systemUnrestricted,
-        systemPolicyLabel = local.systemPolicyLabel,
-    )
+    ): AppProfileUiState {
+        val isMessageDozeActive = packageName in HookDecisions.resolveMessageDozePackages(prefs)
+        val resolvedPolicyLabel = if (
+            local.systemPolicyLoaded && !local.systemUnrestricted && local.systemIgnoringBatteryOpt
+        ) {
+            resolveSystemBatteryPolicyLabel(
+                noRestrict = false,
+                ignoringBatteryOptimizations = true,
+                isMessageDozeActive = isMessageDozeActive,
+            )
+        } else {
+            local.systemPolicyLabel
+        }
+        return AppProfileUiState(
+            app = app,
+            isDualApp = isDualApp,
+            inWhite = AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid),
+            inMessage = AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid),
+            inForceFreeze = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, packageName, uid),
+            inBlockThaw = AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, uid),
+            inForbidSync = AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, packageName, uid),
+            inNotFreezeFgs = AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, packageName, uid),
+            inIgnoreNetworkWake = AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid),
+            appProcesses = local.appProcesses,
+            isScanningProcesses = local.isScanningProcesses,
+            processSnapshotUnavailable = local.processSnapshotUnavailable,
+            hasScannedProcesses = local.hasScannedProcesses,
+            systemUnrestricted = local.systemUnrestricted,
+            systemPolicyLabel = resolvedPolicyLabel,
+        )
+    }
 
     companion object {
         /**

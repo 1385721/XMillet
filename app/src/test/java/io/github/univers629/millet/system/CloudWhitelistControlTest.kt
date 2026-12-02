@@ -357,4 +357,93 @@ class CloudWhitelistControlTest {
             )
         )
     }
+
+    @Test
+    fun `shouldClearNoRestrictBitInAurogonFilter strips bit 64 only for forceFreezeSet targets`() {
+        val primaryUid = 10387
+        val dualUid = 999 * 100_000 + 10387
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.white.primary"),
+            messageAppSet = setOf("com.tencent.mm"),
+            forceFreezeSet = setOf("com.tencent.mm", "com.forced.dual#999"),
+        )
+
+        // 消息应用 + 强制冻结且掩码含 NO_RESTRICT(64)：清除 bit 64
+        assertTrue(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.tencent.mm",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        assertTrue(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.tencent.mm",
+                policy = FreezeGateHooks.MSG_FILTER_NO_RESTRICT_CASE,
+                prefs = prefs,
+            )
+        )
+        // 不含 bit 64 的掩码不改写
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.tencent.mm",
+                policy = 32,
+                prefs = prefs,
+            )
+        )
+        // 免冻白名单与普通应用不清除 bit 64
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.white.primary",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.example.other",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        // 主用户与双开按 UID 严格隔离
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = dualUid,
+                pkg = "com.tencent.mm",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        assertTrue(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = dualUid,
+                pkg = "com.forced.dual",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = primaryUid,
+                pkg = "com.forced.dual",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+        // 系统 UID 不改写
+        assertFalse(
+            FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                uid = 1000,
+                pkg = "com.tencent.mm",
+                policy = FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                prefs = prefs,
+            )
+        )
+    }
 }

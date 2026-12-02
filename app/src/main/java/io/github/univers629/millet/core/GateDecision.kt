@@ -268,15 +268,16 @@ internal object GateDecision {
         if (thawVerdict is ThawGateVerdict.Intercept) {
             return BroadcastGateVerdict.Intercept(thawVerdict.rule)
         }
-        val suppressSoftExemption = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.blockThawSet, pkg, ctx.uid) ||
+        val suppressMessageExemption = AppUidUtils.containsPolicyTarget(prefs.blockThawSet, pkg, ctx.uid) ||
             AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, pkg, ctx.uid)
+        val suppressFgsExemption = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) ||
+            suppressMessageExemption
         val exempt = AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, ctx.uid) ||
             ctx.serviceRoleProtection().blocksFreeze ||
-            (!suppressSoftExemption &&
-                (AppUidUtils.containsPolicyTarget(prefs.messageAppSet, pkg, ctx.uid) ||
-                    (AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkg, ctx.uid) &&
-                        ctx.hasForegroundService())))
+            (!suppressMessageExemption && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, pkg, ctx.uid)) ||
+            (!suppressFgsExemption &&
+                AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkg, ctx.uid) &&
+                ctx.hasForegroundService())
         return if (exempt) {
             BroadcastGateVerdict.AllowExempt
         } else {

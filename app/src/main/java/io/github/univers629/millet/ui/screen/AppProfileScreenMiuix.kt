@@ -352,7 +352,11 @@ fun AppProfileContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)
                                 .padding(bottom = 12.dp),
-                            message = "系统包名级省电策略记录为「无限制 (MILLET_NO_RESTRICT_APP)」，该记录不代表当前进程的内核冻结状态。",
+                            message = if (inForceFreeze) {
+                                "系统省电策略为「无限制 (MILLET_NO_RESTRICT_APP)」；已开启强制冻结，模块将在冻结过滤与息屏时绕过该无限制豁免。"
+                            } else {
+                                "系统省电策略为「无限制 (MILLET_NO_RESTRICT_APP)」，系统原生会跳过常规墓碑冻结；如需正常冻结，请点下方前往系统设置切换为「智能限制后台运行」。"
+                            },
                             level = WarningLevel.Notice
                         )
                     }

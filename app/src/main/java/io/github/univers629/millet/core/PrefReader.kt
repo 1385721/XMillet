@@ -140,6 +140,14 @@ object PrefReader {
             if (changedKey == PrefsKeys.FORCE_FREEZE_SET || prev.forceFreezeSet != updated.forceFreezeSet) {
                 dispatchSystemReloadCallback(PrefsKeys.FORCE_FREEZE_SET, PrefGroup.APP_SETS, updated)
             }
+            if (changedKey == PrefsKeys.BLOCK_THAW_SET || prev.blockThawSet != updated.blockThawSet) {
+                dispatchSystemReloadCallback(PrefsKeys.BLOCK_THAW_SET, PrefGroup.APP_SETS, updated)
+            }
+            if (changedKey == PrefsKeys.IGNORE_NETWORK_WAKE_SET ||
+                prev.ignoreNetworkWakeSet != updated.ignoreNetworkWakeSet
+            ) {
+                dispatchSystemReloadCallback(PrefsKeys.IGNORE_NETWORK_WAKE_SET, PrefGroup.APP_SETS, updated)
+            }
         }
     }
 

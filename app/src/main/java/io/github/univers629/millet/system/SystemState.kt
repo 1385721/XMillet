@@ -496,7 +496,6 @@ object SystemState {
         // ROM 消息名单按包名生效，双开策略不能投影为主用户包名。
         val prefs = PrefReader.systemPrefs
         val suppressMessageApps = LinkedHashSet<String>().apply {
-            addAll(AppUidUtils.policyPackagesForUser(prefs.forceFreezeSet, AppUidUtils.PRIMARY_USER_ID))
             addAll(AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID))
             addAll(AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID))
         }.filterTo(LinkedHashSet()) { canRestrictMessagePackage(it, prefs) }

@@ -87,34 +87,35 @@ class DiagnosticsAndBatteryPolicyTest {
     }
 
     @Test
-    fun powerSaveFilter_blocksUnleasedRemovalsAndAllowsMessageAndXmsfAdditions() {
+    fun powerSaveFilter_tightensMessagePersistenceAndAllowsForceFreezeRemoval() {
         val now = 300_000L
         val prefs = PrefsSnapshot(
             whiteAppSet = setOf("com.example.keep"),
             messageAppSet = setOf("com.tencent.mm"),
+            forceFreezeSet = setOf("com.example.forced"),
         )
 
-        // P7: 放行消息应用、白名单和系统推送，拦截无关应用自动加入
+        // P7: 仅放行免冻白名单与系统推送，活跃消息应用走纯内存投射、不写入持久化用户白名单
         val (addAllowed, addBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
             packages = arrayOf("com.tencent.mm", "com.xiaomi.xmsf", "com.example.keep", "com.xiaomi.market"),
             isAdd = true,
             nowMs = now,
             prefs = prefs,
         )
-        assertEquals(listOf("com.tencent.mm", "com.xiaomi.xmsf", "com.example.keep"), addAllowed)
-        assertEquals(listOf("com.xiaomi.market"), addBlocked)
+        assertEquals(listOf("com.xiaomi.xmsf", "com.example.keep"), addAllowed)
+        assertEquals(listOf("com.tencent.mm", "com.xiaomi.market"), addBlocked)
 
-        // P8: 租约之外一律拦截移除（防止 AOSP 原生「无限制」与微信/小米推送被还原为优化）
+        // P8: 非强制冻结目标租约外仍拦截移除；强制冻结目标（且非白名单/非无限制）放行移除
         val (remAllowed, remBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
-            packages = arrayOf("com.tencent.mobileqq", "com.tencent.mm", "com.xiaomi.xmsf"),
+            packages = arrayOf("com.tencent.mobileqq", "com.tencent.mm", "com.xiaomi.xmsf", "com.example.forced"),
             isAdd = false,
             nowMs = now,
             prefs = prefs,
         )
-        assertTrue(remAllowed.isEmpty())
+        assertEquals(listOf("com.example.forced"), remAllowed)
         assertEquals(listOf("com.tencent.mobileqq", "com.tencent.mm", "com.xiaomi.xmsf"), remBlocked)
 
-        // 仅在 15s 手动租约内放行用户在 MIUI 省电策略里明确切出「无限制」的目标包
+        // 15s 手动租约内放行用户在 MIUI 省电策略里明确切出「无限制」的目标包
         PowerKeeperState.recordUserPowerSaveIntent("com.example.manual", expectAdd = false, nowMs = now)
         val (manualAllowed, manualBlocked) = PowerKeeperState.filterPowerSaveWhitelistMutation(
             packages = arrayOf("com.example.manual", "com.tencent.mobileqq"),
@@ -124,6 +125,56 @@ class DiagnosticsAndBatteryPolicyTest {
         )
         assertEquals(listOf("com.example.manual"), manualAllowed)
         assertEquals(listOf("com.tencent.mobileqq"), manualBlocked)
+    }
+
+    @Test
+    fun autoPromoteBlockedFlag_tracksWithinGetConfigureAndResetsOnExit() {
+        assertFalse(PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure())
+        PowerKeeperState.enterGetPowerSaveConfigure()
+        try {
+            assertFalse(PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure())
+            PowerKeeperState.markAutoPromoteBlockedInGetConfigure()
+            assertTrue(PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure())
+            assertFalse(PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure())
+            PowerKeeperState.markAutoPromoteBlockedInGetConfigure()
+        } finally {
+            PowerKeeperState.exitGetPowerSaveConfigure()
+        }
+        assertFalse(PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure())
+    }
+
+    @Test
+    fun messageDozeProjection_handoffAcrossHotReloadPreservesReversibleCleanup() {
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
+        val fakeController = FakeDeviceIdleController()
+        val appIds = mapOf("com.tencent.mm" to 10201)
+
+        // 旧代投射微信进纯内存深睡白名单，然后导出纯 JDK String[] 交接快照
+        val prefsWithWeChat = PrefsSnapshot(messageAppSet = setOf("com.tencent.mm"))
+        assertTrue(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
+                controllerOverride = fakeController,
+                prefsOverride = prefsWithWeChat,
+                appIdResolver = { appIds[it] ?: -1 },
+            )
+        )
+        assertTrue("com.tencent.mm" in fakeController.mPowerSaveWhitelistApps)
+        val handoff = io.github.univers629.millet.system.BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages()
+        assertEquals(listOf("com.tencent.mm"), handoff.toList())
+
+        // 模拟新一代启动：静态跟踪集归零后从交接快照恢复，再移除微信应可干净撤回且不误删 ROM 原生项
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(handoff)
+        val prefsEmpty = PrefsSnapshot(messageAppSet = emptySet())
+        assertTrue(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
+                controllerOverride = fakeController,
+                prefsOverride = prefsEmpty,
+                appIdResolver = { appIds[it] ?: -1 },
+            )
+        )
+        assertFalse("com.tencent.mm" in fakeController.mPowerSaveWhitelistApps)
+        assertTrue("com.xiaomi.xmsf" in fakeController.mPowerSaveWhitelistApps)
     }
 
     @Suppress("unused")

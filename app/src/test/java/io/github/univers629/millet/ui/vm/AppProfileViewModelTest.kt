@@ -67,9 +67,11 @@ class AppProfileViewModelTest {
     private class FakeBridge : AppProfileSystemBridge {
         var setBatteryCalls = 0
         var batteryWriteResult = true
+        var ignoringBatteryOpt = false
 
         override suspend fun scanAppProcesses(uid: Int): List<RootHelper.ProcessRawEntry> = emptyList()
         override suspend fun readSystemBatteryPolicy(packageName: String) = false to "智能推荐"
+        override suspend fun isIgnoringBatteryOptimizations(packageName: String): Boolean = ignoringBatteryOpt
         override suspend fun setIgnoringBatteryOptimization(packageName: String): Boolean {
             setBatteryCalls++
             return batteryWriteResult
@@ -178,6 +180,86 @@ class AppProfileViewModelTest {
         testScheduler.advanceUntilIdle()
         assertTrue(vm.uiState.value.inWhite)
         assertEquals(0, bridge.setBatteryCalls)
+
+        collector.cancel()
+        repoScope.cancel()
+    }
+
+    @Test
+    fun resolveSystemBatteryPolicyLabelDistinguishesUnrestrictedMessageDozeAndAospWhitelist() {
+        assertEquals(
+            "无限制（系统将跳过常规冻结）",
+            resolveSystemBatteryPolicyLabel(
+                noRestrict = true,
+                ignoringBatteryOptimizations = true,
+                isMessageDozeActive = true,
+            )
+        )
+        assertEquals(
+            "深睡网络可达（仅 AOSP 白名单，不影响正常墓碑冻结）",
+            resolveSystemBatteryPolicyLabel(
+                noRestrict = false,
+                ignoringBatteryOptimizations = true,
+                isMessageDozeActive = true,
+            )
+        )
+        assertEquals(
+            "已忽略电池优化（AOSP 白名单）",
+            resolveSystemBatteryPolicyLabel(
+                noRestrict = false,
+                ignoringBatteryOptimizations = true,
+                isMessageDozeActive = false,
+            )
+        )
+        assertEquals(
+            "智能优化（未设为无限制）",
+            resolveSystemBatteryPolicyLabel(
+                noRestrict = false,
+                ignoringBatteryOptimizations = false,
+                isMessageDozeActive = false,
+            )
+        )
+    }
+
+    @Test
+    fun messageDozeLabelUpdatesDynamicallyWhenIgnoringBatteryOptimizations() = runTest(mainRule.dispatcher) {
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = FakePackageSource(),
+            environmentSource = FakeRuntimeSource(),
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+        )
+        val bridge = FakeBridge().apply { ignoringBatteryOpt = true }
+        val vm = AppProfileViewModel(
+            packageName = "com.example.chat",
+            uid = 10201,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            bridge = bridge,
+            scanDelayMs = 0L,
+        )
+        val collector = launch { vm.uiState.collect() }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals("已忽略电池优化（AOSP 白名单）", vm.uiState.value.systemPolicyLabel)
+
+        vm.setMessageApp(true)
+        testScheduler.advanceUntilIdle()
+        assertEquals("深睡网络可达（仅 AOSP 白名单，不影响正常墓碑冻结）", vm.uiState.value.systemPolicyLabel)
+
+        // 同时开启强制冻结时仍保持深睡网络可达文案
+        vm.setForceFreeze(true)
+        testScheduler.advanceUntilIdle()
+        assertEquals("深睡网络可达（仅 AOSP 白名单，不影响正常墓碑冻结）", vm.uiState.value.systemPolicyLabel)
+
+        // 开启忽略网络唤醒（互斥关闭消息应用）后回落为普通 AOSP 白名单文案
+        vm.setIgnoreNetworkWake(true)
+        testScheduler.advanceUntilIdle()
+        assertEquals("已忽略电池优化（AOSP 白名单）", vm.uiState.value.systemPolicyLabel)
 
         collector.cancel()
         repoScope.cancel()

@@ -52,7 +52,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S33_POLICY_ALLOW_FREEZE` | `com.miui.server.greeze.power.PolicyMaker#isAllowFreeze` | `AFTER` | OS4 | OS4 移除 `FrozenAppController` 后，冻结资格判定下沉至 `PolicyMaker`；命中硬保护目标时将 `FREEZE_ABLE` 改写为 `CANNOT_FREEZE` |
 | `S43_LIST_APPS_INIT` | `com.miui.server.greeze.power.ListAppsManager#<init>` | `AFTER` | OS3–OS4 | 构造完成后记录类句柄并将主用户免冻白名单（`whiteAppSet`）差分同步进 `USE_DATA_WHITE_LIST`，按需触发云白名单屏蔽 |
 | `S44_WHITE_LIST_QUERY` | `com.miui.server.greeze.power.ListAppsManager#isInWhiteList` | `AFTER` | OS3–OS4 | 查询层补充主用户免冻白名单，使 `preCheckSystemApp` 与 `checkFilterWhitelist` 的 `WHITE_APP` 原因与模块策略一致 |
-| `S45_AUROGON_FILTER` | `com.miui.server.greeze.AurogonFilterManager#filter` | `AFTER` | OS4 | 当 `policy` 含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 且目标按 UID 命中 `whiteAppSet` 时改写为 `false` 并置位 `mContinueReason = 64`；仅对冻结主路径（`537029184`）计入保护统计 |
+| `S45_AUROGON_FILTER` | `com.miui.server.greeze.AurogonFilterManager#filter` | `BEFORE_AND_AFTER` | OS3–OS4 | `before` 对命中 `forceFreezeSet` 且非硬保护的受管 UID 剥离 `policy` 中的 `MSG_FILTER_NO_RESTRICT_CASE(64)`（仅跳过 `NO_RESTRICT_APP` 豁免，保留音视频/定位/前台等运行态安全位）；`after` 对含 64 位且命中 `whiteAppSet` 的受管 UID 改写为 `false` 并置位 `mContinueReason = 64`（仅对冻结主路径 `537029184` 计入保护统计） |
 
 ### 4. 广播、WakeLock、查杀防护与双开 / 云白名单
 
@@ -131,9 +131,9 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `P26_AUDIO_KILL` | `AudioDisguiseController#killApp` | `BEFORE` | OS3–OS4 | 音频欺骗查杀入口守卫 |
 | `P27` | `GlobalFeatureConfigureHelper#updateGlobalConfigure` | `BEFORE` | 全版本 | 按 `blockCloudDozeWhitelist` 与 `blockCloudFrozenWhitelist` 分别过滤 `dozeWhiteListApps` / `FrozenNewWhiteList` / `bright_frozen` 等 Bundle 键 |
 | `P30_CLOUD_DOZE_READ` | `GlobalFeatureConfigureHelper#getDozeWhiteListApps` | `BEFORE` | 全版本 | 开启 `blockCloudDozeWhitelist` 时对宿主返回空列表（模块自身查询读取时绕过） |
-| `P7` / `P8` | `CommonAdapter#addPowerSaveWhitelistApps` / `removePowerSaveWhitelistApps` | `BEFORE` | 全版本 | 拦截 `PowerKeeper` 自动增删 Doze 省电白名单，同时结合 `P31`/`P32` 短时租约与 `userTable.bgControl` 真值放行用户在系统设置中的手动切换 |
-| `P31_USER_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#setPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 记录用户在系统设置「省电策略」手动设置 `no_restrict` / 默认的短时意图；返回 `-1`（缺库行）时调用 `BatteryPolicyApplier` 补写配置行避免界面回弹 |
-| `P32_GET_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#getPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 标记读取重入深度，区分系统内部自发回退写入与用户手动点击 |
+| `P7` / `P8` | `CommonAdapter#addPowerSaveWhitelistApps` / `removePowerSaveWhitelistApps` | `BEFORE` | 全版本 | 拦截 `PowerKeeper` 自动增删持久化 Doze 用户白名单；`P7` 仅放行手动租约、库内 `noRestrict`、免冻白名单与 `com.xiaomi.xmsf`（消息应用深睡网络可达走纯内存 `mPowerSaveWhitelistApps` 投射），`P8` 在手动租约之外仅放行非白名单且非 `noRestrict` 的 `forceFreezeSet` 目标移除 |
+| `P31_USER_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#setPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 记录用户在系统设置「省电策略」手动设置 `no_restrict` / 默认的短时意图；拦截 `getPowerSaveAppConfigure` 内部重入对非 `whiteAppSet` 应用自动升格 `no_restrict`；非重入返回 `-1`（缺库行）时调用 `BatteryPolicyApplier` 补写配置行避免界面回弹 |
+| `P32_GET_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#getPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 标记读取重入深度，区分系统内部自发回退/升格写入与用户手动点击；若 `P31` 拦截了重入自动升格，则在返回前将输出 Bundle 中的 `AppConfigure` 还原为 `miui_auto` |
 
 ---
 
@@ -149,4 +149,6 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
    - 核心系统 UID（`appId < 10000`）、免冻白名单、当前前台/可见应用、输入法/无障碍服务、当前动态壁纸、当前自动填充服务、前台 Binder 关联 UID 无条件随亮屏放行；
    - 未配置后台解冻压制（`blockThawSet` / `ignoreNetworkWakeSet`）且未强制冻结的桌面小组件应用及活跃前台服务豁免应用同样随亮屏放行。
 3. **热重载清理与安全边界**：
-   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 闹钟、停止后台线程并清空 `HookInstallRegistry`，`PowerKeeperHooks.ensureBinderLink()` 在热重载后补建 Binder 链路。
+   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 与息屏强制冻结闹钟、停止后台线程并清空 `HookInstallRegistry`，并通过纯 JDK `Array<String>` 跨代交接纯内存深睡投射名单；
+   - `ModernHookEntry.onHotReloaded()` 重装 Hook 后主动补齐 `Aurogon`、`DeviceIdleController.mPowerSaveWhitelistApps`、`ListAppsManager` 与 `PowerKeeper` 内存名单同步及 Binder 链路重建；
+   - `ModernHookInstaller` 的 `BEFORE_AND_AFTER` 模式在 `chain.proceed()` 抛出异常时写入 `param.throwable`、保证 `after` 配对清理执行后再原样重抛异常，避免重入深度与统计计数泄漏。

@@ -317,16 +317,29 @@ object ModernHookInstaller {
                         if (param.isSkipped) {
                             return param.result
                         }
-                        val result = if (!param.args.contentEquals(origArgs)) {
-                            chain.proceed(param.args)
-                        } else {
-                            chain.proceed()
+                        var thrown: Throwable? = null
+                        val result = try {
+                            if (!param.args.contentEquals(origArgs)) {
+                                chain.proceed(param.args)
+                            } else {
+                                chain.proceed()
+                            }
+                        } catch (t: Throwable) {
+                            thrown = t
+                            null
                         }
-                        param.setResultInternal(result)
+                        if (thrown != null) {
+                            param.throwable = thrown
+                        } else {
+                            param.setResultInternal(result)
+                        }
                         try {
                             spec.after?.invoke(param)
                         } catch (t: Throwable) {
                             Logger.error("after callback [${spec.id}:${spec.name}] error", t)
+                        }
+                        if (thrown != null) {
+                            throw thrown
                         }
                         return param.result
                     }

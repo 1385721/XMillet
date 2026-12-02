@@ -6,6 +6,8 @@ import io.github.univers629.millet.ui.component.BottomBarDestination
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.theme.UiThemeState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +28,10 @@ class MainShellViewModel(
     initialProvisioned: Boolean,
     policyRepo: PolicyRepository,
     private val runtimeRepo: RuntimeAndAppsRepository,
+    private val startupStageDelayMs: Long = STARTUP_STAGE_DELAY_MS,
 ) : ViewModel() {
+
+    private var foregroundStartJob: Job? = null
 
     private val _isProvisioned = MutableStateFlow(initialProvisioned)
     val isProvisioned: StateFlow<Boolean> = _isProvisioned.asStateFlow()
@@ -90,11 +95,24 @@ class MainShellViewModel(
             15_000L
         }
 
+    /**
+     * 前台分阶段错峰启动：
+     * 1. 立即执行运行态与进程快照（首屏状态卡与冻结计数最快落地）；
+     * 2. 错开启动过渡帧（[startupStageDelayMs]）后串行执行单飞内核/后端探针（不与进程 `/proc` 扫描重叠）；
+     * 3. 最后再扫描已安装应用元数据（单飞且每进程仅全量扫一次）。
+     */
     fun onForegroundStart() {
-        viewModelScope.launch {
+        if (foregroundStartJob?.isActive == true) return
+        foregroundStartJob = viewModelScope.launch {
             runtimeRepo.refreshRuntimeAndProcesses(visible = false)
+            if (startupStageDelayMs > 0L) delay(startupStageDelayMs)
+            runtimeRepo.refreshKernelDiagnostics(force = false)
             runtimeRepo.refreshInstalledPackages(force = false, visible = false)
         }
+    }
+
+    companion object {
+        internal const val STARTUP_STAGE_DELAY_MS = 180L
     }
 
     suspend fun runForegroundPolling() {

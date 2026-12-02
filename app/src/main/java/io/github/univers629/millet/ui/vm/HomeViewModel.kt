@@ -8,6 +8,7 @@ import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.screen.RunningProcessUiModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -24,15 +25,19 @@ data class HomeUiState(
     val configuredRuleCount: Int = 0,
     val runningProcesses: List<RunningProcessUiModel> = emptyList(),
     val snapshotUnavailable: Boolean = false,
+    val kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    val isKernelProbing: Boolean = false,
 )
 
 /**
- * 主页 ViewModel：将已配置应用计数等衍生计算移出组合阶段，仅在后台线程随仓库流更新。
+ * 主页 ViewModel：将已配置应用计数等衍生计算移出组合阶段，并复用仓库级单飞内核/后端诊断流。
  */
 class HomeViewModel(
     private val runtimeRepo: RuntimeAndAppsRepository,
     computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
+
+    private var refreshJob: Job? = null
 
     private val configuredRuleCountFlow = runtimeRepo.installedAppsFlow
         .map { apps ->
@@ -45,7 +50,7 @@ class HomeViewModel(
         .distinctUntilChanged()
         .flowOn(computeDispatcher)
 
-    val uiState: StateFlow<HomeUiState> = combine(
+    private val baseStateFlow = combine(
         runtimeRepo.runtimeStatusFlow,
         configuredRuleCountFlow,
         runtimeRepo.runningProcessesFlow,
@@ -57,16 +62,41 @@ class HomeViewModel(
             runningProcesses = procs,
             snapshotUnavailable = unavailable,
         )
+    }
+
+    val uiState: StateFlow<HomeUiState> = combine(
+        baseStateFlow,
+        runtimeRepo.kernelReportFlow,
+        runtimeRepo.isKernelProbingFlow,
+    ) { base, kernelReport, probing ->
+        base.copy(
+            kernelReport = kernelReport,
+            isKernelProbing = probing,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = HomeUiState(),
+        initialValue = HomeUiState(
+            runtimeStatus = runtimeRepo.runtimeStatusFlow.value,
+            runningProcesses = runtimeRepo.runningProcessesFlow.value,
+            snapshotUnavailable = runtimeRepo.processSnapshotUnavailableFlow.value,
+            kernelReport = runtimeRepo.kernelReportFlow.value,
+            isKernelProbing = runtimeRepo.isKernelProbingFlow.value,
+        ),
     )
 
     fun refresh() {
-        viewModelScope.launch {
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
             runtimeRepo.refreshRuntimeAndProcesses(visible = true)
+            runtimeRepo.refreshKernelDiagnostics(force = true)
             runtimeRepo.refreshInstalledPackages(force = true, visible = true)
+        }
+    }
+
+    fun probeDiagnostics(force: Boolean = true) {
+        viewModelScope.launch {
+            runtimeRepo.refreshKernelDiagnostics(force = force)
         }
     }
 

@@ -287,7 +287,7 @@ fun generateHookDiagnostics(
                 },
                 detailText = capsSummary,
                 suggestion = fwSuggestion,
-                optional = fwLevel != HookDiagnosticLevel.FAILED,
+                optional = fwLevel == HookDiagnosticLevel.PASSED,
                 consoleLines = buildList {
                     add("${frameworkState.frameworkName} ${frameworkState.frameworkVersion} (API ${frameworkState.apiVersion}) | 远程配置=${if (frameworkState.supportsRemotePrefs) "1" else "0"} | 作用域=[${frameworkState.scope.joinToString(",")}]")
                     if (targetLine != null) add(targetLine)

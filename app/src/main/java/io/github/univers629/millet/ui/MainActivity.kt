@@ -87,6 +87,8 @@ import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.MainShellViewModel
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -340,11 +342,15 @@ class MainActivity : ComponentActivity() {
             if (!isProvisioned) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 shellVm.onForegroundStart()
-                AppUpdateController.checkOnAppLaunch(
-                    prefs = container.uiPrefs,
-                    currentVersionCode = BuildConfig.VERSION_CODE,
-                    currentVersionName = BuildConfig.VERSION_NAME,
-                )
+                // 延迟触发更新检查，避免冷启动首帧动画与 Binder/PackageManager 初始化期间叠加 HTTPS/TLS 建连开销。
+                launch {
+                    delay(800L)
+                    AppUpdateController.checkOnAppLaunch(
+                        prefs = container.uiPrefs,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                    )
+                }
                 shellVm.runForegroundPolling()
             }
         }

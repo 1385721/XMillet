@@ -58,10 +58,12 @@ import io.github.univers629.millet.core.XposedPrefsBridge
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.HookCheckSheetMiuix
+import io.github.univers629.millet.ui.component.HookDiagnosticLevel
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
+import io.github.univers629.millet.ui.component.generateHookDiagnostics
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
@@ -177,10 +179,15 @@ fun HomeRoute(
         runtimeStatus = uiState.runtimeStatus,
         configuredRuleCount = uiState.configuredRuleCount,
         runningProcesses = uiState.runningProcesses,
+        kernelReport = uiState.kernelReport,
+        isKernelProbing = uiState.isKernelProbing,
         bottomInnerPadding = bottomInnerPadding,
         onRefresh = {
             pkProbeGeneration++
             vm.refresh()
+        },
+        onProbeDiagnostics = { force ->
+            vm.probeDiagnostics(force = force)
         },
         onThawAll = vm::thawAll,
         onEnsurePowerKeeper = ensurePowerKeeper,
@@ -202,6 +209,9 @@ fun HomeScreenMiuix(
     runningProcesses: List<RunningProcessUiModel>,
     bottomInnerPadding: Dp,
     onRefresh: () -> Unit,
+    kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    isKernelProbing: Boolean = false,
+    onProbeDiagnostics: (force: Boolean) -> Unit = {},
     onThawAll: () -> Unit = {},
     /** 启用并拉起「电量与性能」；仅在电量侧未连接时由提示卡点击触发。 */
     onEnsurePowerKeeper: () -> Unit = {},
@@ -229,10 +239,6 @@ fun HomeScreenMiuix(
 
     var showTopPopup by remember { mutableStateOf(false) }
     var showHookCheckDialog by remember { mutableStateOf(false) }
-    var kernelReport by remember { mutableStateOf(PowerKeeperBinderClient.KernelFreezerReport()) }
-    var kernelProbeRequestedGen by remember { mutableIntStateOf(0) }
-    var kernelProbeCompletedGen by remember { mutableIntStateOf(0) }
-    val isKernelProbing = kernelProbeCompletedGen < kernelProbeRequestedGen
     val frameworkState by XposedPrefsBridge.frameworkState.collectAsState()
 
     // 应用全部已采集进程确认冻结时计入；主应用与双开分别统计，记账不替代快照。
@@ -243,24 +249,14 @@ fun HomeScreenMiuix(
         frozenApps.map { "${it.packageName}:${it.uid}" }.distinct().size
     }
 
-    // 打开或刷新检测面板时在 IO 线程探测内核冻结器类型与 XposedService 状态；
-    // 面板侧经由 isExternalProbing 与弹出缓冲并行等待，避免探测回写触发流式列表抖动。
-    LaunchedEffect(kernelProbeRequestedGen) {
-        val targetGen = kernelProbeRequestedGen
-        if (targetGen <= 0) return@LaunchedEffect
-        try {
-            kernelReport = withContext(Dispatchers.IO) {
-                XposedPrefsBridge.refreshFrameworkState()
-                // system_server 才有 /sys/fs/cgroup 与 /proc/<pid>/wchan 的读权限；
-                // App 侧自行探测需要 root，会弹一次超级用户提示，因此不做回退。
-                PowerKeeperBinderClient.queryKernelFreezerReport()
-                    ?: PowerKeeperBinderClient.KernelFreezerReport()
-            }
-        } finally {
-            kernelProbeCompletedGen = targetGen
-        }
+    val effectiveKernelReport = if (runtimeStatus.binderAlive) kernelReport else null
+    val homeStatus = remember(runtimeStatus, effectiveKernelReport, frameworkState) {
+        resolveHomeStatusPresentation(
+            runtimeStatus = runtimeStatus,
+            kernelReport = effectiveKernelReport,
+            frameworkState = frameworkState,
+        )
     }
-
 
     Scaffold(
         topBar = {
@@ -269,15 +265,16 @@ fun HomeScreenMiuix(
                     color = barColor,
                     title = "XMillet",
                     actions = {
-                        val allPass = runtimeStatus.binderAlive &&
-                            runtimeStatus.greezeReady &&
-                            runtimeStatus.powerKeeperConnected
                         BarIconButton(
                             icon = XMilletIcons.Snowflake,
                             contentDescription = "运行环境与服务检测",
-                            tint = if (allPass) colorScheme.primary else Color(0xFFFF9500),
+                            tint = when (homeStatus.level) {
+                                HomeStatusLevel.WORKING -> colorScheme.primary
+                                HomeStatusLevel.PARTIAL -> Color(0xFFFF9500)
+                                HomeStatusLevel.INACTIVE -> Color(0xFFFF3B30)
+                            },
                             onClick = {
-                                kernelProbeRequestedGen++
+                                onProbeDiagnostics(false)
                                 showHookCheckDialog = true
                             },
                         )
@@ -351,11 +348,19 @@ fun HomeScreenMiuix(
                     Spacer(Modifier.height(0.dp))
                 }
 
-                // 1. 顶部状态卡片（完全对齐 KernelSU HomeMiuix 标准卡片）
+                // 1. 顶部状态卡片（对齐 KernelSU HomeMiuix 绿/黄/红三态卡片）
                 item {
                     StatusCardMiuix(
-                        runtimeStatus = runtimeStatus,
-                        onClick = onRefresh
+                        status = homeStatus,
+                        onClick = {
+                            if (homeStatus.level == HomeStatusLevel.WORKING) {
+                                onRefresh()
+                            } else {
+                                onProbeDiagnostics(false)
+                                onRefresh()
+                                showHookCheckDialog = true
+                            }
+                        }
                     )
                 }
 
@@ -474,13 +479,14 @@ fun HomeScreenMiuix(
                 }
             }
 
+            val sheetKernelReport = effectiveKernelReport ?: PowerKeeperBinderClient.KernelFreezerReport()
             HookCheckSheetMiuix(
                 show = showHookCheckDialog,
                 runtimeStatus = runtimeStatus,
-                kernelFreezer = kernelReport.mode,
-                kernelEvidenceConfirmed = kernelReport.confirmed,
-                kernelEvidenceSource = kernelReport.evidence,
-                milletBackendState = kernelReport.backend,
+                kernelFreezer = sheetKernelReport.mode,
+                kernelEvidenceConfirmed = sheetKernelReport.confirmed,
+                kernelEvidenceSource = sheetKernelReport.evidence,
+                milletBackendState = sheetKernelReport.backend,
                 isExternalProbing = isKernelProbing,
                 frameworkState = frameworkState,
                 onRequestScope = {
@@ -496,7 +502,7 @@ fun HomeScreenMiuix(
                     }
                 },
                 onRefresh = {
-                    kernelProbeRequestedGen++
+                    onProbeDiagnostics(true)
                     onRefresh()
                 },
                 onDismiss = { showHookCheckDialog = false }
@@ -520,40 +526,25 @@ internal data class HomeStatusPresentation(
 )
 
 /**
- * 依据运行时快照计算主页顶部状态卡的三态展示模型：
- * - 双端（system_server Greeze + PowerKeeper）均就绪：工作中；
- * - 仅单端就绪（例如 PowerKeeper 被禁用、未勾作用域或尚未完成握手）：部分工作降级态；
- * - Binder 离线或双端均未就绪：未激活。
+ * 依据运行时快照、内核/后端探针与 LibXposed 框架状态计算主页顶部状态卡的绿/黄/红三态模型，
+ * 与「运行环境与服务检测」复用同一套 [generateHookDiagnostics] 判定源：
+ * - 红色（[HomeStatusLevel.INACTIVE]）：Binder 离线、双端均未就绪，或存在任意 FAILED 诊断项
+ *   （如官方 Millet 后端未启用 / Monitors 未完整注册 / 框架缺少远程配置能力）；
+ * - 黄色（[HomeStatusLevel.PARTIAL]）：单端降级，或存在任意 WARNING 诊断项
+ *   （如 Hook 安装报错、账本/官方注册链路未齐、Aurogon/Doze 待捕获、作用域缺失、待热重载、内核冻结证据未确认）；
+ * - 绿色（[HomeStatusLevel.WORKING]）：双端就绪且所有已探测诊断项均为 PASSED。
  */
 internal fun resolveHomeStatusPresentation(
     runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+    kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
+    romRecognized: Boolean = VersionGate.romTier != null,
 ): HomeStatusPresentation {
     val installedHooks = runtimeStatus.installedHooks
     val greezeReady = runtimeStatus.binderAlive && runtimeStatus.greezeReady
     val pkConnected = runtimeStatus.binderAlive && runtimeStatus.powerKeeperConnected
-    return when {
-        greezeReady && pkConnected -> HomeStatusPresentation(
-            level = HomeStatusLevel.WORKING,
-            title = "工作中",
-            modeLabel = "Greeze • PowerKeeper",
-            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "已就绪",
-            showVersionSubtitle = true,
-        )
-        greezeReady -> HomeStatusPresentation(
-            level = HomeStatusLevel.PARTIAL,
-            title = "部分工作",
-            modeLabel = "Greeze 已就绪 • PowerKeeper 未连接",
-            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "部分就绪",
-            showVersionSubtitle = true,
-        )
-        pkConnected -> HomeStatusPresentation(
-            level = HomeStatusLevel.PARTIAL,
-            title = "部分工作",
-            modeLabel = "PowerKeeper 已连接 • Greeze 待就绪",
-            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "部分就绪",
-            showVersionSubtitle = true,
-        )
-        else -> HomeStatusPresentation(
+    if (!runtimeStatus.binderAlive || (!greezeReady && !pkConnected)) {
+        return HomeStatusPresentation(
             level = HomeStatusLevel.INACTIVE,
             title = "未激活",
             modeLabel = "服务未连接",
@@ -561,14 +552,93 @@ internal fun resolveHomeStatusPresentation(
             showVersionSubtitle = false,
         )
     }
+
+    val rawDiagnostics = generateHookDiagnostics(
+        runtimeStatus = runtimeStatus,
+        kernelFreezer = kernelReport?.mode ?: RootHelper.KernelFreezer.UNKNOWN,
+        frameworkState = frameworkState,
+        kernelEvidenceConfirmed = kernelReport?.confirmed == true,
+        kernelEvidenceSource = kernelReport?.evidence ?: "UNCONFIRMED",
+        milletBackendState = kernelReport?.backend ?: "UNCONFIRMED",
+    )
+    val effectiveDiagnostics = rawDiagnostics.mapNotNull { entry ->
+        when {
+            kernelReport == null && (entry.id == "millet_backend" || entry.id == "kernel_freezer") -> null
+            entry.id == "run_env" && romRecognized && entry.level == HookDiagnosticLevel.WARNING ->
+                entry.copy(level = HookDiagnosticLevel.PASSED)
+            entry.id == "run_env" && !romRecognized && entry.level == HookDiagnosticLevel.PASSED ->
+                entry.copy(level = HookDiagnosticLevel.WARNING)
+            else -> entry
+        }
+    }
+
+    val failedEntries = effectiveDiagnostics.filter { it.level == HookDiagnosticLevel.FAILED }
+    if (failedEntries.isNotEmpty()) {
+        val primaryFailure = failedEntries.first()
+        val modeLabel = when {
+            primaryFailure.id == "millet_backend" && kernelReport?.backend == "DISABLED" ->
+                "Millet 后端未启用 · 点击查看检测"
+            primaryFailure.id == "millet_backend" && kernelReport?.backend == "MONITORS_UNREADY" ->
+                "Millet Monitors 未注册 · 点击查看检测"
+            primaryFailure.id == "libxposed_service" ->
+                "框架缺少远程配置能力 · 点击查看检测"
+            else -> "${primaryFailure.title}异常 · 点击查看检测"
+        }
+        return HomeStatusPresentation(
+            level = HomeStatusLevel.INACTIVE,
+            title = "运行异常",
+            modeLabel = modeLabel,
+            badgeLabel = "${failedEntries.size} 项异常",
+            showVersionSubtitle = true,
+        )
+    }
+
+    val warningEntries = effectiveDiagnostics.filter { it.level == HookDiagnosticLevel.WARNING }
+    if (warningEntries.isNotEmpty()) {
+        val failedHookCount = runtimeStatus.hookCoverage.failedIds.size
+        val modeLabel = when {
+            greezeReady && !pkConnected -> "Greeze 已就绪 • PowerKeeper 未连接"
+            pkConnected && !greezeReady -> "PowerKeeper 已连接 • Greeze 待就绪"
+            failedHookCount > 0 -> "$failedHookCount 个点位安装失败 · 点击查看检测"
+            frameworkState.isServiceConnected && frameworkState.missingScopes.isNotEmpty() ->
+                "LSPosed 作用域缺失 ${frameworkState.missingScopes.size} 项 · 点击查看检测"
+            frameworkState.isServiceConnected && frameworkState.staleTargets.isNotEmpty() ->
+                "${frameworkState.staleTargets.size} 个进程待热重载 · 点击查看检测"
+            !runtimeStatus.aurogonReady || !runtimeStatus.dozeReady ->
+                "部分系统服务待捕获 · 点击查看检测"
+            warningEntries.any { it.id in setOf("system_server", "powerkeeper", "greeze_service", "hook_coverage") } ->
+                "官方策略链路待确认 · 点击查看检测"
+            warningEntries.any { it.id == "millet_backend" } ->
+                "Millet 后端状态待确认 · 点击查看检测"
+            warningEntries.any { it.id == "kernel_freezer" } ->
+                "内核冻结证据待确认 · 点击查看检测"
+            warningEntries.any { it.id == "run_env" } ->
+                "系统版本未识别 · 点击查看检测"
+            else -> "${warningEntries.size} 项检测待确认 · 点击查看检测"
+        }
+        return HomeStatusPresentation(
+            level = HomeStatusLevel.PARTIAL,
+            title = "部分工作",
+            modeLabel = modeLabel,
+            badgeLabel = "${warningEntries.size} 项告警",
+            showVersionSubtitle = true,
+        )
+    }
+
+    return HomeStatusPresentation(
+        level = HomeStatusLevel.WORKING,
+        title = "工作中",
+        modeLabel = "Greeze • PowerKeeper",
+        badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "已就绪",
+        showVersionSubtitle = true,
+    )
 }
 
 @Composable
 private fun StatusCardMiuix(
-    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+    status: HomeStatusPresentation,
     onClick: () -> Unit,
 ) {
-    val status = remember(runtimeStatus) { resolveHomeStatusPresentation(runtimeStatus) }
     val isDark = isInDarkTheme()
 
     Row(
@@ -586,11 +656,11 @@ private fun StatusCardMiuix(
                         isDark -> Color(0xFF1A3825)
                         else -> Color(0xFFDFFAE4)
                     }
-                    HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFF3E2F1B) else Color(0xFFFFF2DC)
+                    HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFF3E2F1B) else Color(0xFFFFF0DB)
                     HomeStatusLevel.INACTIVE -> when {
-                        isDynamicColor -> colorScheme.surfaceContainer
-                        isDark -> Color(0xFF2E1919)
-                        else -> Color(0xFFFDE8E8)
+                        isDynamicColor -> colorScheme.errorContainer
+                        isDark -> Color(0xFF310808)
+                        else -> Color(0xFFF8E2E2)
                     }
                 }
             ),
@@ -615,8 +685,8 @@ private fun StatusCardMiuix(
                         },
                         tint = when (status.level) {
                             HomeStatusLevel.WORKING -> if (isDynamicColor) colorScheme.primary.copy(alpha = 0.8f) else Color(0xFF36D167)
-                            HomeStatusLevel.PARTIAL -> Color(0xFFFF9500)
-                            HomeStatusLevel.INACTIVE -> if (isDynamicColor) colorScheme.error.copy(alpha = 0.85f) else Color(0xFFFF5252)
+                            HomeStatusLevel.PARTIAL -> Color(0xFFF5A623)
+                            HomeStatusLevel.INACTIVE -> if (isDynamicColor) colorScheme.error.copy(alpha = 0.85f) else Color(0xFFF72727)
                         },
                         contentDescription = null
                     )
@@ -639,7 +709,7 @@ private fun StatusCardMiuix(
                             }
                             HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFFFFD8A8) else Color(0xFF7A4A00)
                             HomeStatusLevel.INACTIVE -> when {
-                                isDynamicColor -> colorScheme.onSurfaceVariantSummary
+                                isDynamicColor -> colorScheme.onErrorContainer.copy(alpha = 0.85f)
                                 isDark -> Color(0xFFFFB4AB)
                                 else -> Color(0xFFBA1A1A)
                             }
@@ -665,7 +735,7 @@ private fun StatusCardMiuix(
                                 }
                                 HomeStatusLevel.PARTIAL -> if (isDark) Color.White else Color(0xFF7A4A00)
                                 HomeStatusLevel.INACTIVE -> when {
-                                    isDynamicColor -> colorScheme.onSurface
+                                    isDynamicColor -> colorScheme.onErrorContainer
                                     isDark -> Color.White
                                     else -> Color(0xFFBA1A1A)
                                 }
@@ -693,7 +763,7 @@ private fun StatusCardMiuix(
                                         Color(0xFF7A4A00).copy(alpha = 0.85f)
                                     }
                                     HomeStatusLevel.INACTIVE -> when {
-                                        isDynamicColor -> colorScheme.onSurfaceVariantSummary
+                                        isDynamicColor -> colorScheme.onErrorContainer.copy(alpha = 0.85f)
                                         isDark -> Color(0xFFFFB4AB).copy(alpha = 0.85f)
                                         else -> Color(0xFFBA1A1A).copy(alpha = 0.85f)
                                     }

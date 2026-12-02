@@ -134,4 +134,92 @@ class MainShellViewModelTest {
         assertTrue(shouldApplyUniformBarBlur(blurActive = true, progressiveSupported = false, enableProgressiveBlur = true, hasBackdrop = true))
         assertFalse(shouldApplyUniformBarBlur(blurActive = true, progressiveSupported = false, enableProgressiveBlur = true, hasBackdrop = false))
     }
+
+    @Test
+    fun foregroundStartRunsStagedNonOverlappingAndSkipsRedundantHealthyKernelProbe() = runTest(mainRule.dispatcher) {
+        val events = ArrayList<String>()
+        var nowMs = 10_000L
+        var kernelProbeCount = 0
+        var primaryScanCount = 0
+
+        val packageSource = object : InstalledPackageSource {
+            override suspend fun loadPrimaryPackages(): List<RawPackageMeta> {
+                primaryScanCount++
+                events += "packages"
+                return emptyList()
+            }
+
+            override suspend fun loadDualPackages(primaryByPackage: Map<String, RawPackageMeta>) =
+                emptyList<RawPackageMeta>() to false
+        }
+        val runtimeSource = object : RuntimeEnvironmentSource {
+            override suspend fun queryRuntimeStatus(): PowerKeeperBinderClient.RuntimeStatusSnapshot {
+                events += "runtime"
+                return PowerKeeperBinderClient.RuntimeStatusSnapshot(
+                    binderAlive = true,
+                    greezeReady = true,
+                    powerKeeperConnected = true,
+                )
+            }
+
+            override suspend fun queryRunningProcesses(): List<RunningProcessUiModel> {
+                events += "processes"
+                return emptyList()
+            }
+
+            override suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists? = null
+            override suspend fun readBatteryUnrestrictedPackages(): Set<String> = emptySet()
+            override suspend fun thawAllFrozenUids(): Int = 0
+            override suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport {
+                kernelProbeCount++
+                events += "kernel_probe"
+                return PowerKeeperBinderClient.KernelFreezerReport(
+                    mode = io.github.univers629.millet.core.RootHelper.KernelFreezer.CGROUP_V2,
+                    evidence = "CGROUP_V2_FROZEN",
+                    backend = "READY",
+                )
+            }
+        }
+
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = packageSource,
+            environmentSource = runtimeSource,
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+            clockMs = { nowMs },
+        )
+        val vm = MainShellViewModel(
+            themeState = UiThemeState(prefs),
+            initialProvisioned = true,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            startupStageDelayMs = 180L,
+        )
+
+        // 连续两次 onForegroundStart 应被单飞合并，且严格按 runtime -> processes -> kernel_probe -> packages 串行
+        vm.onForegroundStart()
+        vm.onForegroundStart()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("runtime", "processes", "kernel_probe", "packages"), events)
+        assertEquals(1, kernelProbeCount)
+        assertEquals(1, primaryScanCount)
+
+        // 再次前台恢复时：已确认通过的内核探针与主用户包扫描均跳过，不产生多余 /proc 或 PackageManager 扫描
+        nowMs += 30_000L
+        vm.onForegroundStart()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, kernelProbeCount)
+        assertEquals(1, primaryScanCount)
+
+        // 仅在显式 force = true（用户点手动刷新）时重新执行内核探测
+        runtimeRepo.refreshKernelDiagnostics(force = true)
+        assertEquals(2, kernelProbeCount)
+
+        repoScope.cancel()
+    }
 }

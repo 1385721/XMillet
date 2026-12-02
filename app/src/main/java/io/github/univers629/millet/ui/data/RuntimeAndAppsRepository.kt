@@ -12,6 +12,7 @@ import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.core.SETTING_MILLET_NO_RESTRICT_APP
+import io.github.univers629.millet.core.XposedPrefsBridge
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
@@ -61,6 +62,8 @@ interface RuntimeEnvironmentSource {
     suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists?
     suspend fun readBatteryUnrestrictedPackages(): Set<String>
     suspend fun thawAllFrozenUids(): Int
+    suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport? = null
+    suspend fun refreshFrameworkState() = Unit
 }
 
 internal class AndroidInstalledPackageSource(
@@ -244,6 +247,17 @@ internal class AndroidRuntimeEnvironmentSource(
     override suspend fun thawAllFrozenUids(): Int = withContext(ioDispatcher) {
         PowerKeeperBinderClient.thawAllFrozenUids()
     }
+
+    override suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport? =
+        withContext(ioDispatcher) {
+            PowerKeeperBinderClient.queryKernelFreezerReport()
+        }
+
+    override suspend fun refreshFrameworkState() {
+        withContext(ioDispatcher) {
+            XposedPrefsBridge.refreshFrameworkState()
+        }
+    }
 }
 
 /**
@@ -261,13 +275,16 @@ class RuntimeAndAppsRepository(
     private val environmentSource: RuntimeEnvironmentSource,
     private val scope: CoroutineScope,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val packageScanMutex = Mutex()
     private val runtimeRefreshMutex = Mutex()
+    private val kernelProbeMutex = Mutex()
 
     private var hasLoadedPrimaryPackages = false
     private var dualAppsSyncedFromBinder = false
     private var fallbackCloudAttempted = false
+    private var lastKernelProbeAtMs = 0L
 
     private val _rawPackagesFlow = MutableStateFlow<List<RawPackageMeta>>(emptyList())
     private val _batteryUnrestrictedFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -276,6 +293,13 @@ class RuntimeAndAppsRepository(
     private val _runtimeStatusFlow = MutableStateFlow(PowerKeeperBinderClient.RuntimeStatusSnapshot())
     val runtimeStatusFlow: StateFlow<PowerKeeperBinderClient.RuntimeStatusSnapshot> =
         _runtimeStatusFlow.asStateFlow()
+
+    private val _kernelReportFlow = MutableStateFlow<PowerKeeperBinderClient.KernelFreezerReport?>(null)
+    val kernelReportFlow: StateFlow<PowerKeeperBinderClient.KernelFreezerReport?> =
+        _kernelReportFlow.asStateFlow()
+
+    private val _isKernelProbingFlow = MutableStateFlow(false)
+    val isKernelProbingFlow: StateFlow<Boolean> = _isKernelProbingFlow.asStateFlow()
 
     private val _runningProcessesFlow = MutableStateFlow<List<RunningProcessUiModel>>(emptyList())
     val runningProcessesFlow: StateFlow<List<RunningProcessUiModel>> =
@@ -379,6 +403,19 @@ class RuntimeAndAppsRepository(
                     _runningProcessesFlow.value = procs
                 }
                 _processSnapshotUnavailableFlow.value = procs == null
+
+                if (!status.binderAlive) {
+                    _kernelReportFlow.value = null
+                    lastKernelProbeAtMs = 0L
+                } else {
+                    val currentReport = _kernelReportFlow.value
+                    // 若上次内核证据尚未确认且当前已出现冻结记账 UID，在本次进程快照完成后顺延补测一次。
+                    if (currentReport != null && !currentReport.confirmed && status.frozenUids.isNotEmpty()) {
+                        scope.launch {
+                            refreshKernelDiagnostics(force = false)
+                        }
+                    }
+                }
             }
         } catch (c: CancellationException) {
             throw c
@@ -388,6 +425,53 @@ class RuntimeAndAppsRepository(
         } finally {
             if (visible) _isProcessesRefreshingFlow.value = false
         }
+    }
+
+    /**
+     * 单飞探测内核冻结器证据、官方 Millet 后端与 XposedService 框架状态。
+     *
+     * 非强制路径（首页冷启动/自动补测）：
+     * - 并发调用直接合并；
+     * - 已有确认通过（`confirmed && backend == "READY"`）结果或距上次探测不足 10 秒时直接跳过，避免重复 `/proc` 扫描。
+     * 强制路径（手动点击刷新或打开「运行环境与服务检测」）：串行等待互斥锁后执行最新探测。
+     */
+    suspend fun refreshKernelDiagnostics(force: Boolean = false) {
+        if (!_runtimeStatusFlow.value.binderAlive) {
+            _kernelReportFlow.value = null
+            lastKernelProbeAtMs = 0L
+            return
+        }
+        if (!force && (kernelProbeMutex.isLocked || shouldSkipBackgroundKernelProbe())) return
+        kernelProbeMutex.withLock {
+            if (!_runtimeStatusFlow.value.binderAlive) {
+                _kernelReportFlow.value = null
+                lastKernelProbeAtMs = 0L
+                return
+            }
+            if (!force && shouldSkipBackgroundKernelProbe()) return
+            _isKernelProbingFlow.value = true
+            try {
+                runCatching { environmentSource.refreshFrameworkState() }
+                val report = runCatching { environmentSource.queryKernelFreezerReport() }
+                    .getOrNull()
+                    ?: PowerKeeperBinderClient.KernelFreezerReport()
+                _kernelReportFlow.value = report
+                lastKernelProbeAtMs = clockMs()
+            } finally {
+                _isKernelProbingFlow.value = false
+            }
+        }
+    }
+
+    private fun shouldSkipBackgroundKernelProbe(): Boolean {
+        val current = _kernelReportFlow.value ?: return false
+        if (current.confirmed && current.backend == "READY") return true
+        val elapsed = clockMs() - lastKernelProbeAtMs
+        return elapsed in 0 until KERNEL_PROBE_MIN_INTERVAL_MS
+    }
+
+    companion object {
+        internal const val KERNEL_PROBE_MIN_INTERVAL_MS = 10_000L
     }
 
     suspend fun thawAllFrozenUids(): Int {

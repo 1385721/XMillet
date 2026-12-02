@@ -83,6 +83,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
 import top.yukonga.miuix.kmp.icon.symbol.Blocklist
+import top.yukonga.miuix.kmp.icon.symbol.ControlCenter
 import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
@@ -703,7 +704,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoNetwork1),
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.ControlCenter),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)

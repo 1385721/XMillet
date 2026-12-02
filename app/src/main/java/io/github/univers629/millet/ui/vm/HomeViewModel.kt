@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 @Immutable
 data class HomeUiState(
     val runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot = PowerKeeperBinderClient.RuntimeStatusSnapshot(),
+    val runtimeChecked: Boolean = false,
     val configuredRuleCount: Int = 0,
     val runningProcesses: List<RunningProcessUiModel> = emptyList(),
     val snapshotUnavailable: Boolean = false,
@@ -52,12 +53,14 @@ class HomeViewModel(
 
     private val baseStateFlow = combine(
         runtimeRepo.runtimeStatusFlow,
+        runtimeRepo.runtimeCheckedFlow,
         configuredRuleCountFlow,
         runtimeRepo.runningProcessesFlow,
         runtimeRepo.processSnapshotUnavailableFlow,
-    ) { status, ruleCount, procs, unavailable ->
+    ) { status, runtimeChecked, ruleCount, procs, unavailable ->
         HomeUiState(
             runtimeStatus = status,
+            runtimeChecked = runtimeChecked,
             configuredRuleCount = ruleCount,
             runningProcesses = procs,
             snapshotUnavailable = unavailable,
@@ -78,6 +81,7 @@ class HomeViewModel(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = HomeUiState(
             runtimeStatus = runtimeRepo.runtimeStatusFlow.value,
+            runtimeChecked = runtimeRepo.runtimeCheckedFlow.value,
             runningProcesses = runtimeRepo.runningProcessesFlow.value,
             snapshotUnavailable = runtimeRepo.processSnapshotUnavailableFlow.value,
             kernelReport = runtimeRepo.kernelReportFlow.value,

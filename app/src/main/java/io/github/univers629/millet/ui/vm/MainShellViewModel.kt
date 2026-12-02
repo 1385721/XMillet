@@ -6,16 +6,18 @@ import io.github.univers629.millet.ui.component.BottomBarDestination
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.theme.UiThemeState
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 主窗口壳层 ViewModel（宿主 Activity 级作用域）：
@@ -31,7 +33,7 @@ class MainShellViewModel(
     private val startupStageDelayMs: Long = STARTUP_STAGE_DELAY_MS,
 ) : ViewModel() {
 
-    private var foregroundStartJob: Job? = null
+    private val foregroundStartMutex = Mutex()
 
     private val _isProvisioned = MutableStateFlow(initialProvisioned)
     val isProvisioned: StateFlow<Boolean> = _isProvisioned.asStateFlow()
@@ -52,18 +54,20 @@ class MainShellViewModel(
         )
 
     /**
-     * 系统服务是否已激活：Binder 已连上，且 system_server 侧冻结闸门已就绪（或 PowerKeeper 客户端已注册）。
-     * 判据与主页 [io.github.univers629.millet.ui.screen.HomeScreenMiuix] 状态卡的 `isWorking` 完全一致，
-     * 未激活时底栏、主页统计卡、设置页策略组、外观页墓碑统计开关一并收起来。
+     * 系统服务是否已激活：首次运行态检测完成前默认按已激活展示，避免冷启动首帧底栏与统计卡片跳变；
+     * 首轮探测完成后若确认 Binder 离线或双端未就绪，再收起依赖冻结数据的入口。
      */
-    val activatedFlow: StateFlow<Boolean> = runtimeRepo.runtimeStatusFlow
-        .map { it.binderAlive && (it.greezeReady || it.powerKeeperConnected) }
+    val activatedFlow: StateFlow<Boolean> = combine(
+        runtimeRepo.runtimeStatusFlow,
+        runtimeRepo.runtimeCheckedFlow,
+    ) { status, checked ->
+        !checked || (status.binderAlive && (status.greezeReady || status.powerKeeperConnected))
+    }
         .distinctUntilChanged()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            // 首帧直接按当前快照算，避免先画一帧「未激活」再跳回「已激活」的闪烁。
-            initialValue = runtimeRepo.runtimeStatusFlow.value.let {
+            initialValue = !runtimeRepo.runtimeCheckedFlow.value || runtimeRepo.runtimeStatusFlow.value.let {
                 it.binderAlive && (it.greezeReady || it.powerKeeperConnected)
             },
         )
@@ -96,14 +100,15 @@ class MainShellViewModel(
         }
 
     /**
-     * 前台分阶段错峰启动：
+     * 前台分阶段错峰启动（必须在 `repeatOnLifecycle(Lifecycle.State.STARTED)` 作用域内调用，
+     * 退后台或息屏即自动取消，避免离界面后仍在后台扫 `/proc` 或 `PackageManager`）：
      * 1. 立即执行运行态与进程快照（首屏状态卡与冻结计数最快落地）；
      * 2. 错开启动过渡帧（[startupStageDelayMs]）后串行执行单飞内核/后端探针（不与进程 `/proc` 扫描重叠）；
      * 3. 最后再扫描已安装应用元数据（单飞且每进程仅全量扫一次）。
      */
-    fun onForegroundStart() {
-        if (foregroundStartJob?.isActive == true) return
-        foregroundStartJob = viewModelScope.launch {
+    suspend fun runForegroundStart() {
+        if (foregroundStartMutex.isLocked) return
+        foregroundStartMutex.withLock {
             runtimeRepo.refreshRuntimeAndProcesses(visible = false)
             if (startupStageDelayMs > 0L) delay(startupStageDelayMs)
             runtimeRepo.refreshKernelDiagnostics(force = false)

@@ -26,8 +26,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -341,7 +341,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(lifecycleOwner, isProvisioned) {
             if (!isProvisioned) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                shellVm.onForegroundStart()
+                launch { shellVm.runForegroundStart() }
                 // 延迟触发更新检查，避免冷启动首帧动画与 Binder/PackageManager 初始化期间叠加 HTTPS/TLS 建连开销。
                 launch {
                     delay(800L)
@@ -374,7 +374,14 @@ class MainActivity : ComponentActivity() {
         val blurBackdrop = rememberBlurBackdrop(enableBlur)
         val backdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
         val popupBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
-        SideEffect { PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null }
+        DisposableEffect(popupBackdrop, enableBlur) {
+            PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null
+            onDispose {
+                if (PopupBackdropHolder.current === popupBackdrop) {
+                    PopupBackdropHolder.current = null
+                }
+            }
+        }
 
         // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
         // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加

@@ -177,6 +177,7 @@ fun HomeRoute(
 
     HomeScreenMiuix(
         runtimeStatus = uiState.runtimeStatus,
+        runtimeChecked = uiState.runtimeChecked,
         configuredRuleCount = uiState.configuredRuleCount,
         runningProcesses = uiState.runningProcesses,
         kernelReport = uiState.kernelReport,
@@ -209,6 +210,7 @@ fun HomeScreenMiuix(
     runningProcesses: List<RunningProcessUiModel>,
     bottomInnerPadding: Dp,
     onRefresh: () -> Unit,
+    runtimeChecked: Boolean = true,
     kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
     isKernelProbing: Boolean = false,
     onProbeDiagnostics: (force: Boolean) -> Unit = {},
@@ -250,11 +252,12 @@ fun HomeScreenMiuix(
     }
 
     val effectiveKernelReport = if (runtimeStatus.binderAlive) kernelReport else null
-    val homeStatus = remember(runtimeStatus, effectiveKernelReport, frameworkState) {
+    val homeStatus = remember(runtimeStatus, runtimeChecked, effectiveKernelReport, frameworkState) {
         resolveHomeStatusPresentation(
             runtimeStatus = runtimeStatus,
             kernelReport = effectiveKernelReport,
             frameworkState = frameworkState,
+            runtimeChecked = runtimeChecked,
         )
     }
 
@@ -398,8 +401,8 @@ fun HomeScreenMiuix(
                     }
                 }
 
-                // 2. 若 PowerKeeper 尚未握手连接，按成因区分：缺失作用域 / 包被禁用 / 仅未运行
-                if (runtimeStatus.binderAlive && !runtimeStatus.powerKeeperConnected) {
+                // 2. 首轮检测完成后，若 PowerKeeper 尚未握手连接，按成因区分：缺失作用域 / 包被禁用 / 仅未运行
+                if (runtimeChecked && runtimeStatus.binderAlive && !runtimeStatus.powerKeeperConnected) {
                     item {
                         val missingPkScope = frameworkState.isServiceConnected && !frameworkState.hasPowerKeeperScope
                         val pkDisabled = remember(runtimeStatus.powerKeeperConnected, pkProbeGeneration) {
@@ -433,7 +436,7 @@ fun HomeScreenMiuix(
                             }
                         )
                     }
-                } else if (!runtimeStatus.binderAlive) {
+                } else if (runtimeChecked && !runtimeStatus.binderAlive) {
                     item {
                         WarningCard(
                             message = "XMillet 系统服务未连接。请确认已在 LSPosed 中勾选启用 XMillet（作用域：系统框架 + 电量与性能）并重启系统。",
@@ -445,12 +448,18 @@ fun HomeScreenMiuix(
 
                 // 3. 系统基本信息卡片（复刻 KernelSU InfoCard 样式，带左侧 24.dp 图标）
                 item {
-                    SystemInfoCard(runtimeStatus = runtimeStatus)
+                    SystemInfoCard(
+                        runtimeStatus = runtimeStatus,
+                        runtimeChecked = runtimeChecked,
+                    )
                 }
 
                 // 4. 核心服务状态独立卡片（复刻 KernelSU SELinux/Seccomp 独立安全卡片规范，带左侧 24.dp 图标）
                 item {
-                    CoreServicesStatusCard(runtimeStatus = runtimeStatus)
+                    CoreServicesStatusCard(
+                        runtimeStatus = runtimeStatus,
+                        runtimeChecked = runtimeChecked,
+                    )
                 }
 
                 // 5. 关于 XMillet 卡片（与设置页底部关于卡片完全对齐）
@@ -539,7 +548,20 @@ internal fun resolveHomeStatusPresentation(
     kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
     frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
     romRecognized: Boolean = VersionGate.romTier != null,
+    runtimeChecked: Boolean = true,
 ): HomeStatusPresentation {
+    // 首次异步运行态探测返回前默认呈现正常状态卡片，避免冷启动首帧闪现红卡与布局跳变；
+    // 探测到离线、单端降级、告警或异常后再按诊断结果切换状态。
+    if (!runtimeChecked && !runtimeStatus.binderAlive) {
+        return HomeStatusPresentation(
+            level = HomeStatusLevel.WORKING,
+            title = "工作中",
+            modeLabel = "Greeze • PowerKeeper",
+            badgeLabel = "已就绪",
+            showVersionSubtitle = true,
+        )
+    }
+
     val installedHooks = runtimeStatus.installedHooks
     val greezeReady = runtimeStatus.binderAlive && runtimeStatus.greezeReady
     val pkConnected = runtimeStatus.binderAlive && runtimeStatus.powerKeeperConnected
@@ -955,7 +977,8 @@ private fun InfoTextRow(
 
 @Composable
 private fun SystemInfoCard(
-    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot
+    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+    runtimeChecked: Boolean = true,
 ) {
     val kernelVer = remember {
         runCatching { System.getProperty("os.version") ?: "unknown" }.getOrDefault("unknown")
@@ -968,11 +991,11 @@ private fun SystemInfoCard(
         val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
         "$name ($abi)"
     }
-    // 未连接时没有任何可信的框架版本信息，写死具体数字会造成误导，直接说明状态
-    val xposedStatus = if (runtimeStatus.binderAlive) {
-        "libxposed API ${runtimeStatus.frameworkApiVersion}"
-    } else {
-        "未连接"
+    // 未连接时没有可信框架版本信息；首次运行态检测完成前先显示「检测中...」
+    val xposedStatus = when {
+        runtimeStatus.binderAlive -> "libxposed API ${runtimeStatus.frameworkApiVersion}"
+        !runtimeChecked -> "检测中..."
+        else -> "未连接"
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -1003,11 +1026,13 @@ private fun SystemInfoCard(
 
 @Composable
 private fun CoreServicesStatusCard(
-    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot
+    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+    runtimeChecked: Boolean = true,
 ) {
     val greezeReady = runtimeStatus.greezeReady
     val aurogonReady = runtimeStatus.aurogonReady
     val pkConnected = runtimeStatus.powerKeeperConnected
+    val pendingCheck = !runtimeChecked && !runtimeStatus.binderAlive
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1018,17 +1043,29 @@ private fun CoreServicesStatusCard(
             InfoText(
                 icon = XMilletIcons.Snowflake,
                 title = "GreezeManager",
-                content = if (greezeReady) "已就绪" else "未就绪",
+                content = when {
+                    greezeReady -> "已就绪"
+                    pendingCheck -> "检测中..."
+                    else -> "未就绪"
+                },
             )
             InfoText(
                 icon = MiuixIcons.Symbol.Filter,
                 title = "Aurogon",
-                content = if (aurogonReady) "已就绪" else "未就绪",
+                content = when {
+                    aurogonReady -> "已就绪"
+                    pendingCheck -> "检测中..."
+                    else -> "未就绪"
+                },
             )
             InfoText(
                 icon = XMilletIcons.ProcessBolt,
                 title = "PowerKeeper",
-                content = if (pkConnected) "已连接" else "未连接",
+                content = when {
+                    pkConnected -> "已连接"
+                    pendingCheck -> "检测中..."
+                    else -> "未连接"
+                },
                 bottomPadding = 0.dp,
             )
         }

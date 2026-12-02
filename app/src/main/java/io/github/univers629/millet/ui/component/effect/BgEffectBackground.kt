@@ -8,9 +8,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import kotlin.math.floor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -49,9 +53,11 @@ fun BgEffectBackground(
         }
 
         val colorStage = remember { Animatable(0f) }
+        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        val activePlaying = dynamicBackground && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
 
-        LaunchedEffect(dynamicBackground, preset) {
-            if (!dynamicBackground) return@LaunchedEffect
+        LaunchedEffect(activePlaying, preset) {
+            if (!activePlaying) return@LaunchedEffect
             val animatesColors = preset.colors1 !== preset.colors2 || preset.colors2 !== preset.colors3
             if (!animatesColors) return@LaunchedEffect
 
@@ -78,7 +84,7 @@ fun BgEffectBackground(
                     surface = surface,
                     effectBackground = effectBackground,
                     isFullSize = isFullSize,
-                    playing = dynamicBackground,
+                    playing = activePlaying,
                     colorStage = { colorStage.value },
                     alpha = alpha,
                 ),

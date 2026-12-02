@@ -21,6 +21,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.isActive
 
 /**
@@ -52,22 +55,25 @@ fun GlowBackground(
         }
 
         var animTime by remember { mutableFloatStateOf(0f) }
+        val lifecycleOwner = LocalLifecycleOwner.current
 
-        LaunchedEffect(Unit) {
-            var lastNano = System.nanoTime()
+        LaunchedEffect(lifecycleOwner) {
             var time = 0.0f
             var timeDirection = 1.0f
-            while (isActive) {
-                withFrameNanos { frameNano ->
-                    val delta = ((frameNano - lastNano) * 1.0E-9).toFloat()
-                    time += delta * timeDirection
-                    if (timeDirection > 0.0f) {
-                        if (time >= 120.0f) timeDirection = -1.0f
-                    } else if (time <= 2.0f) {
-                        timeDirection = 1.0f
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var lastNano = System.nanoTime()
+                while (isActive) {
+                    withFrameNanos { frameNano ->
+                        val delta = ((frameNano - lastNano) * 1.0E-9).toFloat().coerceIn(0f, 0.1f)
+                        time += delta * timeDirection
+                        if (timeDirection > 0.0f) {
+                            if (time >= 120.0f) timeDirection = -1.0f
+                        } else if (time <= 2.0f) {
+                            timeDirection = 1.0f
+                        }
+                        lastNano = frameNano
+                        animTime = time
                     }
-                    lastNano = frameNano
-                    animTime = time
                 }
             }
         }

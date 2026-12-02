@@ -294,6 +294,9 @@ class RuntimeAndAppsRepository(
     val runtimeStatusFlow: StateFlow<PowerKeeperBinderClient.RuntimeStatusSnapshot> =
         _runtimeStatusFlow.asStateFlow()
 
+    private val _runtimeCheckedFlow = MutableStateFlow(false)
+    val runtimeCheckedFlow: StateFlow<Boolean> = _runtimeCheckedFlow.asStateFlow()
+
     private val _kernelReportFlow = MutableStateFlow<PowerKeeperBinderClient.KernelFreezerReport?>(null)
     val kernelReportFlow: StateFlow<PowerKeeperBinderClient.KernelFreezerReport?> =
         _kernelReportFlow.asStateFlow()
@@ -381,6 +384,7 @@ class RuntimeAndAppsRepository(
             runtimeRefreshMutex.withLock {
                 val status = environmentSource.queryRuntimeStatus()
                 _runtimeStatusFlow.value = status
+                _runtimeCheckedFlow.value = true
 
                 val wireCloud = status.cloudLists?.takeUnless { it.isEmpty }
                 if (wireCloud != null) {
@@ -420,6 +424,7 @@ class RuntimeAndAppsRepository(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
+            _runtimeCheckedFlow.value = true
             _processSnapshotUnavailableFlow.value = true
             Logger.error("刷新进程快照失败", t)
         } finally {
@@ -451,10 +456,19 @@ class RuntimeAndAppsRepository(
             if (!force && shouldSkipBackgroundKernelProbe()) return
             _isKernelProbingFlow.value = true
             try {
-                runCatching { environmentSource.refreshFrameworkState() }
-                val report = runCatching { environmentSource.queryKernelFreezerReport() }
-                    .getOrNull()
-                    ?: PowerKeeperBinderClient.KernelFreezerReport()
+                try {
+                    environmentSource.refreshFrameworkState()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                }
+                val report = try {
+                    environmentSource.queryKernelFreezerReport()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    PowerKeeperBinderClient.KernelFreezerReport()
+                }
                 _kernelReportFlow.value = report
                 lastKernelProbeAtMs = clockMs()
             } finally {

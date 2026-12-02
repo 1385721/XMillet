@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -200,10 +201,15 @@ class MainShellViewModelTest {
             startupStageDelayMs = 180L,
         )
 
-        // 连续两次 onForegroundStart 应被单飞合并，且严格按 runtime -> processes -> kernel_probe -> packages 串行
-        vm.onForegroundStart()
-        vm.onForegroundStart()
+        // 首次探测完成前默认视为已激活，避免冷启动首帧底栏与统计卡片跳变
+        assertTrue(vm.activatedFlow.value)
+
+        // 连续两次 runForegroundStart 应被单飞合并，且严格按 runtime -> processes -> kernel_probe -> packages 串行
+        val job1 = launch { vm.runForegroundStart() }
+        val job2 = launch { vm.runForegroundStart() }
         testScheduler.advanceUntilIdle()
+        job1.join()
+        job2.join()
 
         assertEquals(listOf("runtime", "processes", "kernel_probe", "packages"), events)
         assertEquals(1, kernelProbeCount)
@@ -211,7 +217,7 @@ class MainShellViewModelTest {
 
         // 再次前台恢复时：已确认通过的内核探针与主用户包扫描均跳过，不产生多余 /proc 或 PackageManager 扫描
         nowMs += 30_000L
-        vm.onForegroundStart()
+        vm.runForegroundStart()
         testScheduler.advanceUntilIdle()
         assertEquals(1, kernelProbeCount)
         assertEquals(1, primaryScanCount)
@@ -220,6 +226,75 @@ class MainShellViewModelTest {
         runtimeRepo.refreshKernelDiagnostics(force = true)
         assertEquals(2, kernelProbeCount)
 
+        repoScope.cancel()
+    }
+
+    @Test
+    fun foregroundStartCancelsCleanlyOnStopAndDeactivatesAfterOfflineCheck() = runTest(mainRule.dispatcher) {
+        var kernelProbeCount = 0
+        var primaryScanCount = 0
+
+        val packageSource = object : InstalledPackageSource {
+            override suspend fun loadPrimaryPackages(): List<RawPackageMeta> {
+                primaryScanCount++
+                return emptyList()
+            }
+
+            override suspend fun loadDualPackages(primaryByPackage: Map<String, RawPackageMeta>) =
+                emptyList<RawPackageMeta>() to false
+        }
+        val runtimeSource = object : RuntimeEnvironmentSource {
+            override suspend fun queryRuntimeStatus() = PowerKeeperBinderClient.RuntimeStatusSnapshot(
+                binderAlive = false,
+                greezeReady = false,
+                powerKeeperConnected = false,
+            )
+
+            override suspend fun queryRunningProcesses(): List<RunningProcessUiModel> = emptyList()
+            override suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists? = null
+            override suspend fun readBatteryUnrestrictedPackages(): Set<String> = emptySet()
+            override suspend fun thawAllFrozenUids(): Int = 0
+            override suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport {
+                kernelProbeCount++
+                return PowerKeeperBinderClient.KernelFreezerReport()
+            }
+        }
+
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = packageSource,
+            environmentSource = runtimeSource,
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+        )
+        val vm = MainShellViewModel(
+            themeState = UiThemeState(prefs),
+            initialProvisioned = true,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            startupStageDelayMs = 180L,
+        )
+        val collector = launch { vm.activatedFlow.collect {} }
+
+        // 检测完成前保持默认激活
+        assertTrue(vm.activatedFlow.value)
+
+        // 模拟进入前台 50ms 后退后台（ON_STOP 取消启动协程）：后续内核探测与包扫描不再执行
+        val startJob = launch { vm.runForegroundStart() }
+        testScheduler.advanceTimeBy(50L)
+        testScheduler.runCurrent()
+        startJob.cancel()
+        testScheduler.advanceUntilIdle()
+
+        assertTrue(runtimeRepo.runtimeCheckedFlow.value)
+        assertFalse(vm.activatedFlow.value)
+        assertEquals(0, kernelProbeCount)
+        assertEquals(0, primaryScanCount)
+
+        collector.cancel()
         repoScope.cancel()
     }
 }

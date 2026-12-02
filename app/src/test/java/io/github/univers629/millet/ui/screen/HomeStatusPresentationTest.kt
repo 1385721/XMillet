@@ -237,6 +237,22 @@ class HomeStatusPresentationTest {
     }
 
     @Test
+    fun beforeInitialRuntimeCheck_defaultsToGreenWorkingWithoutRedFlash() {
+        val preCheck = resolveHomeStatusPresentation(
+            runtimeStatus = PowerKeeperBinderClient.RuntimeStatusSnapshot(),
+            kernelReport = null,
+            romRecognized = true,
+            runtimeChecked = false,
+        )
+
+        assertEquals(HomeStatusLevel.WORKING, preCheck.level)
+        assertEquals("工作中", preCheck.title)
+        assertEquals("Greeze • PowerKeeper", preCheck.modeLabel)
+        assertEquals("已就绪", preCheck.badgeLabel)
+        assertTrue(preCheck.showVersionSubtitle)
+    }
+
+    @Test
     fun binderOfflineOrNeitherSideReady_showsRedInactiveStatus() {
         val offline = resolveHomeStatusPresentation(
             PowerKeeperBinderClient.RuntimeStatusSnapshot(

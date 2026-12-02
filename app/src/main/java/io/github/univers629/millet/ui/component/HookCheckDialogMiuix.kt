@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.core.HookInstallRegistry
@@ -802,7 +803,8 @@ private fun buildCoverageEntry(
 internal fun OverallStatusHeader(
     level: HookDiagnosticLevel,
     passedCount: Int,
-    totalCount: Int
+    totalCount: Int,
+    modifier: Modifier = Modifier,
 ) {
     val dark = isInDarkTheme()
     val containerColor = when (level) {
@@ -842,12 +844,13 @@ internal fun OverallStatusHeader(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(containerColor)
             .border(1.dp, iconColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .padding(14.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -877,7 +880,9 @@ internal fun OverallStatusHeader(
                         text = titleText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = titleColor
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     StatusTagMiuix(
                         label = tagText,
@@ -892,7 +897,9 @@ internal fun OverallStatusHeader(
                     text = "$totalCount 项必要检测中通过 $passedCount 项；辅助项单独列示，不代表所有应用已冻结",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
-                    color = subtitleColor
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

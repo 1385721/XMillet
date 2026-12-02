@@ -35,6 +35,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -229,7 +230,9 @@ fun HomeScreenMiuix(
     var showTopPopup by remember { mutableStateOf(false) }
     var showHookCheckDialog by remember { mutableStateOf(false) }
     var kernelReport by remember { mutableStateOf(PowerKeeperBinderClient.KernelFreezerReport()) }
-    var kernelProbeGeneration by remember { mutableStateOf(0) }
+    var kernelProbeRequestedGen by remember { mutableIntStateOf(0) }
+    var kernelProbeCompletedGen by remember { mutableIntStateOf(0) }
+    val isKernelProbing = kernelProbeCompletedGen < kernelProbeRequestedGen
     val frameworkState by XposedPrefsBridge.frameworkState.collectAsState()
 
     // 应用全部已采集进程确认冻结时计入；主应用与双开分别统计，记账不替代快照。
@@ -240,9 +243,12 @@ fun HomeScreenMiuix(
         frozenApps.map { "${it.packageName}:${it.uid}" }.distinct().size
     }
 
-    // 打开检测弹窗时在 IO 线程探测内核冻结器类型与 XposedService 状态
-    LaunchedEffect(showHookCheckDialog, kernelProbeGeneration) {
-        if (showHookCheckDialog) {
+    // 打开或刷新检测面板时在 IO 线程探测内核冻结器类型与 XposedService 状态；
+    // 面板侧经由 isExternalProbing 与弹出缓冲并行等待，避免探测回写触发流式列表抖动。
+    LaunchedEffect(kernelProbeRequestedGen) {
+        val targetGen = kernelProbeRequestedGen
+        if (targetGen <= 0) return@LaunchedEffect
+        try {
             kernelReport = withContext(Dispatchers.IO) {
                 XposedPrefsBridge.refreshFrameworkState()
                 // system_server 才有 /sys/fs/cgroup 与 /proc/<pid>/wchan 的读权限；
@@ -250,6 +256,8 @@ fun HomeScreenMiuix(
                 PowerKeeperBinderClient.queryKernelFreezerReport()
                     ?: PowerKeeperBinderClient.KernelFreezerReport()
             }
+        } finally {
+            kernelProbeCompletedGen = targetGen
         }
     }
 
@@ -261,12 +269,17 @@ fun HomeScreenMiuix(
                     color = barColor,
                     title = "XMillet",
                     actions = {
-                        val allPass = runtimeStatus.binderAlive && runtimeStatus.powerKeeperConnected
+                        val allPass = runtimeStatus.binderAlive &&
+                            runtimeStatus.greezeReady &&
+                            runtimeStatus.powerKeeperConnected
                         BarIconButton(
                             icon = XMilletIcons.Snowflake,
                             contentDescription = "运行环境与服务检测",
                             tint = if (allPass) colorScheme.primary else Color(0xFFFF9500),
-                            onClick = { showHookCheckDialog = true },
+                            onClick = {
+                                kernelProbeRequestedGen++
+                                showHookCheckDialog = true
+                            },
                         )
                         BarIconButton(
                             icon = MiuixIcons.Symbol.MoreCircle,
@@ -468,6 +481,7 @@ fun HomeScreenMiuix(
                 kernelEvidenceConfirmed = kernelReport.confirmed,
                 kernelEvidenceSource = kernelReport.evidence,
                 milletBackendState = kernelReport.backend,
+                isExternalProbing = isKernelProbing,
                 frameworkState = frameworkState,
                 onRequestScope = {
                     XposedPrefsBridge.requestMissingScopes { _, message ->
@@ -482,10 +496,7 @@ fun HomeScreenMiuix(
                     }
                 },
                 onRefresh = {
-                    kernelProbeGeneration++
-                    scope.launch(Dispatchers.IO) {
-                        XposedPrefsBridge.refreshFrameworkState()
-                    }
+                    kernelProbeRequestedGen++
                     onRefresh()
                 },
                 onDismiss = { showHookCheckDialog = false }
@@ -494,24 +505,70 @@ fun HomeScreenMiuix(
     }
 }
 
+internal enum class HomeStatusLevel {
+    WORKING,
+    PARTIAL,
+    INACTIVE,
+}
+
+internal data class HomeStatusPresentation(
+    val level: HomeStatusLevel,
+    val title: String,
+    val modeLabel: String,
+    val badgeLabel: String,
+    val showVersionSubtitle: Boolean,
+)
+
+/**
+ * 依据运行时快照计算主页顶部状态卡的三态展示模型：
+ * - 双端（system_server Greeze + PowerKeeper）均就绪：工作中；
+ * - 仅单端就绪（例如 PowerKeeper 被禁用、未勾作用域或尚未完成握手）：部分工作降级态；
+ * - Binder 离线或双端均未就绪：未激活。
+ */
+internal fun resolveHomeStatusPresentation(
+    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+): HomeStatusPresentation {
+    val installedHooks = runtimeStatus.installedHooks
+    val greezeReady = runtimeStatus.binderAlive && runtimeStatus.greezeReady
+    val pkConnected = runtimeStatus.binderAlive && runtimeStatus.powerKeeperConnected
+    return when {
+        greezeReady && pkConnected -> HomeStatusPresentation(
+            level = HomeStatusLevel.WORKING,
+            title = "工作中",
+            modeLabel = "Greeze • PowerKeeper",
+            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "已就绪",
+            showVersionSubtitle = true,
+        )
+        greezeReady -> HomeStatusPresentation(
+            level = HomeStatusLevel.PARTIAL,
+            title = "部分工作",
+            modeLabel = "Greeze 已就绪 • PowerKeeper 未连接",
+            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "部分就绪",
+            showVersionSubtitle = true,
+        )
+        pkConnected -> HomeStatusPresentation(
+            level = HomeStatusLevel.PARTIAL,
+            title = "部分工作",
+            modeLabel = "PowerKeeper 已连接 • Greeze 待就绪",
+            badgeLabel = if (installedHooks > 0) "$installedHooks Hooks" else "部分就绪",
+            showVersionSubtitle = true,
+        )
+        else -> HomeStatusPresentation(
+            level = HomeStatusLevel.INACTIVE,
+            title = "未激活",
+            modeLabel = "服务未连接",
+            badgeLabel = "未就绪",
+            showVersionSubtitle = false,
+        )
+    }
+}
+
 @Composable
 private fun StatusCardMiuix(
     runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
     onClick: () -> Unit,
 ) {
-    // 激活判据：Binder 已连上，且 system_server 侧冻结闸门已就绪（或 PowerKeeper 客户端已注册）。
-    // 主进程与 system_server 的握手是异步的，任一信号成立即视为可用，避免握手时序导致的「未激活」误判。
-    val isWorking = runtimeStatus.binderAlive && (runtimeStatus.greezeReady || runtimeStatus.powerKeeperConnected)
-    val workingText = if (isWorking) "工作中" else "未激活"
-    val workingMode = if (isWorking) "Greeze • PowerKeeper" else "服务未连接"
-    // 徽标显示模块真实装上的点位数：旧版写死 "40 Hooks"，而实际规格数随版本增长，
-    // 不同 ROM 还会跳过若干点位。未上报（旧模块/未连上）时显示「已就绪」而不是假数字。
-    val installedHooks = runtimeStatus.installedHooks
-    val hookBadgeLabel = when {
-        !isWorking -> "未就绪"
-        installedHooks > 0 -> "$installedHooks Hooks"
-        else -> "已就绪"
-    }
+    val status = remember(runtimeStatus) { resolveHomeStatusPresentation(runtimeStatus) }
     val isDark = isInDarkTheme()
 
     Row(
@@ -523,13 +580,14 @@ private fun StatusCardMiuix(
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.defaultColors(
-                color = when {
-                    isWorking -> when {
+                color = when (status.level) {
+                    HomeStatusLevel.WORKING -> when {
                         isDynamicColor -> colorScheme.secondaryContainer
                         isDark -> Color(0xFF1A3825)
                         else -> Color(0xFFDFFAE4)
                     }
-                    else -> when {
+                    HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFF3E2F1B) else Color(0xFFFFF2DC)
+                    HomeStatusLevel.INACTIVE -> when {
                         isDynamicColor -> colorScheme.surfaceContainer
                         isDark -> Color(0xFF2E1919)
                         else -> Color(0xFFFDE8E8)
@@ -550,14 +608,15 @@ private fun StatusCardMiuix(
                 ) {
                     Icon(
                         modifier = Modifier.size(110.dp),
-                        imageVector = if (isWorking) {
+                        imageVector = if (status.level == HomeStatusLevel.WORKING) {
                             XMilletIcons.StatusOkOutline
                         } else {
                             XMilletIcons.StatusErrorOutline
                         },
-                        tint = when {
-                            isWorking -> if (isDynamicColor) colorScheme.primary.copy(alpha = 0.8f) else Color(0xFF36D167)
-                            else -> if (isDynamicColor) colorScheme.error.copy(alpha = 0.85f) else Color(0xFFFF5252)
+                        tint = when (status.level) {
+                            HomeStatusLevel.WORKING -> if (isDynamicColor) colorScheme.primary.copy(alpha = 0.8f) else Color(0xFF36D167)
+                            HomeStatusLevel.PARTIAL -> Color(0xFFFF9500)
+                            HomeStatusLevel.INACTIVE -> if (isDynamicColor) colorScheme.error.copy(alpha = 0.85f) else Color(0xFFFF5252)
                         },
                         contentDescription = null
                     )
@@ -569,16 +628,17 @@ private fun StatusCardMiuix(
                     contentAlignment = Alignment.BottomStart,
                 ) {
                     Text(
-                        text = workingMode,
+                        text = status.modeLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = when {
-                            isWorking -> when {
+                        color = when (status.level) {
+                            HomeStatusLevel.WORKING -> when {
                                 isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                                 isDark -> Color(0xFFB8E8C5)
                                 else -> Color(0xFF164A29)
                             }
-                            else -> when {
+                            HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFFFFD8A8) else Color(0xFF7A4A00)
+                            HomeStatusLevel.INACTIVE -> when {
                                 isDynamicColor -> colorScheme.onSurfaceVariantSummary
                                 isDark -> Color(0xFFFFB4AB)
                                 else -> Color(0xFFBA1A1A)
@@ -594,16 +654,17 @@ private fun StatusCardMiuix(
                 ) {
                     Column {
                         Text(
-                            text = workingText,
+                            text = status.title,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = when {
-                                isWorking -> when {
+                            color = when (status.level) {
+                                HomeStatusLevel.WORKING -> when {
                                     isDynamicColor -> colorScheme.onSecondaryContainer
                                     isDark -> Color.White
                                     else -> Color(0xFF164A29)
                                 }
-                                else -> when {
+                                HomeStatusLevel.PARTIAL -> if (isDark) Color.White else Color(0xFF7A4A00)
+                                HomeStatusLevel.INACTIVE -> when {
                                     isDynamicColor -> colorScheme.onSurface
                                     isDark -> Color.White
                                     else -> Color(0xFFBA1A1A)
@@ -613,16 +674,25 @@ private fun StatusCardMiuix(
                         Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = if (isWorking) "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})" else "点击重新检测系统服务连接",
+                                text = if (status.showVersionSubtitle) {
+                                    "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})"
+                                } else {
+                                    "点击重新检测系统服务连接"
+                                },
                                 modifier = Modifier.weight(1f, fill = false),
                                 fontSize = 12.sp,
-                                color = when {
-                                    isWorking -> when {
+                                color = when (status.level) {
+                                    HomeStatusLevel.WORKING -> when {
                                         isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                                         isDark -> Color(0xFFB8E8C5).copy(alpha = 0.85f)
                                         else -> Color(0xFF164A29).copy(alpha = 0.85f)
                                     }
-                                    else -> when {
+                                    HomeStatusLevel.PARTIAL -> if (isDark) {
+                                        Color(0xFFFFD8A8).copy(alpha = 0.85f)
+                                    } else {
+                                        Color(0xFF7A4A00).copy(alpha = 0.85f)
+                                    }
+                                    HomeStatusLevel.INACTIVE -> when {
                                         isDynamicColor -> colorScheme.onSurfaceVariantSummary
                                         isDark -> Color(0xFFFFB4AB).copy(alpha = 0.85f)
                                         else -> Color(0xFFBA1A1A).copy(alpha = 0.85f)
@@ -631,26 +701,28 @@ private fun StatusCardMiuix(
                             )
                             Spacer(Modifier.width(6.dp))
                             StatusTagMiuix(
-                                label = hookBadgeLabel,
-                                contentColor = when {
-                                    isWorking -> when {
+                                label = status.badgeLabel,
+                                contentColor = when (status.level) {
+                                    HomeStatusLevel.WORKING -> when {
                                         isDynamicColor -> colorScheme.onTertiaryContainer
                                         isDark -> Color(0xFFB8E8C5)
                                         else -> Color(0xFF164A29)
                                     }
-                                    else -> when {
+                                    HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFFFFD8A8) else Color(0xFF7A4A00)
+                                    HomeStatusLevel.INACTIVE -> when {
                                         isDynamicColor -> colorScheme.onErrorContainer
                                         isDark -> Color(0xFFFFDAD6)
                                         else -> Color(0xFFBA1A1A)
                                     }
                                 },
-                                backgroundColor = when {
-                                    isWorking -> when {
+                                backgroundColor = when (status.level) {
+                                    HomeStatusLevel.WORKING -> when {
                                         isDynamicColor -> colorScheme.tertiaryContainer
                                         isDark -> Color(0xFF315D3E)
                                         else -> Color(0xFFB8E8C5)
                                     }
-                                    else -> when {
+                                    HomeStatusLevel.PARTIAL -> if (isDark) Color(0xFF5C4321) else Color(0xFFFFDFA8)
+                                    HomeStatusLevel.INACTIVE -> when {
                                         isDynamicColor -> colorScheme.errorContainer
                                         isDark -> Color(0xFF601410)
                                         else -> Color(0xFFFFDAD6)

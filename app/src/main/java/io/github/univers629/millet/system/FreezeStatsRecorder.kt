@@ -1509,7 +1509,7 @@ class FreezeStatsEngine(
                 false
             } finally {
                 if (tmpFile.exists()) {
-                    runCatching { tmpFile.delete() }
+                    try { tmpFile.delete() } catch (_: Throwable) {}
                 }
             }
         }
@@ -1650,7 +1650,9 @@ class FreezeStatsEngine(
             populateRestoredDozeScope(bucket, d.doze)
             days[d.epochDay] = bucket
         }
-        days.getOrPut(currentDayKey) { DayBucket(currentDayKey) }
+        if (currentDayKey !in days) {
+            days[currentDayKey] = DayBucket(currentDayKey)
+        }
         lastDayKey = currentDayKey
 
         baselineSinceMillis = parsed.baselineSinceMillis.coerceAtMost(now)
@@ -1765,7 +1767,9 @@ class FreezeStatsEngine(
             val minKeepKey = targetDayKey - (MAX_DAYS - 1)
             var dayCursor = maxOf(lastDayKey, minKeepKey)
             while (dayCursor <= targetDayKey) {
-                days.getOrPut(dayCursor) { DayBucket(dayCursor) }
+                if (dayCursor !in days) {
+                    days[dayCursor] = DayBucket(dayCursor)
+                }
                 dayCursor++
             }
             flushOngoingDurationsLocked(now, null)
@@ -2001,6 +2005,7 @@ class FreezeStatsEngine(
             DayOfWeek.FRIDAY -> "周五"
             DayOfWeek.SATURDAY -> "周六"
             DayOfWeek.SUNDAY -> "周日"
+            null -> ""
         }
     }
 
@@ -2126,7 +2131,7 @@ object FreezeStatsRecorder {
      * 启动 / 热重载后初始化统计引擎：恢复本地持久化，并尽量挂上亮灭屏监听；落盘由事件触发（含熄屏）。
      */
     fun init() {
-        runCatching { cachedBootId }
+        cachedBootId.let {}
         val restored = runCatching { engine.restoreFromDisk() }.getOrDefault(false)
         if (restored) {
             Logger.alwaysInfo("墓碑统计已从 $STATS_FILE_PATH 恢复")
@@ -2144,7 +2149,7 @@ object FreezeStatsRecorder {
      */
     fun onHotReloading() {
         unregisterScreenReceiver()
-        runCatching { engine.saveSync() }
+        try { engine.saveSync() } catch (_: Throwable) {}
     }
 
     fun setDispatchThawEventActive(active: Boolean) {
@@ -2337,7 +2342,7 @@ object FreezeStatsRecorder {
             screenReceiver = null
             registeredScreenContext = null
             if (ctx != null) {
-                runCatching { ctx.unregisterReceiver(receiver) }
+                try { ctx.unregisterReceiver(receiver) } catch (_: Throwable) {}
             }
         }
     }

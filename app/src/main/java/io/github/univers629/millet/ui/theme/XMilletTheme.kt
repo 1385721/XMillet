@@ -506,12 +506,12 @@ fun XMilletMiuixTheme(
                 }
                 onDispose {
                     predictiveInput?.let { (callback, bridge) ->
-                        runCatching { activity?.onBackInvokedDispatcher?.unregisterOnBackInvokedCallback(callback) }
-                        runCatching { dispatcher.removeInput(bridge) }
+                        try { activity?.onBackInvokedDispatcher?.unregisterOnBackInvokedCallback(callback) } catch (_: Throwable) {}
+                        try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
                     }
                     legacyCallback?.let { (bridge, callback) ->
                         callback.remove()
-                        runCatching { dispatcher.removeInput(bridge) }
+                        try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
                     }
                     if (targetView.findViewTreeNavigationEventDispatcherOwner() === navOwner) {
                         targetView.setViewTreeNavigationEventDispatcherOwner(null)

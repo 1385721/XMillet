@@ -221,7 +221,7 @@ object PowerKeeperHooks {
     fun installAllModern(xposed: XposedInterface, classLoader: ClassLoader) {
         registerPrefReloadCallback()
         ModernHookInstaller.installAll(xposed, classLoader, buildAllSpecs(classLoader))
-        runCatching { healChargingFreezeGate() }
+        try { healChargingFreezeGate() } catch (_: Throwable) {}
         val prefs = PrefReader.powerKeeperPrefs
         if (PowerKeeperState.milletPolicyInstance != null) {
             PowerKeeperState.applyMessageAndWhiteLists()
@@ -331,7 +331,7 @@ object PowerKeeperHooks {
             if (PowerKeeperBinderClient.isSystemServiceReady) {
                 PowerKeeperState.applicationContext?.let { appCtx ->
                     Logger.postIoTask {
-                        runCatching { PowerKeeperBinderClient.bindFromPowerKeeper(appCtx) }
+                        try { PowerKeeperBinderClient.bindFromPowerKeeper(appCtx) } catch (_: Throwable) {}
                     }
                 }
             }
@@ -909,7 +909,7 @@ object PowerKeeperHooks {
             if (PrefReader.powerKeeperPrefs.isLog) {
                 Logger.warn("阻止插电触发的解冻事件")
             }
-            runCatching { healChargingFreezeGate() }
+            try { healChargingFreezeGate() } catch (_: Throwable) {}
         }
     )
 

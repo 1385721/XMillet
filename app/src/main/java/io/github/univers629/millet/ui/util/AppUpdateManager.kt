@@ -569,7 +569,7 @@ object AppUpdateController {
         val currentConn = AtomicReference<HttpURLConnection?>()
         val job = ctx[Job]
         val cancelHandle = job?.invokeOnCompletion {
-            runCatching { currentConn.getAndSet(null)?.disconnect() }
+            try { currentConn.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
         }
         return try {
             val conn = openSecureUpdateConnection(
@@ -597,7 +597,7 @@ object AppUpdateController {
             false
         } finally {
             cancelHandle?.dispose()
-            runCatching { currentConn.getAndSet(null)?.disconnect() }
+            try { currentConn.getAndSet(null)?.disconnect() } catch (_: Throwable) {}
         }
     }
 
@@ -701,7 +701,7 @@ object AppUpdateController {
     private fun cleanupOldCachedApks(dir: File, keepName: String) {
         dir.listFiles()?.forEach { file ->
             if (file.isFile && file.name != keepName && (file.name.endsWith(".apk") || file.name.endsWith(".part"))) {
-                runCatching { file.delete() }
+                try { file.delete() } catch (_: Throwable) {}
             }
         }
     }

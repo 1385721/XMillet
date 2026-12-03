@@ -296,7 +296,7 @@ object PowerKeeperBinderClient {
             val ctx = appProcessContext
             if (ctx != null) {
                 Thread({
-                    runCatching { bindFromApp(ctx) }
+                    try { bindFromApp(ctx) } catch (_: Throwable) {}
                 }, "XMillet-AppRebind").start()
             }
             return

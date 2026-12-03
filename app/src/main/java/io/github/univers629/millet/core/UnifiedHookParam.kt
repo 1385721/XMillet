@@ -45,7 +45,7 @@ interface UnifiedHookParam {
         }
         val safeValue: Any? = when {
             returnType == null -> {
-                runCatching { Logger.alwaysWarn("blockSafely: 无法识别目标方法返回类型，跳过短路") }
+                try { Logger.alwaysWarn("blockSafely: 无法识别目标方法返回类型，跳过短路") } catch (_: Throwable) {}
                 return false
             }
             returnType == Void.TYPE -> null
@@ -56,11 +56,11 @@ interface UnifiedHookParam {
                 Collection::class.java.isAssignableFrom(returnType) -> emptyList<Any>()
             returnType.isArray -> ReflectArray.newInstance(returnType.componentType!!, 0)
             else -> {
-                runCatching {
+                try {
                     Logger.alwaysWarn(
                         "blockSafely: ${m?.declaringClass?.simpleName}#${m?.name} 返回类型 ${returnType.simpleName} 不支持自动短路，已退化放行"
                     )
-                }
+                } catch (_: Throwable) {}
                 return false
             }
         }

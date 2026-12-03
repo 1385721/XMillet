@@ -165,9 +165,10 @@ class UidCpuTimeParserTest {
         assertTrue(raw.startsWith("v3\n"))
         val decoded = FreezeStatsCodec.decodeStorage(raw)
         assertNotNull(decoded)
-        assertEquals(3, decoded!!.boot!!.apps.first().jitterCount)
-        assertEquals(CpuStatSource.CGROUP_CPU_STAT, decoded.boot!!.doze.cpuSource)
-        assertEquals(1500L, decoded.boot!!.doze.apps.first().cpuMillis)
+        val boot = requireNotNull(decoded!!.boot)
+        assertEquals(3, boot.apps.first().jitterCount)
+        assertEquals(CpuStatSource.CGROUP_CPU_STAT, boot.doze.cpuSource)
+        assertEquals(1500L, boot.doze.apps.first().cpuMillis)
         assertEquals(1, decoded.dozeSessions.size)
     }
 }

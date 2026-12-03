@@ -45,7 +45,7 @@ internal object RootShell {
                     // 进程被杀或流已关闭：下面按 EOF 收尾，由调用方丢弃这条 shell
                 } finally {
                     eof = true
-                    runCatching { output.put(EOF_MARKER) }
+                    try { output.put(EOF_MARKER) } catch (_: Throwable) {}
                 }
             }.apply {
                 isDaemon = true
@@ -55,8 +55,8 @@ internal object RootShell {
         }
 
         fun close() {
-            runCatching { writer.close() }
-            runCatching { process.destroy() }
+            try { writer.close() } catch (_: Throwable) {}
+            try { process.destroy() } catch (_: Throwable) {}
         }
     }
 

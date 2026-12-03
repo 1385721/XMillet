@@ -56,7 +56,7 @@ class ModernHookEntry : XposedModule() {
             // （框架报错：Auto hot reload failed ... The old module has already detached its entry）。
             if (role == null) {
                 Logger.alwaysWarn("模块被注入非目标进程 $pkgName，已 detach")
-                runCatching { detach() }
+                try { detach() } catch (_: Throwable) {}
             }
         }
     }
@@ -100,7 +100,7 @@ class ModernHookEntry : XposedModule() {
 
         when (savedRole) {
             ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> SystemHooks.onHotReloading()
-            ROLE_POWERKEEPER -> runCatching { PowerKeeperHooks.onHotReloading() }
+            ROLE_POWERKEEPER -> try { PowerKeeperHooks.onHotReloading() } catch (_: Throwable) {}
         }
         ModernHookInstaller.clearTrackedHandles()
         Logger.onHotReloading()
@@ -147,24 +147,24 @@ class ModernHookEntry : XposedModule() {
                     BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(carriedProjectedDoze)
                     bootstrapSystemServer(savedLoader, "热重载")
                     // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单与深睡网络可达投射
-                    runCatching { SystemState.syncMessageAppsToAurogon() }
-                    runCatching { BroadcastAndDozeHooks.scheduleMessageDozeSync() }
-                    runCatching { SystemState.syncDualAppSupportToAurogon(PrefReader.systemPrefs.freezeDualApp) }
-                    runCatching { SystemState.syncUserWhiteListToListAppsManager() }
-                    runCatching {
+                    try { SystemState.syncMessageAppsToAurogon() } catch (_: Throwable) {}
+                    try { BroadcastAndDozeHooks.scheduleMessageDozeSync() } catch (_: Throwable) {}
+                    try { SystemState.syncDualAppSupportToAurogon(PrefReader.systemPrefs.freezeDualApp) } catch (_: Throwable) {}
+                    try { SystemState.syncUserWhiteListToListAppsManager() } catch (_: Throwable) {}
+                    try {
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(
                             PrefReader.systemPrefs.blockCloudFrozenWhitelist
                         )
-                    }
-                    runCatching { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) }
+                    } catch (_: Throwable) {}
+                    try { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) } catch (_: Throwable) {}
                 }
                 ROLE_POWERKEEPER -> {
                     PowerKeeperState.reacquireApplicationContext()
                     PowerKeeperState.restoreHostHandles(carriedSnapshot)
                     bootstrapPowerKeeper(savedLoader)
-                    runCatching { PowerKeeperState.applyMessageAndWhiteLists() }
-                    runCatching { PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp) }
-                    runCatching { PowerKeeperState.syncFastScreenOffFreeze(true) }
+                    try { PowerKeeperState.applyMessageAndWhiteLists() } catch (_: Throwable) {}
+                    try { PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp) } catch (_: Throwable) {}
+                    try { PowerKeeperState.syncFastScreenOffFreeze(true) } catch (_: Throwable) {}
                 }
                 else -> Logger.alwaysWarn("XMillet 热重载：未知装机角色 $savedRole，跳过重装")
             }
@@ -200,10 +200,10 @@ class ModernHookEntry : XposedModule() {
 
             // 5. 热重载会摘掉广播接收器，重装后立刻补回来，避免亮灭屏、充电与卸载清理事件断链，并触发旧键迁移
             SystemState.systemContext?.let { ctx ->
-                runCatching { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) }
-                runCatching { FreezeStatsRecorder.registerScreenReceiver(ctx) }
-                runCatching { ModuleCleanupManager.registerUninstallReceiver(ctx) }
-                runCatching { ModuleCleanupManager.scheduleLegacyMigration(ctx) }
+                try { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) } catch (_: Throwable) {}
+                try { FreezeStatsRecorder.registerScreenReceiver(ctx) } catch (_: Throwable) {}
+                try { ModuleCleanupManager.registerUninstallReceiver(ctx) } catch (_: Throwable) {}
+                try { ModuleCleanupManager.scheduleLegacyMigration(ctx) } catch (_: Throwable) {}
             }
         } catch (t: Throwable) {
             Logger.error("Modern Hook bootstrapSystemServer Failure [$scene]: ${t.message}", t)
@@ -226,7 +226,7 @@ class ModernHookEntry : XposedModule() {
             PowerKeeperHooks.ensureBinderLink()
 
             // 3.1 插电状态纠正：热重载时若标志已置为「暂停新冻结」，则纠正回可冻结状态
-            runCatching { PowerKeeperHooks.healChargingFreezeGate() }
+            try { PowerKeeperHooks.healChargingFreezeGate() } catch (_: Throwable) {}
         } catch (t: Throwable) {
             Logger.error("Modern Hook bootstrapPowerKeeper Failure: ${t.message}", t)
         }

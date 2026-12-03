@@ -293,10 +293,11 @@ class FreezeStatsCodecTest {
         """.trimIndent()
         val parsed = FreezeStatsCodec.decodeStorage(v2Payload)
         assertNotNull(parsed)
-        assertEquals(1178, parsed!!.boot!!.freezeCount)
-        assertEquals(380, parsed.boot!!.screenOffWakeCount)
-        assertEquals("com.miui.mediaeditor", parsed.boot!!.apps.single().packageName)
-        assertEquals(0, parsed.boot!!.doze.sessionCount)
-        assertEquals(0, parsed.boot!!.apps.single().jitterCount)
+        val boot = requireNotNull(parsed!!.boot)
+        assertEquals(1178, boot.freezeCount)
+        assertEquals(380, boot.screenOffWakeCount)
+        assertEquals("com.miui.mediaeditor", boot.apps.single().packageName)
+        assertEquals(0, boot.doze.sessionCount)
+        assertEquals(0, boot.apps.single().jitterCount)
     }
 }

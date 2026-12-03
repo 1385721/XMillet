@@ -76,19 +76,19 @@ object BatteryPolicyJournal {
         originalNoRestrict: Boolean,
         newNoRestrict: Boolean,
     ) {
-        runCatching {
+        try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val current = decode(prefs.getString(KEY_ENTRIES, null))
             val updated = recordChange(current, packageName, originalNoRestrict, newNoRestrict)
             if (updated != current) {
                 prefs.edit().putString(KEY_ENTRIES, encode(updated)).apply()
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     fun remove(context: Context, packages: Collection<String>) {
         if (packages.isEmpty()) return
-        runCatching {
+        try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val current = decode(prefs.getString(KEY_ENTRIES, null))
             var changed = false
@@ -98,13 +98,13 @@ object BatteryPolicyJournal {
             if (changed) {
                 prefs.edit().putString(KEY_ENTRIES, encode(current)).apply()
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     fun clear(context: Context) {
-        runCatching {
+        try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit().remove(KEY_ENTRIES).apply()
-        }
+        } catch (_: Throwable) {}
     }
 }

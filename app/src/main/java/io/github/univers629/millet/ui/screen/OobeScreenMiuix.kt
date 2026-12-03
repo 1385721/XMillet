@@ -251,7 +251,7 @@ fun OobeScreenMiuix(
                 data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            runCatching { context.startActivity(intent) }
+            try { context.startActivity(intent) } catch (_: Throwable) {}
         }
     }
 

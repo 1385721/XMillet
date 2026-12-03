@@ -88,7 +88,7 @@ import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
 import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
-import top.yukonga.miuix.kmp.icon.symbol.Play
+import top.yukonga.miuix.kmp.icon.symbol.Movie
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -230,7 +230,7 @@ fun AppProfileContent(
                                                         val launchIntent = context.packageManager
                                                             .getLaunchIntentForPackage(app.packageName)
                                                         if (launchIntent != null) {
-                                                            runCatching { context.startActivity(launchIntent) }
+                                                            try { context.startActivity(launchIntent) } catch (_: Throwable) {}
                                                         } else {
                                                             Toast.makeText(context, "该应用无桌面启动入口", Toast.LENGTH_SHORT).show()
                                                         }
@@ -240,7 +240,7 @@ fun AppProfileContent(
                                                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                                             Uri.fromParts("package", app.packageName, null)
                                                         )
-                                                        runCatching { context.startActivity(intent) }
+                                                        try { context.startActivity(intent) } catch (_: Throwable) {}
                                                     }
                                                 }
                                             }
@@ -640,7 +640,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Play),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Movie),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -765,12 +765,12 @@ fun AppProfileContent(
                                 systemPolicyLabel
                             },
                             onClick = {
-                                runCatching {
+                                try {
                                     context.startActivity(
                                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
-                                }
+                                } catch (_: Throwable) {}
                             }
                         )
                     }

@@ -153,7 +153,7 @@ object BroadcastAndDozeHooks {
             cancelDeepDozeAlarmLocked()
             releaseDeepDozeLocked("reload")
         }
-        runCatching { clearProjectedMessageDozeWhitelist() }
+        try { clearProjectedMessageDozeWhitelist() } catch (_: Throwable) {}
         val reloadWallMs = System.currentTimeMillis()
         val reloadElapsedMs = SystemClock.elapsedRealtime()
         Logger.postIoTask {
@@ -177,18 +177,18 @@ object BroadcastAndDozeHooks {
             batteryReceiverRegistered = false
         }
         if (screenCtx != null && scrReceiver != null) {
-            runCatching { screenCtx.unregisterReceiver(scrReceiver) }
+            try { screenCtx.unregisterReceiver(scrReceiver) } catch (_: Throwable) {}
         }
         if (wasBatRegistered && batCtx != null) {
-            runCatching { batCtx.unregisterReceiver(batteryChangeReceiver) }
+            try { batCtx.unregisterReceiver(batteryChangeReceiver) } catch (_: Throwable) {}
         }
         val alarmCtx = screenCtx ?: batCtx ?: SystemState.systemContext
         alarmCtx?.let { ctx ->
-            runCatching {
+            try {
                 val am = ctx.getSystemService(AlarmManager::class.java)
                 am?.cancel(dualScreenOffFreezeListener)
                 am?.cancel(forceFreezeScreenOffListener)
-            }
+            } catch (_: Throwable) {}
         }
         val thread: HandlerThread?
         synchronized(screenThreadLock) {
@@ -380,7 +380,7 @@ object BroadcastAndDozeHooks {
                 param.invokeOriginal()
             } finally {
                 if (clearedReceiverApp) {
-                    runCatching { XReflect.setObjectField(receiverList, "app", appProcessRecord) }
+                    try { XReflect.setObjectField(receiverList, "app", appProcessRecord) } catch (_: Throwable) {}
                 }
                 procState.lock.unlock()
             }
@@ -497,7 +497,7 @@ object BroadcastAndDozeHooks {
                         } catch (_: Throwable) {
                         }
                         if (targetState == STATE_IDLE_MAINTENANCE) {
-                            runCatching {
+                            try {
                                 val constants = XReflect.getObjectField(controller, "mConstants")
                                 if (constants != null) {
                                     val idleTimeout = (XReflect.getObjectField(constants, "IDLE_TIMEOUT") as? Long) ?: 0L
@@ -510,7 +510,7 @@ object BroadcastAndDozeHooks {
                                         XReflect.setObjectField(controller, "mNextIdlePendingDelay", pendingTimeout)
                                     }
                                 }
-                            }
+                            } catch (_: Throwable) {}
                         }
                     }
                     if (prefs.dozeLog) {
@@ -650,9 +650,9 @@ object BroadcastAndDozeHooks {
             if (!HookDecisions.clearBlockingConstraintsWhileForced(forced, PrefReader.systemPrefs.enableDoze, state)) {
                 return@HookSpec
             }
-            runCatching {
+            try {
                 XReflect.setIntField(controller, "mNumBlockingConstraints", 0)
-            }
+            } catch (_: Throwable) {}
         }
     )
 
@@ -932,11 +932,11 @@ object BroadcastAndDozeHooks {
         deepDozeAlarmListener = null
         deepDozeAlarmToken = null
         if (listener != null) {
-            runCatching {
+            try {
                 val ctx = screenReceiverContext ?: SystemState.systemContext
                 val am = ctx?.getSystemService(AlarmManager::class.java)
                 am?.cancel(listener)
-            }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -968,7 +968,7 @@ object BroadcastAndDozeHooks {
             if (state == null || state == STATE_IDLE) break
             // force-idle 失败后会退出强制态，这里清零约束计数再以 step 推进。
             if (controller != null) {
-                runCatching { XReflect.setIntField(controller, "mNumBlockingConstraints", 0) }
+                try { XReflect.setIntField(controller, "mNumBlockingConstraints", 0) } catch (_: Throwable) {}
             }
             val (stepCode, stepOut) = execIdleShellCommand("step", "deep")
             if (stepCode != 0) {
@@ -979,7 +979,7 @@ object BroadcastAndDozeHooks {
             Logger.alwaysWarn("Doze 推进 $attempt 次: state=$state")
         }
         if (controller != null && state != STATE_IDLE && state != STATE_IDLE_MAINTENANCE) {
-            runCatching { XReflect.callMethod(controller, "updateActiveConstraintsLocked") }
+            try { XReflect.callMethod(controller, "updateActiveConstraintsLocked") } catch (_: Throwable) {}
         }
         if (state == STATE_IDLE) {
             val (retryCode, retryOut) = execIdleShellCommand("force-idle", "deep")
@@ -1489,7 +1489,7 @@ object BroadcastAndDozeHooks {
                         if (SystemState.isUidFrozen(targetUid)) {
                             handler.post {
                                 SystemState.greezeService?.let { greeze ->
-                                    runCatching { XReflect.callMethod(greeze, "thawUid", targetUid, 1000, "screen on") }
+                                    try { XReflect.callMethod(greeze, "thawUid", targetUid, 1000, "screen on") } catch (_: Throwable) {}
                                 }
                             }
                         }
@@ -1666,11 +1666,11 @@ object BroadcastAndDozeHooks {
                     }
                 }
                 if (changed) {
-                    runCatching {
+                    try {
                         Logger.alwaysInfo(
                             "已同步消息应用深睡网络白名单（纯内存）: 投射=${projectedMessageDozePackages.size} 项"
                         )
-                    }
+                    } catch (_: Throwable) {}
                 }
                 changed
             }
@@ -1679,7 +1679,7 @@ object BroadcastAndDozeHooks {
             false
         } finally {
             if (token != null) {
-                runCatching { Binder.restoreCallingIdentity(token) }
+                try { Binder.restoreCallingIdentity(token) } catch (_: Throwable) {}
             }
         }
     }

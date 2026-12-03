@@ -1042,7 +1042,7 @@ object FreezeGateHooks {
             for (uid in frozenUids) {
                 val pkg = SystemState.getPackageNameForUid(uid)
                 if (thawInterceptRule(uid, pkg, reason, prefs) == null) {
-                    runCatching { XReflect.callMethod(greeze, "thawUid", uid, 1000, reason) }
+                    try { XReflect.callMethod(greeze, "thawUid", uid, 1000, reason) } catch (_: Throwable) {}
                 }
             }
         }
@@ -1301,9 +1301,9 @@ object FreezeGateHooks {
                 Logger.alwaysInfo("OS4 ListAppsManager 初始化：同步免冻白名单 +${delta.first}/-${delta.second}")
             }
             if (PrefReader.systemPrefs.blockCloudFrozenWhitelist) {
-                runCatching {
+                try {
                     SystemState.syncCloudFrozenWhiteListToListAppsManager(block = true, classLoader = host.classLoader)
-                }
+                } catch (_: Throwable) {}
             }
         }
     )
@@ -1409,7 +1409,7 @@ object FreezeGateHooks {
             val prefs = PrefReader.systemPrefs
             if (!shouldInterceptAurogonFilter(uid, pkg, policy, prefs)) return@HookSpec
             param.result = false
-            runCatching { XReflect.setObjectField(param.thisObject, "mContinueReason", MSG_FILTER_NO_RESTRICT_CASE) }
+            try { XReflect.setObjectField(param.thisObject, "mContinueReason", MSG_FILTER_NO_RESTRICT_CASE) } catch (_: Throwable) {}
             if (policy == POLICY_CANNOT_FREEZE) {
                 if (prefs.freezeStats) {
                     FreezeStatsRecorder.recordProtect(uid, "filter", pkg)

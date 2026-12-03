@@ -219,13 +219,13 @@ object SystemHooks {
      * 热重载卸载前回收 system_server 侧的输入法观察者、亮灭屏/电量广播接收器、定时统计及 Binder 客户端回调。
      */
     fun onHotReloading() {
-        runCatching { ModuleCleanupManager.unregisterUninstallReceiver() }
-        runCatching { FreezeStatsRecorder.onHotReloading() }
-        runCatching { ActiveImeTracker.onHotReloading() }
-        runCatching { BroadcastAndDozeHooks.onHotReloading() }
-        runCatching { SystemBinderService.onHotReloading() }
-        runCatching { ForegroundState.stop() }
-        runCatching { io.github.univers629.millet.core.UidPackageCache.shutdown() }
+        try { ModuleCleanupManager.unregisterUninstallReceiver() } catch (_: Throwable) {}
+        try { FreezeStatsRecorder.onHotReloading() } catch (_: Throwable) {}
+        try { ActiveImeTracker.onHotReloading() } catch (_: Throwable) {}
+        try { BroadcastAndDozeHooks.onHotReloading() } catch (_: Throwable) {}
+        try { SystemBinderService.onHotReloading() } catch (_: Throwable) {}
+        try { ForegroundState.stop() } catch (_: Throwable) {}
+        try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         PrefReader.onSystemGroupReloaded = null
     }
 

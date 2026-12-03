@@ -418,7 +418,7 @@ class SystemBinderService : Binder() {
 
         val previous = clientCallbacks.put(clientName, entry)
         if (previous != null) {
-            runCatching { previous.binder.unlinkToDeath(previous.deathRecipient, 0) }
+            try { previous.binder.unlinkToDeath(previous.deathRecipient, 0) } catch (_: Throwable) {}
         }
 
         if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
@@ -488,7 +488,7 @@ class SystemBinderService : Binder() {
     private fun unregisterClient(clientName: String?) {
         if (clientName.isNullOrEmpty()) return
         val removed = clientCallbacks.remove(clientName) ?: return
-        runCatching { removed.binder.unlinkToDeath(removed.deathRecipient, 0) }
+        try { removed.binder.unlinkToDeath(removed.deathRecipient, 0) } catch (_: Throwable) {}
         if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
             clearPowerKeeperReports()
         }
@@ -577,7 +577,7 @@ class SystemBinderService : Binder() {
             binderMap.clear()
             for (key in clientCallbacks.keys.toList()) {
                 val removed = clientCallbacks.remove(key) ?: continue
-                runCatching { removed.binder.unlinkToDeath(removed.deathRecipient, 0) }
+                try { removed.binder.unlinkToDeath(removed.deathRecipient, 0) } catch (_: Throwable) {}
             }
             clearPowerKeeperReports()
             val thread: HandlerThread?
@@ -603,7 +603,7 @@ class SystemBinderService : Binder() {
 
         private fun invalidateClientEntry(clientName: String, entry: ClientRegistration) {
             if (clientCallbacks.remove(clientName, entry)) {
-                runCatching { entry.binder.unlinkToDeath(entry.deathRecipient, 0) }
+                try { entry.binder.unlinkToDeath(entry.deathRecipient, 0) } catch (_: Throwable) {}
                 if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
                     clearPowerKeeperReports()
                 }

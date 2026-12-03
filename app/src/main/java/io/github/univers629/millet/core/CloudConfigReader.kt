@@ -107,7 +107,7 @@ object CloudConfigReader {
         val target = File(context.cacheDir, "cloud_configure.db")
         var copiedFrom: String? = null
         for (source in SOURCE_CANDIDATES) {
-            runCatching { if (target.exists()) target.delete() }
+            try { if (target.exists()) target.delete() } catch (_: Throwable) {}
             RootHelper.execSu("cp \"$source\" \"${target.absolutePath}\"", mountMaster = true)
             if (target.exists() && target.length() > 0L) {
                 copiedFrom = source
@@ -120,7 +120,7 @@ object CloudConfigReader {
             return null
         }
         Logger.debug("云端配置库来源: $source")
-        runCatching { RootHelper.execSu("chmod 666 \"${target.absolutePath}\"", mountMaster = true) }
+        try { RootHelper.execSu("chmod 666 \"${target.absolutePath}\"", mountMaster = true) } catch (_: Throwable) {}
 
         val values = mutableMapOf<String, String>()
         try {
@@ -141,7 +141,7 @@ object CloudConfigReader {
                 }
             }
         } finally {
-            runCatching { target.delete() }
+            try { target.delete() } catch (_: Throwable) {}
         }
 
         return CloudConfig(

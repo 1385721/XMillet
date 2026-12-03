@@ -1000,20 +1000,20 @@ object SystemState {
         val clazz = aurogon.javaClass
         val loader = clazz.classLoader
         if (io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "mDoubleEnable")) {
-            runCatching { XReflect.findField(clazz, "mDoubleEnable").setBoolean(null, enabled) }
+            try { XReflect.findField(clazz, "mDoubleEnable").setBoolean(null, enabled) } catch (_: Throwable) {}
         }
         if (io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "mDoubleAppCtrlCloud")) {
-            runCatching {
+            try {
                 val field = clazz.getDeclaredField("mDoubleAppCtrlCloud").apply { isAccessible = true }
                 if (java.lang.reflect.Modifier.isStatic(field.modifiers)) {
                     field.setBoolean(null, enabled)
                 } else {
                     field.setBoolean(aurogon, enabled)
                 }
-            }
+            } catch (_: Throwable) {}
         }
         if (enabled && io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "ENABLE_DOUBLE_APP")) {
-            runCatching {
+            try {
                 val raw = XReflect.getStaticObjectField(clazz, "ENABLE_DOUBLE_APP") as? Collection<*>
                 val device = android.os.Build.DEVICE
                 if (raw != null && device !in raw) {
@@ -1025,7 +1025,7 @@ object SystemState {
                     }
                     XReflect.setStaticObjectField(clazz, "ENABLE_DOUBLE_APP", updated)
                 }
-            }
+            } catch (_: Throwable) {}
         }
         if (!hasAurogonIsUidValid) {
             hasAurogonIsUidValid = io.github.univers629.millet.core.RomCapabilities.hasMethod(
@@ -1098,8 +1098,8 @@ object SystemState {
 
                 val isCts = runCatching { XReflect.callMethod(aurogon, "isCtsApp", pkg) as? Boolean }.getOrNull() ?: false
                 if (isCts && !pkg.contains("ctsshim")) {
-                    runCatching { XReflect.callMethod(aurogon, "QuitLaunchModeAction", false) }
-                    runCatching { XReflect.setBooleanField(aurogon, "mLaunchModeEnabled", false) }
+                    try { XReflect.callMethod(aurogon, "QuitLaunchModeAction", false) } catch (_: Throwable) {}
+                    try { XReflect.setBooleanField(aurogon, "mLaunchModeEnabled", false) } catch (_: Throwable) {}
                 }
 
                 val appInfoClass = Class.forName(
@@ -1113,13 +1113,13 @@ object SystemState {
                 val appInfo = ctor.newInstance(uid, pkg)
                 val hasIcon = runCatching { XReflect.callMethod(aurogon, "isAppHasIcon", pkg) as? Boolean }.getOrNull() ?: false
                 if (hasIcon) {
-                    runCatching { XReflect.setBooleanField(appInfo, "hasIcon", true) }
+                    try { XReflect.setBooleanField(appInfo, "hasIcon", true) } catch (_: Throwable) {}
                 }
                 val isImportant = runCatching {
                     XReflect.callMethod(aurogon, "isSystemOrMiuiImportantApp", pkg) as? Boolean
                 }.getOrNull() ?: false
                 if (isImportant) {
-                    runCatching { XReflect.setBooleanField(appInfo, "isSystemApp", true) }
+                    try { XReflect.setBooleanField(appInfo, "isSystemApp", true) } catch (_: Throwable) {}
                 }
                 targetList.add(appInfo)
             }

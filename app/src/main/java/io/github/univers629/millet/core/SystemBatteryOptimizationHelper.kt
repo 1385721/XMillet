@@ -152,7 +152,7 @@ object SystemBatteryOptimizationHelper {
      * 模块在线时这一步由 `BatteryPolicyApplier` 在系统进程里完成，不走这里。
      */
     private fun updateMilletNoRestrictSetting(context: Context, packageName: String, add: Boolean) {
-        runCatching {
+        try {
             val cr = context.contentResolver
             val current = Settings.System.getString(cr, SETTING_MILLET_NO_RESTRICT_APP) ?: ""
             val packages = current.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
@@ -161,6 +161,6 @@ object SystemBatteryOptimizationHelper {
                 val newValue = packages.joinToString(", ")
                 RootHelper.execSu("settings put system $SETTING_MILLET_NO_RESTRICT_APP \"$newValue\"")
             }
-        }
+        } catch (_: Throwable) {}
     }
 }

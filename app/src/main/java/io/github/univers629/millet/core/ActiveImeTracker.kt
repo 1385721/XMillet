@@ -78,7 +78,7 @@ object ActiveImeTracker {
             lastRefreshUptimeMs = 0L
             unregisterObserverLocked()
         }
-        runCatching { refreshExecutor.shutdownNow() }
+        try { refreshExecutor.shutdownNow() } catch (_: Throwable) {}
     }
 
     private fun unregisterObserverLocked(): Boolean {
@@ -314,13 +314,13 @@ object ActiveImeTracker {
                     false,
                     observer
                 )
-                runCatching {
+                try {
                     resolver.registerContentObserver(
                         Settings.Secure.getUriFor(SETTING_AUTOFILL_SERVICE),
                         false,
                         observer
                     )
-                }
+                } catch (_: Throwable) {}
                 observerRegistered.set(true)
                 refresh(appCtx)
             } catch (_: Throwable) {

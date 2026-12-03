@@ -658,11 +658,11 @@ object PowerKeeperState {
         val configClass = XReflect.findClassIfExists("com.miui.powerkeeper.millet.MilletConfig", loader) ?: return
         for (fieldName in listOf("supportDoubleApp", "mSupportDoubleApp")) {
             if (io.github.univers629.millet.core.RomCapabilities.hasField(configClass, fieldName)) {
-                runCatching { XReflect.findField(configClass, fieldName).setBoolean(null, enabled) }
+                try { XReflect.findField(configClass, fieldName).setBoolean(null, enabled) } catch (_: Throwable) {}
             }
         }
         if (enabled && io.github.univers629.millet.core.RomCapabilities.hasField(configClass, "ENABLE_DOUBLE_APP")) {
-            runCatching {
+            try {
                 val raw = XReflect.getStaticObjectField(configClass, "ENABLE_DOUBLE_APP") as? Collection<*>
                 val device = android.os.Build.DEVICE
                 if (raw != null && device !in raw) {
@@ -674,7 +674,7 @@ object PowerKeeperState {
                     }
                     XReflect.setStaticObjectField(configClass, "ENABLE_DOUBLE_APP", updated)
                 }
-            }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -698,7 +698,7 @@ object PowerKeeperState {
 
         val configClass = XReflect.findClassIfExists("com.miui.powerkeeper.millet.MilletConfig", loader)
         if (configClass != null && RomCapabilities.hasField(configClass, "firstScreenOffDelayTime")) {
-            runCatching {
+            try {
                 val field = XReflect.findField(configClass, "firstScreenOffDelayTime")
                 val current = field.getInt(null)
                 if (originalFirstScreenOffDelayMs == null) {
@@ -710,12 +710,12 @@ object PowerKeeperState {
                     field.setInt(null, target)
                     Logger.alwaysInfo("已同步 MilletConfig.firstScreenOffDelayTime: ${current}ms -> ${target}ms")
                 }
-            }
+            } catch (_: Throwable) {}
         }
 
         val brightClass = XReflect.findClassIfExists("com.miui.powerkeeper.millet.bright.BrightController", loader)
         if (brightClass != null && RomCapabilities.hasField(brightClass, "DELAY_TIME")) {
-            runCatching {
+            try {
                 val field = XReflect.findField(brightClass, "DELAY_TIME")
                 val current = field.getInt(null)
                 if (originalBrightDelayMs == null) {
@@ -727,7 +727,7 @@ object PowerKeeperState {
                     field.setInt(null, target)
                     Logger.alwaysInfo("已同步 BrightController.DELAY_TIME: ${current}ms -> ${target}ms")
                 }
-            }
+            } catch (_: Throwable) {}
         }
     }
 }

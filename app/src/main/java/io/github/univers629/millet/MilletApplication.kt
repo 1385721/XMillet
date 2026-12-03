@@ -21,11 +21,12 @@ class MilletApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val uiPrefs = PrefReader.openUiPrefs(this)
         XposedPrefsBridge.install(this)
         // 返回通道必须在本进程任何窗口创建前决定：ViewRootImpl 构造时读取该位。
         PredictiveBackController.applyPredictiveBackEnabled(
             this,
-            PrefReader.openUiPrefs(this).getBoolean(KEY_PREDICTIVE_BACK, false),
+            uiPrefs.getBoolean(KEY_PREDICTIVE_BACK, false),
         )
     }
 

@@ -10,7 +10,10 @@ import java.util.Locale
  */
 object PrefsSchema {
 
-    const val CURRENT_VERSION = 1
+    /** v2：云免冻与云墓碑白默认统一为屏蔽（界面开关默认关闭），旧版升级一次性收敛。 */
+    const val VERSION_CLOUD_WHITELIST_DEFAULT_OFF = 2
+
+    const val CURRENT_VERSION = VERSION_CLOUD_WHITELIST_DEFAULT_OFF
 
     /** 仅存储在 UI 本地 SharedPreferences 中的结构版本号，不进入 RemotePreferences。 */
     const val KEY_SCHEMA_VERSION = "prefsSchemaVersion"

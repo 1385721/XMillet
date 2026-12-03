@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.univers629.millet.core.CloudListCodec
+import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
@@ -18,8 +19,8 @@ import kotlinx.coroutines.launch
 data class CloudWhitelistUiState(
     val cloudLists: CloudListCodec.CloudLists? = null,
     val apps: List<InstalledAppUiModel> = emptyList(),
-    val blockCloudDoze: Boolean = false,
-    val blockCloudFrozen: Boolean = true,
+    val blockCloudDoze: Boolean = PrefsDefaults.BLOCK_CLOUD_DOZE_WHITELIST,
+    val blockCloudFrozen: Boolean = PrefsDefaults.BLOCK_CLOUD_FROZEN_WHITELIST,
     val isRefreshing: Boolean = false,
 )
 

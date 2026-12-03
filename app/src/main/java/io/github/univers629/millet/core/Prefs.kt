@@ -103,7 +103,7 @@ object PrefsDefaults {
     const val DISABLE_CHARGE = true
     const val DISABLE_SCREEN_ON_THAW = true
     const val BLOCK_ADD_POWER_SAVE_WHITELIST_APPS = true
-    const val BLOCK_CLOUD_DOZE_WHITELIST = false
+    const val BLOCK_CLOUD_DOZE_WHITELIST = true
     const val BLOCK_CLOUD_FROZEN_WHITELIST = true
     const val BATTERY_CHANGE_OBSERVE = false
     const val LOG_TO_LOCAL = false

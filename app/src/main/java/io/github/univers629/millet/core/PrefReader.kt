@@ -365,8 +365,13 @@ object PrefReader {
         if (version >= PrefsSchema.CURRENT_VERSION && staleKeys.isEmpty()) return
         val raw = readRawUiSnapshot(prefs)
         val result = PrefsSchema.sanitizeSnapshot(raw)
+        val migrateCloudWhitelistDefaultOff = version < PrefsSchema.VERSION_CLOUD_WHITELIST_DEFAULT_OFF
         applyPrefsSuppressed(prefs, clearFirst = false) {
             for (stale in staleKeys) remove(stale)
+            if (migrateCloudWhitelistDefaultOff) {
+                putBoolean(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST, PrefsDefaults.BLOCK_CLOUD_DOZE_WHITELIST)
+                putBoolean(PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST, PrefsDefaults.BLOCK_CLOUD_FROZEN_WHITELIST)
+            }
             if (version < PrefsSchema.CURRENT_VERSION) {
                 putInt(PrefsSchema.KEY_SCHEMA_VERSION, PrefsSchema.CURRENT_VERSION)
             }

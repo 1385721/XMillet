@@ -111,13 +111,13 @@ class CloudWhitelistControlTest {
         assertEquals(PrefGroup.MILLET_FLAGS, PrefGroup.fromKey(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST))
         assertEquals(PrefGroup.MILLET_FLAGS, PrefGroup.fromKey(PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST))
 
-        assertFalse(PrefsDefaults.BLOCK_CLOUD_DOZE_WHITELIST)
+        assertTrue(PrefsDefaults.BLOCK_CLOUD_DOZE_WHITELIST)
         assertTrue(PrefsDefaults.BLOCK_CLOUD_FROZEN_WHITELIST)
-        assertFalse(PrefsDefaults.booleanDefault(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST))
+        assertTrue(PrefsDefaults.booleanDefault(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST))
         assertTrue(PrefsDefaults.booleanDefault(PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST))
 
         val snapshot = PrefsSnapshot()
-        assertFalse(snapshot.blockCloudDozeWhitelist)
+        assertTrue(snapshot.blockCloudDozeWhitelist)
         assertTrue(snapshot.blockCloudFrozenWhitelist)
         assertTrue(snapshot.blockAddPowerSaveWhitelistApps)
         assertFalse(PowerKeeperCloudLists.isBypassingFilter())

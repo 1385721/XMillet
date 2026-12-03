@@ -285,7 +285,11 @@ private fun CloudWhitelistContent(
                     )
                     SwitchPreference(
                         title = "启用官方云墓碑白",
-                        summary = "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先",
+                        summary = if (blockCloudFrozen) {
+                            "已屏蔽 FrozenNewWhiteList 注入与更新，由本地策略接管"
+                        } else {
+                            "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
+                        },
                         checked = !blockCloudFrozen,
                         onCheckedChange = updateCloudFrozenEnabled
                     )
@@ -405,7 +409,11 @@ private fun CloudWhitelistContent(
 
                     CloudWhitelistTab.FROZEN -> SwitchPreference(
                         title = "启用官方云墓碑白",
-                        summary = "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先",
+                        summary = if (blockCloudFrozen) {
+                            "已屏蔽官方云墓碑白名单注入与新下发，由本地免冻白名单与冻结策略接管"
+                        } else {
+                            "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
+                        },
                         checked = !blockCloudFrozen,
                         onCheckedChange = updateCloudFrozenEnabled
                     )

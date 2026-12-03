@@ -183,6 +183,7 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S40_DOZE_EVENT" to "DeviceIdleController#addEvent",
     "S41_ALARM_ADJUST_IDLE_UNTIL" to "AlarmManagerService#adjustIdleUntilTime",
     "S42_DOZE_CONSTRAINTS" to "DeviceIdleController#updateActiveConstraintsLocked",
+    "S46_DOZE_WHITELIST_APPIDS" to "DeviceIdleController#updateWhitelistAppIdsLocked",
 )
 
 private fun describeHookId(id: String): String {

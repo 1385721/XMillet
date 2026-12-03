@@ -158,6 +158,7 @@ object SystemHooks {
         BroadcastAndDozeHooks.buildS40DeviceIdleEventHook(),
         BroadcastAndDozeHooks.buildS41AlarmAdjustIdleUntilHook(),
         BroadcastAndDozeHooks.buildS42DeviceIdleConstraintsHook(),
+        BroadcastAndDozeHooks.buildS46DeviceIdleWhitelistAppIdsHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()

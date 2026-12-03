@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 45 项）
+## 二、`system_server` 作用域 Hook 清单（共 46 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -80,6 +80,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S34` | `DeviceIdleController#isUpcomingAlarmClock` | `BEFORE` | 全版本 | 强制推进（`mForceIdle == true`）期间全状态短路为 `false`，避免 10 分钟闹钟窗口中断推进 |
 | `S41_ALARM_ADJUST_IDLE_UNTIL` | `AlarmManagerService#adjustIdleUntilTime` | `BEFORE` | 全版本 | 强制深睡期间跳过 `FLAG_IDLE_UNTIL` 提前唤醒裁切，并调用 `restoreRequestedTime` 维持 `IDLE(5)` 直至闹钟准点触发 |
 | `S42_DOZE_CONSTRAINTS` | `DeviceIdleController#updateActiveConstraintsLocked` | `AFTER` | 全版本 | 强制推进经过 `INACTIVE`–`LOCATING`（状态 1..4）时清零 `mNumBlockingConstraints` |
+| `S46_DOZE_WHITELIST_APPIDS` | `DeviceIdleController#updateWhitelistAppIdsLocked` | `AFTER` | 全版本 | 仅在运行态 AppId 层（`mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray`）合并活跃消息应用并同步至 AMS/PMS，不修改 `mPowerSaveWhitelistApps`（避免 AOSP 电池页开关变灰）且不落盘 |
 | `S38_DOZE_BECOME_ACTIVE` | `DeviceIdleController#becomeActiveLocked` | `AFTER` | 全版本 | 捕获绕过 `moveToStateLocked` 直接回到 `ACTIVE(0)` 的退出事件 |
 | `S39_DOZE_STEP_IDLE` | `DeviceIdleController#stepIdleStateLocked` | `AFTER` | 全版本 | 在不易被内联的步进入口读取 `mState`，补齐深睡进入与维护观测 |
 | `S40_DOZE_EVENT` | `DeviceIdleController#addEvent` | `AFTER` | 全版本 | 订阅 ROM 事件环写入（`4 -> IDLE`、`5 -> IDLE_MAINTENANCE`、`1 -> ACTIVE`），在 `S14`/`S39` 受 AOT 内联影响时稳定提供实时统计 |

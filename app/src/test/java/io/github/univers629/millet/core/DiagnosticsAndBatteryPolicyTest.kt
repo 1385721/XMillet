@@ -144,12 +144,18 @@ class DiagnosticsAndBatteryPolicyTest {
     }
 
     @Test
-    fun messageDozeProjection_handoffAcrossHotReloadPreservesReversibleCleanup() {
+    fun messageDozeProjection_scrubsLegacySystemWhitelistEntriesOnUpgradeHotReload() {
         io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
-        val fakeController = FakeDeviceIdleController()
+        val fakeController = FakeDeviceIdleController().apply {
+            // 模拟从 v1.4.4 热重载升级前遗留在系统白名单里的微信条目
+            mPowerSaveWhitelistApps["com.tencent.mm"] = 10201
+            updateWhitelistAppIdsLocked()
+        }
         val appIds = mapOf("com.tencent.mm" to 10201)
 
-        // 旧代投射微信进纯内存深睡白名单，然后导出纯 JDK String[] 交接快照
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(
+            arrayOf("com.tencent.mm")
+        )
         val prefsWithWeChat = PrefsSnapshot(messageAppSet = setOf("com.tencent.mm"))
         assertTrue(
             io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
@@ -158,23 +164,50 @@ class DiagnosticsAndBatteryPolicyTest {
                 appIdResolver = { appIds[it] ?: -1 },
             )
         )
-        assertTrue("com.tencent.mm" in fakeController.mPowerSaveWhitelistApps)
-        val handoff = io.github.univers629.millet.system.BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages()
-        assertEquals(listOf("com.tencent.mm"), handoff.toList())
-
-        // 模拟新一代启动：静态跟踪集归零后从交接快照恢复，再移除微信应可干净撤回且不误删 ROM 原生项
-        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
-        io.github.univers629.millet.system.BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(handoff)
-        val prefsEmpty = PrefsSnapshot(messageAppSet = emptySet())
-        assertTrue(
-            io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
-                controllerOverride = fakeController,
-                prefsOverride = prefsEmpty,
-                appIdResolver = { appIds[it] ?: -1 },
-            )
-        )
+        // 旧版系统白名单残留必须被清除，保留 ROM 原生项，同时 AppId 层仍放行深睡网络
         assertFalse("com.tencent.mm" in fakeController.mPowerSaveWhitelistApps)
         assertTrue("com.xiaomi.xmsf" in fakeController.mPowerSaveWhitelistApps)
+        assertEquals(listOf(10050, 10201), fakeController.mPowerSaveWhitelistAllAppIdArray.toList())
+        assertTrue(fakeController.mPowerSaveWhitelistAllAppIds.contains(10201))
+        assertEquals(listOf(10050, 10201), fakeController.mLocalActivityManager.lastAllAllowlist.toList())
+        assertEquals(listOf(10050, 10201), fakeController.mLocalPowerManager.lastWhitelist.toList())
+        assertEquals(emptyList<String>(), io.github.univers629.millet.system.BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages().toList())
+        io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
+    }
+
+    @Suppress("unused")
+    private class FakeAppIdSet {
+        private val set = LinkedHashSet<Int>()
+
+        fun put(appId: Int, value: Boolean) {
+            if (value) set.add(appId) else set.remove(appId)
+        }
+
+        fun clear() = set.clear()
+
+        fun contains(appId: Int): Boolean = appId in set
+
+        fun toSortedList(): List<Int> = set.sorted()
+    }
+
+    @Suppress("unused")
+    private class FakeLocalActivityManager {
+        var lastAllAllowlist: IntArray = IntArray(0)
+        var lastExceptIdleAllowlist: IntArray = IntArray(0)
+
+        fun setDeviceIdleAllowlist(allAppIds: IntArray, exceptIdleAppIds: IntArray) {
+            lastAllAllowlist = allAppIds.copyOf()
+            lastExceptIdleAllowlist = exceptIdleAppIds.copyOf()
+        }
+    }
+
+    @Suppress("unused")
+    private class FakeLocalPowerManager {
+        var lastWhitelist: IntArray = IntArray(0)
+
+        fun setDeviceIdleWhitelist(allAppIds: IntArray) {
+            lastWhitelist = allAppIds.copyOf()
+        }
     }
 
     @Suppress("unused")
@@ -183,11 +216,39 @@ class DiagnosticsAndBatteryPolicyTest {
         val mPowerSaveWhitelistApps: MutableMap<String, Int> = LinkedHashMap<String, Int>().apply {
             put("com.xiaomi.xmsf", 10050)
         }
+        @JvmField
+        val mPowerSaveWhitelistUserApps: MutableMap<String, Int> = LinkedHashMap()
+        @JvmField
+        val mPowerSaveWhitelistAllAppIds = FakeAppIdSet()
+        @JvmField
+        var mPowerSaveWhitelistAllAppIdArray: IntArray = intArrayOf(10050)
+        @JvmField
+        var mPowerSaveWhitelistExceptIdleAppIdArray: IntArray = intArrayOf(10050)
+        @JvmField
+        val mLocalActivityManager = FakeLocalActivityManager()
+        @JvmField
+        val mLocalPowerManager = FakeLocalPowerManager()
         var updateCount: Int = 0
         var broadcastCount: Int = 0
 
         fun updateWhitelistAppIdsLocked() {
             updateCount++
+            mPowerSaveWhitelistAllAppIds.clear()
+            val merged = sortedSetOf<Int>()
+            for (appId in mPowerSaveWhitelistApps.values) {
+                merged.add(appId)
+                mPowerSaveWhitelistAllAppIds.put(appId, true)
+            }
+            for (appId in mPowerSaveWhitelistUserApps.values) {
+                merged.add(appId)
+                mPowerSaveWhitelistAllAppIds.put(appId, true)
+            }
+            mPowerSaveWhitelistAllAppIdArray = merged.toIntArray()
+            mLocalActivityManager.setDeviceIdleAllowlist(
+                mPowerSaveWhitelistAllAppIdArray,
+                mPowerSaveWhitelistExceptIdleAppIdArray,
+            )
+            mLocalPowerManager.setDeviceIdleWhitelist(mPowerSaveWhitelistAllAppIdArray)
         }
 
         fun reportPowerSaveWhitelistChangedLocked() {
@@ -196,7 +257,7 @@ class DiagnosticsAndBatteryPolicyTest {
     }
 
     @Test
-    fun messageDozeProjection_projectsInMemoryOnlyAndCleansUpWithoutTouchingRomEntries() {
+    fun messageDozeProjection_projectsOnlyAtAppIdLayerWithoutMutatingSystemWhitelist() {
         io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
         val fakeController = FakeDeviceIdleController()
         val appIds = mapOf(
@@ -209,8 +270,8 @@ class DiagnosticsAndBatteryPolicyTest {
             ignoreNetworkWakeSet = setOf("com.tencent.mobileqq"),
         )
 
-        // 首次同步：仅投射活跃的 com.tencent.mm；com.tencent.mobileqq 被忽略网络唤醒压制；
-        // com.xiaomi.xmsf 已在 ROM 原生名单中，不记入模块投射集合。
+        // 首次同步：仅在 AppId 层投射活跃的 com.tencent.mm(10201)；com.tencent.mobileqq 被忽略网络唤醒压制；
+        // 系统白名单 mPowerSaveWhitelistApps 与用户白名单均保持原样，不污染 AOSP 电池设置页。
         assertTrue(
             io.github.univers629.millet.system.BroadcastAndDozeHooks.syncMessageAppsToDeviceIdle(
                 controllerOverride = fakeController,
@@ -218,9 +279,27 @@ class DiagnosticsAndBatteryPolicyTest {
                 appIdResolver = { appIds[it] ?: -1 },
             )
         )
-        assertEquals(mapOf("com.xiaomi.xmsf" to 10050, "com.tencent.mm" to 10201), fakeController.mPowerSaveWhitelistApps)
+        assertEquals(mapOf("com.xiaomi.xmsf" to 10050), fakeController.mPowerSaveWhitelistApps)
+        assertTrue(fakeController.mPowerSaveWhitelistUserApps.isEmpty())
+        assertEquals(listOf(10050, 10201), fakeController.mPowerSaveWhitelistAllAppIdArray.toList())
+        assertEquals(listOf(10050, 10201), fakeController.mPowerSaveWhitelistAllAppIds.toSortedList())
+        assertEquals(listOf(10050, 10201), fakeController.mLocalActivityManager.lastAllAllowlist.toList())
+        assertEquals(listOf(10050, 10201), fakeController.mLocalPowerManager.lastWhitelist.toList())
         assertEquals(1, fakeController.updateCount)
         assertEquals(1, fakeController.broadcastCount)
+
+        // 模拟 ROM 触发 updateWhitelistAppIdsLocked 后由 S46 重新合并 AppId 层
+        fakeController.updateWhitelistAppIdsLocked()
+        assertEquals(listOf(10050), fakeController.mPowerSaveWhitelistAllAppIdArray.toList())
+        assertTrue(
+            io.github.univers629.millet.system.BroadcastAndDozeHooks.applyProjectedAppIdsLocked(
+                fakeController,
+                intArrayOf(10050, 10201),
+            )
+        )
+        assertEquals(listOf(10050, 10201), fakeController.mPowerSaveWhitelistAllAppIdArray.toList())
+        assertEquals(listOf(10050, 10201), fakeController.mLocalActivityManager.lastAllAllowlist.toList())
+        assertEquals(listOf(10050, 10201), fakeController.mLocalPowerManager.lastWhitelist.toList())
 
         // 幂等重跑：无变更时不重复刷新/广播
         assertFalse(
@@ -230,17 +309,21 @@ class DiagnosticsAndBatteryPolicyTest {
                 appIdResolver = { appIds[it] ?: -1 },
             )
         )
-        assertEquals(1, fakeController.updateCount)
+        assertEquals(2, fakeController.updateCount)
         assertEquals(1, fakeController.broadcastCount)
 
-        // 卸载/清空回收：只移除模块投射的 com.tencent.mm，完整保留 ROM 原生的 com.xiaomi.xmsf
+        // 卸载/清空回收：重建后仅剩 ROM 原生 10050，mPowerSaveWhitelistApps 始终干净
         assertTrue(
             io.github.univers629.millet.system.BroadcastAndDozeHooks.clearProjectedMessageDozeWhitelist(
                 controllerOverride = fakeController,
             )
         )
         assertEquals(mapOf("com.xiaomi.xmsf" to 10050), fakeController.mPowerSaveWhitelistApps)
-        assertEquals(2, fakeController.updateCount)
+        assertEquals(listOf(10050), fakeController.mPowerSaveWhitelistAllAppIdArray.toList())
+        assertEquals(listOf(10050), fakeController.mPowerSaveWhitelistAllAppIds.toSortedList())
+        assertEquals(listOf(10050), fakeController.mLocalActivityManager.lastAllAllowlist.toList())
+        assertEquals(listOf(10050), fakeController.mLocalPowerManager.lastWhitelist.toList())
+        assertEquals(3, fakeController.updateCount)
         assertEquals(2, fakeController.broadcastCount)
         io.github.univers629.millet.system.BroadcastAndDozeHooks.resetProjectedMessageDozeForTest()
     }

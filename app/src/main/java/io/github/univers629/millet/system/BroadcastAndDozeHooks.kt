@@ -13,6 +13,7 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.util.SparseBooleanArray
 import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
@@ -117,7 +118,12 @@ object BroadcastAndDozeHooks {
     private val screenThreadLock = Any()
 
     private val projectedMessageDozeLock = Any()
-    private val projectedMessageDozePackages = LinkedHashSet<String>()
+
+    @Volatile
+    private var projectedMessageDozeAppIds: IntArray = IntArray(0)
+
+    /** 兼容旧版热重载交接：一次性清理旧代曾写入 `mPowerSaveWhitelistApps` 的残留包名。 */
+    private val legacySystemWhitelistPackages = LinkedHashSet<String>()
 
     @Volatile
     private var screenThread: HandlerThread? = null
@@ -653,6 +659,30 @@ object BroadcastAndDozeHooks {
             try {
                 XReflect.setIntField(controller, "mNumBlockingConstraints", 0)
             } catch (_: Throwable) {}
+        }
+    )
+
+    /**
+     * S46（全版本 MIUI 14 ~ OS4）：DeviceIdleController#updateWhitelistAppIdsLocked()
+     *
+     * 仅在 AppId 运行态层（`mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray`）
+     * 合并活跃消息应用的 `appId`，并同步到 `mLocalActivityManager` 与 `mLocalPowerManager`。
+     * 不写入 `mPowerSaveWhitelistApps`（避免 `getSystemPowerWhitelist()` 将消息应用上报为系统白名单、
+     * 导致 AOSP 电池页「允许后台使用」开关变灰），也不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml`。
+     */
+    fun buildS46DeviceIdleWhitelistAppIdsHook(): HookSpec = HookSpec(
+        id = "S46_DOZE_WHITELIST_APPIDS",
+        name = "DeviceIdleController#updateWhitelistAppIdsLocked",
+        targetClass = CLASS_DEVICE_IDLE_CONTROLLER,
+        methodName = "updateWhitelistAppIdsLocked",
+        paramTypes = emptyList(),
+        mode = HookMode.AFTER,
+        successLog = "消息应用深睡网络白名单 AppId 投射点注册成功",
+        after = { param ->
+            val projected = projectedMessageDozeAppIds
+            if (projected.isEmpty()) return@HookSpec
+            val controller = param.thisObject ?: SystemState.deviceIdleController ?: return@HookSpec
+            applyProjectedAppIdsLocked(controller, projected)
         }
     )
 
@@ -1553,7 +1583,7 @@ object BroadcastAndDozeHooks {
     }
 
     /**
-     * 在 IO 单线程异步投射活跃消息应用到 `DeviceIdleController.mPowerSaveWhitelistApps`，
+     * 在 IO 单线程异步刷新活跃消息应用的深睡 AppId 投射，
      * 避免在持平台锁的钩子线程或早期启动线程中同步查询 PackageManager。
      */
     fun scheduleMessageDozeSync() {
@@ -1566,9 +1596,11 @@ object BroadcastAndDozeHooks {
     }
 
     /**
-     * 将活跃消息应用（`messageAppSet`）纯内存投射到 `DeviceIdleController.mPowerSaveWhitelistApps`，
-     * 使强制深睡（Deep Doze）期间内核 BPF 防火墙不阻断微信等即时通讯应用的长连接与语音来电包，
-     * 同时不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml` / `MILLET_NO_RESTRICT_APP`，
+     * 将活跃消息应用（`messageAppSet`）以纯内存方式投射到 `DeviceIdleController` 的
+     * `mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray` 运行态 AppId 层，
+     * 使强制深睡（Deep Doze）期间内核 BPF 防火墙与 WakeLock/AMS 不阻断即时通讯应用的长连接与语音来电；
+     * 同时不修改 `mPowerSaveWhitelistApps`（避免 AOSP 电池页将开关置灰为「应设为无限制模式」），
+     * 也不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml` / `MILLET_NO_RESTRICT_APP`，
      * 不影响 Millet 正常墓碑冻结，也不产生任何卸载持久化残留。
      */
     internal fun syncMessageAppsToDeviceIdle(
@@ -1593,26 +1625,29 @@ object BroadcastAndDozeHooks {
         return applyMessageDozeProjection(controller, resolvedAppIds)
     }
 
-    /** 回收模块投射进 `DeviceIdleController.mPowerSaveWhitelistApps` 的纯内存条目，保留 ROM 原生项。 */
+    /** 回收模块投射的纯内存深睡 AppId 并触发 `DeviceIdleController` 重建原生白名单。 */
     internal fun clearProjectedMessageDozeWhitelist(controllerOverride: Any? = null): Boolean {
         val controller = controllerOverride ?: SystemState.deviceIdleController ?: return false
         return applyMessageDozeProjection(controller, emptyMap())
     }
 
-    /** 导出已投射的纯内存深睡消息包名快照（纯 JDK `Array<String>`，供 API 102 热重载跨代交接）。 */
-    internal fun snapshotProjectedMessageDozePackages(): Array<String> =
-        synchronized(projectedMessageDozeLock) {
-            projectedMessageDozePackages.toTypedArray()
-        }
+    /**
+     * 保留热重载交接槽位（纯 JDK `Array<String>`）。
+     * 当前实现不再改写 `mPowerSaveWhitelistApps`，无需交接包名，返回空数组以兼容既有交接结构。
+     */
+    internal fun snapshotProjectedMessageDozePackages(): Array<String> = emptyArray()
 
-    /** 恢复上一代通过热重载交接过来的纯内存深睡消息包名跟踪集。 */
+    /**
+     * 接收旧代热重载交接过来的系统白名单包名，用于首次同步时一次性清除旧版写入
+     * `mPowerSaveWhitelistApps` 的残留条目。
+     */
     internal fun restoreProjectedMessageDozePackages(packages: Array<*>?) {
         if (packages == null || packages.isEmpty()) return
         synchronized(projectedMessageDozeLock) {
             for (item in packages) {
                 val pkg = item as? String
                 if (!pkg.isNullOrBlank()) {
-                    projectedMessageDozePackages.add(pkg)
+                    legacySystemWhitelistPackages.add(pkg)
                 }
             }
         }
@@ -1620,8 +1655,89 @@ object BroadcastAndDozeHooks {
 
     internal fun resetProjectedMessageDozeForTest() {
         synchronized(projectedMessageDozeLock) {
-            projectedMessageDozePackages.clear()
+            projectedMessageDozeAppIds = IntArray(0)
+            legacySystemWhitelistPackages.clear()
         }
+    }
+
+    /**
+     * 将有序去重的 [projected] AppId 合并进有序的 [current] 数组。
+     * 若 [projected] 已全部存在于 [current] 中则返回 `null`（零分配快路径）。
+     */
+    internal fun mergeSortedAppIds(current: IntArray, projected: IntArray): IntArray? {
+        if (projected.isEmpty()) return null
+        var missingCount = 0
+        for (appId in projected) {
+            if (appId < AppUidUtils.MIN_APP_ID) continue
+            if (java.util.Arrays.binarySearch(current, appId) < 0) {
+                missingCount++
+            }
+        }
+        if (missingCount == 0) return null
+        val merged = IntArray(current.size + missingCount)
+        System.arraycopy(current, 0, merged, 0, current.size)
+        var cursor = current.size
+        for (appId in projected) {
+            if (appId < AppUidUtils.MIN_APP_ID) continue
+            if (java.util.Arrays.binarySearch(current, appId) < 0) {
+                merged[cursor++] = appId
+            }
+        }
+        java.util.Arrays.sort(merged, 0, cursor)
+        return if (cursor == merged.size) merged else merged.copyOf(cursor)
+    }
+
+    /**
+     * 在 `synchronized(controller)` 保护下，将 [projectedAppIds] 合并到
+     * `mPowerSaveWhitelistAllAppIds` 与 `mPowerSaveWhitelistAllAppIdArray`，
+     * 并同步推送至 `mLocalActivityManager` 与 `mLocalPowerManager`。
+     */
+    internal fun applyProjectedAppIdsLocked(controller: Any, projectedAppIds: IntArray): Boolean {
+        if (projectedAppIds.isEmpty()) return false
+        val currentAllArray = runCatching {
+            XReflect.getObjectField(controller, "mPowerSaveWhitelistAllAppIdArray") as? IntArray
+        }.getOrNull() ?: return false
+        val mergedAllArray = mergeSortedAppIds(currentAllArray, projectedAppIds) ?: return false
+
+        val allAppIdsMap = runCatching {
+            XReflect.getObjectField(controller, "mPowerSaveWhitelistAllAppIds")
+        }.getOrNull()
+        if (allAppIdsMap != null) {
+            for (appId in projectedAppIds) {
+                if (appId < AppUidUtils.MIN_APP_ID) continue
+                if (java.util.Arrays.binarySearch(currentAllArray, appId) < 0) {
+                    if (allAppIdsMap is SparseBooleanArray) {
+                        try { allAppIdsMap.put(appId, true) } catch (_: Throwable) {}
+                    } else {
+                        try { XReflect.callMethod(allAppIdsMap, "put", appId, true) } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
+
+        XReflect.setObjectField(controller, "mPowerSaveWhitelistAllAppIdArray", mergedAllArray)
+
+        val localAm = runCatching {
+            XReflect.getObjectField(controller, "mLocalActivityManager")
+        }.getOrNull()
+        if (localAm != null) {
+            val exceptIdleArray = runCatching {
+                XReflect.getObjectField(controller, "mPowerSaveWhitelistExceptIdleAppIdArray") as? IntArray
+            }.getOrNull() ?: IntArray(0)
+            runCatching {
+                XReflect.callMethod(localAm, "setDeviceIdleAllowlist", mergedAllArray, exceptIdleArray)
+            }.onFailure { Logger.warn("同步 AMS Doze 白名单失败: ${it.message}") }
+        }
+
+        val localPm = runCatching {
+            XReflect.getObjectField(controller, "mLocalPowerManager")
+        }.getOrNull()
+        if (localPm != null) {
+            runCatching {
+                XReflect.callMethod(localPm, "setDeviceIdleWhitelist", mergedAllArray)
+            }.onFailure { Logger.warn("同步 PMS Doze 白名单失败: ${it.message}") }
+        }
+        return true
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -1631,36 +1747,43 @@ object BroadcastAndDozeHooks {
     ): Boolean {
         val token = runCatching { Binder.clearCallingIdentity() }.getOrNull()
         return try {
+            val nextAppIds = desiredAppIds.values
+                .asSequence()
+                .filter { it >= AppUidUtils.MIN_APP_ID }
+                .distinct()
+                .sorted()
+                .toList()
+                .toIntArray()
             synchronized(projectedMessageDozeLock) {
+                val previousAppIds = projectedMessageDozeAppIds
+                var legacyCleaned = false
                 var changed = false
                 synchronized(controller) {
-                    val whitelistMap = XReflect.getObjectField(
-                        controller,
-                        "mPowerSaveWhitelistApps"
-                    ) as? MutableMap<String, Int> ?: return false
-
-                    val it = projectedMessageDozePackages.iterator()
-                    while (it.hasNext()) {
-                        val pkg = it.next()
-                        if (pkg !in desiredAppIds) {
-                            if (whitelistMap.remove(pkg) != null) {
-                                changed = true
+                    if (legacySystemWhitelistPackages.isNotEmpty()) {
+                        val systemWhitelistMap = runCatching {
+                            XReflect.getObjectField(controller, "mPowerSaveWhitelistApps") as? MutableMap<String, Int>
+                        }.getOrNull()
+                        if (systemWhitelistMap != null) {
+                            for (pkg in legacySystemWhitelistPackages) {
+                                if (systemWhitelistMap.remove(pkg) != null) {
+                                    legacyCleaned = true
+                                }
                             }
-                            it.remove()
                         }
+                        legacySystemWhitelistPackages.clear()
                     }
 
-                    for ((pkg, appId) in desiredAppIds) {
-                        if (!whitelistMap.containsKey(pkg)) {
-                            whitelistMap[pkg] = appId
-                            projectedMessageDozePackages.add(pkg)
-                            changed = true
-                        }
-                    }
+                    changed = !nextAppIds.contentEquals(previousAppIds) || legacyCleaned
+                    projectedMessageDozeAppIds = nextAppIds
 
                     if (changed) {
                         runCatching { XReflect.callMethod(controller, "updateWhitelistAppIdsLocked") }
                             .onFailure { Logger.warn("刷新 Doze 白名单 AppId 失败: ${it.message}") }
+                        // 幂等兜底：S46 未挂载或单测环境下同样保证运行态 AppId 阵列出列对齐
+                        if (nextAppIds.isNotEmpty()) {
+                            runCatching { applyProjectedAppIdsLocked(controller, nextAppIds) }
+                                .onFailure { Logger.warn("合并 Doze 白名单 AppId 失败: ${it.message}") }
+                        }
                         runCatching { XReflect.callMethod(controller, "reportPowerSaveWhitelistChangedLocked") }
                             .onFailure { Logger.warn("广播 Doze 白名单变更失败: ${it.message}") }
                     }
@@ -1668,7 +1791,8 @@ object BroadcastAndDozeHooks {
                 if (changed) {
                     try {
                         Logger.alwaysInfo(
-                            "已同步消息应用深睡网络白名单（纯内存）: 投射=${projectedMessageDozePackages.size} 项"
+                            "已同步消息应用深睡网络白名单（纯内存 AppId 投射）: 投射=${nextAppIds.size} 项" +
+                                if (legacyCleaned) "（已清理旧版系统白名单残留）" else ""
                         )
                     } catch (_: Throwable) {}
                 }

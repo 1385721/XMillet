@@ -253,6 +253,55 @@ class HomeStatusPresentationTest {
     }
 
     @Test
+    fun powerKeeperSettling_keepsGreenDuringGraceWindow_andExposesRealFailuresOrPostSettlePartial() {
+        val transientMissingPk = PowerKeeperBinderClient.RuntimeStatusSnapshot(
+            binderAlive = true,
+            greezeReady = true,
+            aurogonReady = true,
+            dozeReady = true,
+            powerKeeperConnected = false,
+            hookCoverage = healthyCoverage(sysInstalled = 40, pkInstalled = 0, controllerRegistered = false),
+        )
+
+        val settling = resolveHomeStatusPresentation(
+            runtimeStatus = transientMissingPk,
+            kernelReport = null,
+            romRecognized = true,
+            runtimeChecked = true,
+            powerKeeperSettling = true,
+        )
+        assertEquals(HomeStatusLevel.WORKING, settling.level)
+        assertEquals("工作中", settling.title)
+        assertEquals("Greeze • PowerKeeper", settling.modeLabel)
+
+        val settledStillDisconnected = resolveHomeStatusPresentation(
+            runtimeStatus = transientMissingPk,
+            kernelReport = null,
+            romRecognized = true,
+            runtimeChecked = true,
+            powerKeeperSettling = false,
+        )
+        assertEquals(HomeStatusLevel.PARTIAL, settledStillDisconnected.level)
+        assertEquals("Greeze 已就绪 • PowerKeeper 未连接", settledStillDisconnected.modeLabel)
+
+        val settlingWithSysHookFailure = resolveHomeStatusPresentation(
+            runtimeStatus = transientMissingPk.copy(
+                hookCoverage = healthyCoverage(
+                    sysInstalled = 39,
+                    pkInstalled = 0,
+                    sysFailed = listOf("S46_DOZE_WHITELIST_APPIDS"),
+                    controllerRegistered = false,
+                )
+            ),
+            kernelReport = null,
+            romRecognized = true,
+            runtimeChecked = true,
+            powerKeeperSettling = true,
+        )
+        assertEquals(HomeStatusLevel.PARTIAL, settlingWithSysHookFailure.level)
+    }
+
+    @Test
     fun binderOfflineOrNeitherSideReady_showsRedInactiveStatus() {
         val offline = resolveHomeStatusPresentation(
             PowerKeeperBinderClient.RuntimeStatusSnapshot(

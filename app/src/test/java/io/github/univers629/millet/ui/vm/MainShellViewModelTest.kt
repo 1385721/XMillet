@@ -297,4 +297,146 @@ class MainShellViewModelTest {
         collector.cancel()
         repoScope.cancel()
     }
+
+    @Test
+    fun foregroundStartSettlesTransientPowerKeeperConcurrentlyWithoutBlockingStartup() = runTest(mainRule.dispatcher) {
+        var statusCalls = 0
+        var wakeCalls = 0
+        var kernelProbeCount = 0
+        var primaryScanCount = 0
+
+        val packageSource = object : InstalledPackageSource {
+            override suspend fun loadPrimaryPackages(): List<RawPackageMeta> {
+                primaryScanCount++
+                return emptyList()
+            }
+
+            override suspend fun loadDualPackages(primaryByPackage: Map<String, RawPackageMeta>) =
+                emptyList<RawPackageMeta>() to false
+        }
+        val runtimeSource = object : RuntimeEnvironmentSource {
+            override suspend fun queryRuntimeStatus(): PowerKeeperBinderClient.RuntimeStatusSnapshot {
+                statusCalls++
+                return PowerKeeperBinderClient.RuntimeStatusSnapshot(
+                    binderAlive = true,
+                    greezeReady = true,
+                    aurogonReady = true,
+                    dozeReady = true,
+                    powerKeeperConnected = statusCalls >= 2,
+                )
+            }
+
+            override suspend fun queryRunningProcesses(): List<RunningProcessUiModel> = emptyList()
+            override suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists? = null
+            override suspend fun readBatteryUnrestrictedPackages(): Set<String> = emptySet()
+            override suspend fun thawAllFrozenUids(): Int = 0
+            override suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport {
+                kernelProbeCount++
+                return PowerKeeperBinderClient.KernelFreezerReport(
+                    mode = io.github.univers629.millet.core.RootHelper.KernelFreezer.CGROUP_V2,
+                    evidence = "CGROUP_V2_FROZEN",
+                    backend = "READY",
+                )
+            }
+
+            override suspend fun isPowerKeeperSilentWakeEligible(): Boolean = true
+            override suspend fun wakePowerKeeperIfEnabled(): Int {
+                wakeCalls++
+                return io.github.univers629.millet.ipc.MilletIpcContract.ENSURE_PK_BIT_STARTED
+            }
+        }
+
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = packageSource,
+            environmentSource = runtimeSource,
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+            powerKeeperSettleDelaysMs = listOf(300L, 500L, 800L),
+        )
+        val vm = MainShellViewModel(
+            themeState = UiThemeState(prefs),
+            initialProvisioned = true,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            startupStageDelayMs = 180L,
+        )
+
+        val job = launch { vm.runForegroundStart() }
+        // 推进 200ms：内核探针与包扫描已在宽限期内并发完成，PowerKeeper 仍处于静默宽限态
+        testScheduler.advanceTimeBy(200L)
+        testScheduler.runCurrent()
+        assertTrue(runtimeRepo.isPowerKeeperSettlingFlow.value)
+        assertEquals(1, wakeCalls)
+        assertEquals(1, kernelProbeCount)
+        assertEquals(1, primaryScanCount)
+
+        // 推进至首轮 300ms 复查后，握手成功并立即结束宽限，不再继续多余轮询
+        testScheduler.advanceUntilIdle()
+        job.join()
+        assertFalse(runtimeRepo.isPowerKeeperSettlingFlow.value)
+        assertTrue(runtimeRepo.runtimeStatusFlow.value.powerKeeperConnected)
+        assertEquals(2, statusCalls)
+
+        repoScope.cancel()
+    }
+
+    @Test
+    fun foregroundStartSkipsSilentWakeWhenPowerKeeperIneligible() = runTest(mainRule.dispatcher) {
+        var statusCalls = 0
+        var wakeCalls = 0
+
+        val runtimeSource = object : RuntimeEnvironmentSource {
+            override suspend fun queryRuntimeStatus(): PowerKeeperBinderClient.RuntimeStatusSnapshot {
+                statusCalls++
+                return PowerKeeperBinderClient.RuntimeStatusSnapshot(
+                    binderAlive = true,
+                    greezeReady = true,
+                    powerKeeperConnected = false,
+                )
+            }
+
+            override suspend fun queryRunningProcesses(): List<RunningProcessUiModel> = emptyList()
+            override suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists? = null
+            override suspend fun readBatteryUnrestrictedPackages(): Set<String> = emptySet()
+            override suspend fun thawAllFrozenUids(): Int = 0
+            override suspend fun isPowerKeeperSilentWakeEligible(): Boolean = false
+            override suspend fun wakePowerKeeperIfEnabled(): Int {
+                wakeCalls++
+                return io.github.univers629.millet.ipc.MilletIpcContract.ENSURE_PK_BIT_STARTED
+            }
+        }
+
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = FakePackageSource(),
+            environmentSource = runtimeSource,
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+            powerKeeperSettleDelaysMs = listOf(300L, 500L),
+        )
+        val vm = MainShellViewModel(
+            themeState = UiThemeState(prefs),
+            initialProvisioned = true,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            startupStageDelayMs = 180L,
+        )
+
+        vm.runForegroundStart()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, wakeCalls)
+        assertEquals(1, statusCalls)
+        assertFalse(runtimeRepo.isPowerKeeperSettlingFlow.value)
+        assertFalse(runtimeRepo.runtimeStatusFlow.value.powerKeeperConnected)
+
+        repoScope.cancel()
+    }
 }

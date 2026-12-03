@@ -1,6 +1,7 @@
 package io.github.univers629.millet.powerkeeper
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Message
 import android.provider.Settings
@@ -50,6 +51,7 @@ import io.github.univers629.millet.system.BatteryPolicyApplier
 object PowerKeeperHooks {
 
     private const val CLASS_PK_APPLICATION = "com.miui.powerkeeper.PowerKeeperApplication"
+    private const val CLASS_PK_BACKGROUND_SERVICE = "com.miui.powerkeeper.PowerKeeperBackgroundService"
     private const val CLASS_MILLET_POLICY = "com.miui.powerkeeper.millet.MilletPolicy"
     private const val CLASS_COMMON_ADAPTER = "com.miui.powerkeeper.utils.CommonAdapter"
     private const val CLASS_IDEVICE_IDLE_CONTROLLER = "android.os.IDeviceIdleController"
@@ -173,6 +175,7 @@ object PowerKeeperHooks {
     private fun buildAllSpecs(classLoader: ClassLoader): List<HookSpec> {
         val candidates = listOf(
             buildP1ApplicationOnCreateHook(),
+            buildP38BackgroundServiceStartHook(),
             buildP6DealSleepModeWhiteListHook(),
             buildP27CloudWhiteListWriteHook(),
             buildP30CloudDozeWhiteListReadHook(),
@@ -293,6 +296,34 @@ object PowerKeeperHooks {
             } catch (t: Throwable) {
                 Logger.error("PK获取无限制应用异常", t)
             }
+        }
+    )
+
+    /**
+     * P38（全版本 MIUI 14 ~ OS4）：PowerKeeperBackgroundService#onStartCommand(Intent, int, int)
+     *
+     * 当 `com.miui.powerkeeper` 进程已存活但尚未与 `system_server` 建立回调连接时（如开机握手重试耗尽或
+     * 服务端触发轻量拉起），通过本点位在 IO 线程按节流窗口补发一次双向握手；已连接时零 IPC 直接返回。
+     */
+    private fun buildP38BackgroundServiceStartHook(): HookSpec = HookSpec(
+        id = "P38_PK_BG_SERVICE_START",
+        name = "PowerKeeperBackgroundService#onStartCommand",
+        targetClass = CLASS_PK_BACKGROUND_SERVICE,
+        methodName = "onStartCommand",
+        paramTypes = listOf(
+            Intent::class.java,
+            Int::class.javaPrimitiveType!!,
+            Int::class.javaPrimitiveType!!,
+        ),
+        mode = HookMode.AFTER,
+        after = { param ->
+            val svcCtx = (param.thisObject as? Context)?.applicationContext
+                ?: PowerKeeperState.applicationContext
+                ?: return@HookSpec
+            if (PowerKeeperState.applicationContext == null) {
+                PowerKeeperState.applicationContext = svcCtx
+            }
+            PowerKeeperBinderClient.ensurePowerKeeperBoundAsync(svcCtx)
         }
     )
 

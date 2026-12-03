@@ -178,6 +178,7 @@ fun HomeRoute(
     HomeScreenMiuix(
         runtimeStatus = uiState.runtimeStatus,
         runtimeChecked = uiState.runtimeChecked,
+        isPowerKeeperSettling = uiState.isPowerKeeperSettling,
         configuredRuleCount = uiState.configuredRuleCount,
         runningProcesses = uiState.runningProcesses,
         kernelReport = uiState.kernelReport,
@@ -211,6 +212,7 @@ fun HomeScreenMiuix(
     bottomInnerPadding: Dp,
     onRefresh: () -> Unit,
     runtimeChecked: Boolean = true,
+    isPowerKeeperSettling: Boolean = false,
     kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
     isKernelProbing: Boolean = false,
     onProbeDiagnostics: (force: Boolean) -> Unit = {},
@@ -252,12 +254,19 @@ fun HomeScreenMiuix(
     }
 
     val effectiveKernelReport = if (runtimeStatus.binderAlive) kernelReport else null
-    val homeStatus = remember(runtimeStatus, runtimeChecked, effectiveKernelReport, frameworkState) {
+    val homeStatus = remember(
+        runtimeStatus,
+        runtimeChecked,
+        isPowerKeeperSettling,
+        effectiveKernelReport,
+        frameworkState,
+    ) {
         resolveHomeStatusPresentation(
             runtimeStatus = runtimeStatus,
             kernelReport = effectiveKernelReport,
             frameworkState = frameworkState,
             runtimeChecked = runtimeChecked,
+            powerKeeperSettling = isPowerKeeperSettling,
         )
     }
 
@@ -401,8 +410,8 @@ fun HomeScreenMiuix(
                     }
                 }
 
-                // 2. 首轮检测完成后，若 PowerKeeper 尚未握手连接，按成因区分：缺失作用域 / 包被禁用 / 仅未运行
-                if (runtimeChecked && runtimeStatus.binderAlive && !runtimeStatus.powerKeeperConnected) {
+                // 2. 首轮检测与 PowerKeeper 握手宽限结束后，若仍未连接，按成因区分：缺失作用域 / 包被禁用 / 仅未运行
+                if (runtimeChecked && !isPowerKeeperSettling && runtimeStatus.binderAlive && !runtimeStatus.powerKeeperConnected) {
                     item {
                         val missingPkScope = frameworkState.isServiceConnected && !frameworkState.hasPowerKeeperScope
                         val pkDisabled = remember(runtimeStatus.powerKeeperConnected, pkProbeGeneration) {
@@ -459,6 +468,7 @@ fun HomeScreenMiuix(
                     CoreServicesStatusCard(
                         runtimeStatus = runtimeStatus,
                         runtimeChecked = runtimeChecked,
+                        isPowerKeeperSettling = isPowerKeeperSettling,
                     )
                 }
 
@@ -549,6 +559,7 @@ internal fun resolveHomeStatusPresentation(
     frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
     romRecognized: Boolean = VersionGate.romTier != null,
     runtimeChecked: Boolean = true,
+    powerKeeperSettling: Boolean = false,
 ): HomeStatusPresentation {
     // 首次异步运行态探测返回前默认呈现正常状态卡片，避免冷启动首帧闪现红卡与布局跳变；
     // 探测到离线、单端降级、告警或异常后再按诊断结果切换状态。
@@ -583,9 +594,13 @@ internal fun resolveHomeStatusPresentation(
         kernelEvidenceSource = kernelReport?.evidence ?: "UNCONFIRMED",
         milletBackendState = kernelReport?.backend ?: "UNCONFIRMED",
     )
+    val suppressTransientPkWarning = powerKeeperSettling && greezeReady && !pkConnected
     val effectiveDiagnostics = rawDiagnostics.mapNotNull { entry ->
         when {
             kernelReport == null && (entry.id == "millet_backend" || entry.id == "kernel_freezer") -> null
+            suppressTransientPkWarning &&
+                entry.level == HookDiagnosticLevel.WARNING &&
+                (entry.id == "powerkeeper" || (entry.id == "hook_coverage" && runtimeStatus.hookCoverage.failedIds.isEmpty())) -> null
             entry.id == "run_env" && romRecognized && entry.level == HookDiagnosticLevel.WARNING ->
                 entry.copy(level = HookDiagnosticLevel.PASSED)
             entry.id == "run_env" && !romRecognized && entry.level == HookDiagnosticLevel.PASSED ->
@@ -1028,6 +1043,7 @@ private fun SystemInfoCard(
 private fun CoreServicesStatusCard(
     runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
     runtimeChecked: Boolean = true,
+    isPowerKeeperSettling: Boolean = false,
 ) {
     val greezeReady = runtimeStatus.greezeReady
     val aurogonReady = runtimeStatus.aurogonReady
@@ -1063,7 +1079,7 @@ private fun CoreServicesStatusCard(
                 title = "PowerKeeper",
                 content = when {
                     pkConnected -> "已连接"
-                    pendingCheck -> "检测中..."
+                    pendingCheck || isPowerKeeperSettling -> "检测中..."
                     else -> "未连接"
                 },
                 bottomPadding = 0.dp,

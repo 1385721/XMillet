@@ -6,6 +6,7 @@ import io.github.univers629.millet.ui.component.BottomBarDestination
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.theme.UiThemeState
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -103,16 +104,26 @@ class MainShellViewModel(
      * 前台分阶段错峰启动（必须在 `repeatOnLifecycle(Lifecycle.State.STARTED)` 作用域内调用，
      * 退后台或息屏即自动取消，避免离界面后仍在后台扫 `/proc` 或 `PackageManager`）：
      * 1. 立即执行运行态与进程快照（首屏状态卡与冻结计数最快落地）；
-     * 2. 错开启动过渡帧（[startupStageDelayMs]）后串行执行单飞内核/后端探针（不与进程 `/proc` 扫描重叠）；
-     * 3. 最后再扫描已安装应用元数据（单飞且每进程仅全量扫一次）。
+     * 2. 若 `system_server` 已在线而 `PowerKeeper` 尚未握手，与后续阶段并发执行有界宽限与轻量唤醒复查；
+     * 3. 错开启动过渡帧（[startupStageDelayMs]）后串行执行单飞内核/后端探针（不与进程 `/proc` 扫描重叠）；
+     * 4. 最后再扫描已安装应用元数据（单飞且每进程仅全量扫一次）。
      */
     suspend fun runForegroundStart() {
         if (foregroundStartMutex.isLocked) return
         foregroundStartMutex.withLock {
-            runtimeRepo.refreshRuntimeAndProcesses(visible = false)
-            if (startupStageDelayMs > 0L) delay(startupStageDelayMs)
-            runtimeRepo.refreshKernelDiagnostics(force = false)
-            runtimeRepo.refreshInstalledPackages(force = false, visible = false)
+            runtimeRepo.refreshRuntimeAndProcesses(
+                visible = false,
+                beginPowerKeeperSettle = true,
+            )
+            val shouldSettlePk = runtimeRepo.isPowerKeeperSettlingFlow.value
+            coroutineScope {
+                if (shouldSettlePk) {
+                    launch { runtimeRepo.settlePowerKeeperConnection() }
+                }
+                if (startupStageDelayMs > 0L) delay(startupStageDelayMs)
+                runtimeRepo.refreshKernelDiagnostics(force = false)
+                runtimeRepo.refreshInstalledPackages(force = false, visible = false)
+            }
         }
     }
 

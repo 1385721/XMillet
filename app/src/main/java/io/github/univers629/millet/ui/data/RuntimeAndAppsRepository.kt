@@ -13,6 +13,7 @@ import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.core.SETTING_MILLET_NO_RESTRICT_APP
 import io.github.univers629.millet.core.XposedPrefsBridge
+import io.github.univers629.millet.ipc.MilletIpcContract
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
@@ -64,6 +65,8 @@ interface RuntimeEnvironmentSource {
     suspend fun thawAllFrozenUids(): Int
     suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport? = null
     suspend fun refreshFrameworkState() = Unit
+    suspend fun isPowerKeeperSilentWakeEligible(): Boolean = false
+    suspend fun wakePowerKeeperIfEnabled(): Int? = null
 }
 
 internal class AndroidInstalledPackageSource(
@@ -258,6 +261,21 @@ internal class AndroidRuntimeEnvironmentSource(
             XposedPrefsBridge.refreshFrameworkState()
         }
     }
+
+    override suspend fun isPowerKeeperSilentWakeEligible(): Boolean = withContext(ioDispatcher) {
+        val fw = XposedPrefsBridge.frameworkState.value
+        if (fw.isServiceConnected && !fw.hasPowerKeeperScope) return@withContext false
+        val state = runCatching {
+            appContext.packageManager.getApplicationEnabledSetting(MilletIpcContract.PACKAGE_POWER_KEEPER)
+        }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+            state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
+            state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+    }
+
+    override suspend fun wakePowerKeeperIfEnabled(): Int? = withContext(ioDispatcher) {
+        PowerKeeperBinderClient.ensurePowerKeeperAlive(allowEnable = false)
+    }
 }
 
 /**
@@ -276,10 +294,12 @@ class RuntimeAndAppsRepository(
     private val scope: CoroutineScope,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val powerKeeperSettleDelaysMs: List<Long> = DEFAULT_POWER_KEEPER_SETTLE_DELAYS_MS,
 ) {
     private val packageScanMutex = Mutex()
     private val runtimeRefreshMutex = Mutex()
     private val kernelProbeMutex = Mutex()
+    private val pkSettleMutex = Mutex()
 
     private var hasLoadedPrimaryPackages = false
     private var dualAppsSyncedFromBinder = false
@@ -296,6 +316,9 @@ class RuntimeAndAppsRepository(
 
     private val _runtimeCheckedFlow = MutableStateFlow(false)
     val runtimeCheckedFlow: StateFlow<Boolean> = _runtimeCheckedFlow.asStateFlow()
+
+    private val _isPowerKeeperSettlingFlow = MutableStateFlow(false)
+    val isPowerKeeperSettlingFlow: StateFlow<Boolean> = _isPowerKeeperSettlingFlow.asStateFlow()
 
     private val _kernelReportFlow = MutableStateFlow<PowerKeeperBinderClient.KernelFreezerReport?>(null)
     val kernelReportFlow: StateFlow<PowerKeeperBinderClient.KernelFreezerReport?> =
@@ -377,19 +400,28 @@ class RuntimeAndAppsRepository(
             .onSuccess { _batteryUnrestrictedFlow.value = it }
     }
 
-    suspend fun refreshRuntimeAndProcesses(visible: Boolean = false) {
+    suspend fun refreshRuntimeAndProcesses(
+        visible: Boolean = false,
+        beginPowerKeeperSettle: Boolean = false,
+    ) {
         if (runtimeRefreshMutex.isLocked && !visible) return
         if (visible) _isProcessesRefreshingFlow.value = true
         try {
             runtimeRefreshMutex.withLock {
                 val status = environmentSource.queryRuntimeStatus()
-                _runtimeStatusFlow.value = status
+                val shouldEnterPkSettle = beginPowerKeeperSettle &&
+                    status.binderAlive &&
+                    status.greezeReady &&
+                    !status.powerKeeperConnected
+                if (shouldEnterPkSettle) {
+                    _isPowerKeeperSettlingFlow.value = true
+                } else if (!status.binderAlive || !status.greezeReady || status.powerKeeperConnected) {
+                    _isPowerKeeperSettlingFlow.value = false
+                }
+                applyRuntimeStatusSnapshot(status)
                 _runtimeCheckedFlow.value = true
 
-                val wireCloud = status.cloudLists?.takeUnless { it.isEmpty }
-                if (wireCloud != null) {
-                    _resolvedCloudListsFlow.value = wireCloud
-                } else if (!status.binderAlive && !fallbackCloudAttempted) {
+                if (!status.binderAlive && status.cloudLists?.takeUnless { it.isEmpty } == null && !fallbackCloudAttempted) {
                     fallbackCloudAttempted = true
                     runCatching { environmentSource.loadFallbackCloudLists() }
                         .getOrNull()
@@ -424,11 +456,76 @@ class RuntimeAndAppsRepository(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
+            _isPowerKeeperSettlingFlow.value = false
             _runtimeCheckedFlow.value = true
             _processSnapshotUnavailableFlow.value = true
             Logger.error("刷新进程快照失败", t)
         } finally {
             if (visible) _isProcessesRefreshingFlow.value = false
+        }
+    }
+
+    /**
+     * 冷启动或切回前台时若 `system_server` 已在线而 `PowerKeeper` 尚未完成回调握手，
+     * 在有界宽限期内先刷新框架作用域状态、在未禁用且作用域完整时触发不改写启用态的轻量唤醒，
+     * 再按短间隔复查 `queryRuntimeStatus()`；连上后立刻收敛并退出，避免首屏误闪黄卡。
+     */
+    suspend fun settlePowerKeeperConnection() {
+        if (pkSettleMutex.isLocked) return
+        pkSettleMutex.withLock {
+            val initial = _runtimeStatusFlow.value
+            if (!initial.binderAlive || !initial.greezeReady || initial.powerKeeperConnected) {
+                _isPowerKeeperSettlingFlow.value = false
+                return
+            }
+            _isPowerKeeperSettlingFlow.value = true
+            try {
+                try {
+                    environmentSource.refreshFrameworkState()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                }
+
+                if (!environmentSource.isPowerKeeperSilentWakeEligible()) {
+                    return
+                }
+
+                val wakeBits = try {
+                    environmentSource.wakePowerKeeperIfEnabled()
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                    null
+                }
+
+                if (wakeBits != null && (wakeBits and MilletIpcContract.ENSURE_PK_BIT_CONNECTED) != 0) {
+                    val latest = environmentSource.queryRuntimeStatus()
+                    applyRuntimeStatusSnapshot(latest)
+                    if (latest.powerKeeperConnected || !latest.binderAlive || !latest.greezeReady) {
+                        return
+                    }
+                }
+
+                for (waitMs in powerKeeperSettleDelaysMs) {
+                    if (waitMs > 0L) delay(waitMs)
+                    val latest = environmentSource.queryRuntimeStatus()
+                    applyRuntimeStatusSnapshot(latest)
+                    if (latest.powerKeeperConnected || !latest.binderAlive || !latest.greezeReady) {
+                        return
+                    }
+                }
+            } finally {
+                _isPowerKeeperSettlingFlow.value = false
+            }
+        }
+    }
+
+    private fun applyRuntimeStatusSnapshot(status: PowerKeeperBinderClient.RuntimeStatusSnapshot) {
+        _runtimeStatusFlow.value = status
+        val wireCloud = status.cloudLists?.takeUnless { it.isEmpty }
+        if (wireCloud != null) {
+            _resolvedCloudListsFlow.value = wireCloud
         }
     }
 
@@ -486,6 +583,7 @@ class RuntimeAndAppsRepository(
 
     companion object {
         internal const val KERNEL_PROBE_MIN_INTERVAL_MS = 10_000L
+        internal val DEFAULT_POWER_KEEPER_SETTLE_DELAYS_MS: List<Long> = listOf(300L, 500L, 800L, 1_200L)
     }
 
     suspend fun thawAllFrozenUids(): Int {

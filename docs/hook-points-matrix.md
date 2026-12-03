@@ -87,13 +87,14 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 三、`com.miui.powerkeeper` 作用域 Hook 清单（共 33 项）
+## 三、`com.miui.powerkeeper` 作用域 Hook 清单（共 35 项）
 
 ### 1. 启动链路、旧版 Millet 策略层（MIUI 14–OS2）
 
 | ID | 目标类与方法 | 模式 | 适用代次 | 作用 |
 | --- | --- | --- | --- | --- |
 | `P1` | `PowerKeeperApplication#onCreate` | `BEFORE` | 全版本 | 建立至 `system_server` 的 Binder 双向链路并上报 `MILLET_NO_RESTRICT_APP` |
+| `P38_PK_BG_SERVICE_START` | `PowerKeeperBackgroundService#onStartCommand` | `AFTER` | 全版本 | 进程存活但尚未完成握手时按节流窗口在 IO 线程补发双向握手，已连时零 IPC 返回 |
 | `P2` | `MilletPolicy#<init>(Context)` | `BEFORE_AND_AFTER` | MIUI 14–OS2 | 捕获实例、清空内置 `musicApp` 列表，按 union 方式重放 6 组白/消息/强冻名单 |
 | `P3` | `MilletPolicy#dealCloudWhiteList` | `BEFORE` | MIUI 14–OS2 | 受 `blockCloudFrozenWhitelist` 控制，拦截官方云墓碑白名单载入 |
 | `P4` | `MilletPolicy#onCloudWhiteListChanged` | `BEFORE` | MIUI 14 / OS1（`isLegacyMilletStack`） | 拦截运行期云白名单热更新回调 |

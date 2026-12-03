@@ -44,7 +44,8 @@ class HookIdTargetHintsTest {
             "S41_ALARM_ADJUST_IDLE_UNTIL" to "AlarmManagerService#adjustIdleUntilTime",
             "S42_DOZE_CONSTRAINTS" to "DeviceIdleController#updateActiveConstraintsLocked",
             "S46_DOZE_WHITELIST_APPIDS" to "DeviceIdleController#updateWhitelistAppIdsLocked",
-            "P28_NO_RESTRICT" to "ActiveStateController#dealNoRestrictApp"
+            "P28_NO_RESTRICT" to "ActiveStateController#dealNoRestrictApp",
+            "P38_PK_BG_SERVICE_START" to "PowerKeeperBackgroundService#onStartCommand"
         )
 
         expected.forEach { (id, target) ->

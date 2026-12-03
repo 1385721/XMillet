@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.NavigationEventInfo
@@ -87,6 +88,7 @@ import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.MainShellViewModel
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -201,8 +203,10 @@ class MainActivity : ComponentActivity() {
         val container = appUiContainer
         migrateRemovedThemedIconAlias(container.uiPrefs)
 
-        // 尝试建立跨进程双向 Binder 连接
-        PowerKeeperBinderClient.bindFromApp(this)
+        // 在 IO 线程异步建立跨进程双向 Binder 连接，避免阻塞冷启动主线程
+        lifecycleScope.launch(Dispatchers.IO) {
+            PowerKeeperBinderClient.bindFromApp(applicationContext)
+        }
 
         setContent {
             val shellVm: MainShellViewModel = viewModel {

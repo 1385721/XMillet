@@ -217,8 +217,10 @@ class SystemBinderService : Binder() {
                         reply?.writeException(SecurityException("Unauthorized caller"))
                         return true
                     }
+                    // 尾部可选参数：默认 true（手动点击恢复时允许重新启用）；false 表示仅在已启用时拉起，不改写用户禁用状态。
+                    val allowEnable = if (data.dataAvail() >= 4) data.readInt() != 0 else true
                     reply?.writeNoException()
-                    reply?.writeInt(ensurePowerKeeperAlive())
+                    reply?.writeInt(ensurePowerKeeperAlive(allowEnable))
                     true
                 }
 
@@ -321,7 +323,7 @@ class SystemBinderService : Binder() {
      * @return 位掩码（[MilletIpcContract.ENSURE_PK_BIT_ENABLED] /
      *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）。
      */
-    private fun ensurePowerKeeperAlive(): Int {
+    private fun ensurePowerKeeperAlive(allowEnable: Boolean = true): Int {
         if (clientCallbacks[MilletIpcContract.CLIENT_POWER_KEEPER]?.binder?.isBinderAlive == true) {
             return MilletIpcContract.ENSURE_PK_BIT_CONNECTED
         }
@@ -337,6 +339,9 @@ class SystemBinderService : Binder() {
                 state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
                 state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
             ) {
+                if (!allowEnable) {
+                    return 0
+                }
                 runCatching {
                     pm.setApplicationEnabledSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0)
                 }.onSuccess {

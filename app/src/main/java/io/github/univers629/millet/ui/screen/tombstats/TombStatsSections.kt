@@ -203,33 +203,25 @@ private val RankTabIndicatorSpec = spring<Dp>(dampingRatio = 0.78f, stiffness = 
 /** 排行榜 Tab 的按压反馈曲线。 */
 private val RankTabPressSpec = spring<Float>(dampingRatio = 0.55f, stiffness = 900f)
 
-@Composable
-private fun WakeCategory.displayColor(): Color {
-    val dark = isInDarkTheme()
-    return when (this) {
-        WakeCategory.USER_OPEN -> if (dark) Color(0xFF4D94FF) else Color(0xFF2979FF)
-        WakeCategory.NETWORK -> if (dark) Color(0xFFFF9F0A) else Color(0xFFF57C00)
-        WakeCategory.BINDER -> if (dark) Color(0xFFBF5AF2) else Color(0xFF9C27B0)
-        WakeCategory.BROADCAST -> if (dark) Color(0xFF5AC8FA) else Color(0xFF0288D1)
-        WakeCategory.SCREEN_ON -> if (dark) Color(0xFFFFD60A) else Color(0xFFD99B00)
-        WakeCategory.CHARGING -> if (dark) Color(0xFF30D158) else Color(0xFF2E9E49)
-        WakeCategory.OTHER -> if (dark) Color(0xFF98989D) else Color(0xFF787880)
-        WakeCategory.MODULE_OPERATION -> if (dark) Color(0xFF64D2FF) else Color(0xFF007B9E)
-        WakeCategory.LAUNCH_MODE -> if (dark) Color(0xFFFFB86C) else Color(0xFFB36B00)
-    }
+private fun WakeCategory.displayColor(): Color = when (this) {
+    WakeCategory.USER_OPEN -> Color(0xFF4D94FF)
+    WakeCategory.NETWORK -> Color(0xFFFF9F0A)
+    WakeCategory.BINDER -> Color(0xFFBF5AF2)
+    WakeCategory.BROADCAST -> Color(0xFF5AC8FA)
+    WakeCategory.SCREEN_ON -> Color(0xFFFFD60A)
+    WakeCategory.CHARGING -> Color(0xFF30D158)
+    WakeCategory.OTHER -> Color(0xFF98989D)
+    WakeCategory.MODULE_OPERATION -> Color(0xFF64D2FF)
+    WakeCategory.LAUNCH_MODE -> Color(0xFFFFB86C)
 }
 
-@Composable
 private fun screenOffAccentColor(): Color = Color(0xFF7D7AFF)
 
-@Composable
-private fun statsSuccessColor(): Color = if (isInDarkTheme()) Color(0xFF30D158) else Color(0xFF2E9E49)
+private fun statsSuccessColor(): Color = Color(0xFF30D158)
 
-@Composable
-private fun statsProtectColor(): Color = if (isInDarkTheme()) Color(0xFF5AC8FA) else Color(0xFF0288D1)
+private fun statsProtectColor(): Color = Color(0xFF5AC8FA)
 
-@Composable
-private fun statsWarningTextColor(): Color = if (isInDarkTheme()) Color(0xFFFF9F0A) else Color(0xFFD97706)
+private fun statsWarningTextColor(): Color = Color(0xFFFF9F0A)
 
 /** 统计主体：概览 → 息屏 → 原因 → 时段 → 拦截 → 排行 → 最近动态 → 页脚 */
 internal fun LazyListScope.statsContent(

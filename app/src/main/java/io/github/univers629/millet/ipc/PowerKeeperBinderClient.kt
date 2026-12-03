@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.IBinder
 import android.os.Parcel
+import android.os.SystemClock
 import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.core.FreezeStatsCodec
 import io.github.univers629.millet.core.FreezeStatsSnapshotData
@@ -86,13 +87,23 @@ object PowerKeeperBinderClient {
     /** powerkeeper 侧握手失败后的重试计数与互斥锁（见 [bindFromPowerKeeper]）。 */
     private val bindRetryLock = Any()
 
+    /** App 进程侧异步建连互斥锁，避免 onCreate 与首轮状态刷新并发重复握手。 */
+    private val appBindLock = Any()
+
     @Volatile
     private var bindRetryAttempt = 0
+
+    @Volatile
+    private var powerKeeperRegistered = false
+
+    @Volatile
+    private var lastPowerKeeperEnsureElapsedMs = 0L
 
     private val retryHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private const val MAX_BIND_RETRY = 8
     private const val MAX_BIND_RETRY_DELAY_MS = 8_000L
+    private const val PK_RECONNECT_THROTTLE_MS = 3_000L
 
     /** 系统服务 Binder 是否已拿到；未就绪时 [notifyPrefChanged] 会静默丢弃。 */
     val isSystemServiceReady: Boolean get() = remoteSystemBinder != null
@@ -230,7 +241,33 @@ object PowerKeeperBinderClient {
             capsReport = RomCapabilities.buildCapabilityWireFormat(context.classLoader),
             cloudLists = PowerKeeperCloudLists.read(context)?.let(CloudListCodec::encode)
         )
+        powerKeeperRegistered = true
         return true
+    }
+
+    /**
+     * 当 `com.miui.powerkeeper` 进程存活但尚未完成握手（如开机重试耗尽或服务被重新拉起）时，
+     * 按节流窗口在 IO 线程补发一次 `bindFromPowerKeeper`。已建立有效链路时零 IPC 直接返回。
+     */
+    fun ensurePowerKeeperBoundAsync(context: Context) {
+        if (powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(bindRetryLock) {
+            if (powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+            if (lastPowerKeeperEnsureElapsedMs > 0L && now - lastPowerKeeperEnsureElapsedMs < PK_RECONNECT_THROTTLE_MS) {
+                return
+            }
+            lastPowerKeeperEnsureElapsedMs = now
+            bindRetryAttempt = 0
+        }
+        val appCtx = context.applicationContext ?: context
+        Logger.postIoTask {
+            try {
+                bindFromPowerKeeper(appCtx)
+            } catch (t: Throwable) {
+                Logger.error("PK运行期补连异常", t)
+            }
+        }
     }
 
     private fun scheduleBindRetry(context: Context) {
@@ -252,8 +289,12 @@ object PowerKeeperBinderClient {
     /**
      * 在模块 App（UI 进程）启动时建立双向链路并注册 `"XMillet"` 客户端回调。
      */
-    fun bindFromApp(context: Context): Boolean {
+    fun bindFromApp(context: Context): Boolean = synchronized(appBindLock) {
         appProcessContext = context.applicationContext ?: context
+        val existing = remoteSystemBinder
+        if (existing != null && appCallbackStub != null && pingAlive(existing)) {
+            return true
+        }
         val binder = acquireSystemBinder(context) ?: return false
         if (!pingAlive(binder)) return false
 
@@ -261,7 +302,7 @@ object PowerKeeperBinderClient {
             handleAppInboundMessage(message)
         }.also { appCallbackStub = it }
         registerClient(binder, callbackStub, MilletIpcContract.CLIENT_XMILLET_APP)
-        return true
+        true
     }
 
     /**
@@ -270,6 +311,8 @@ object PowerKeeperBinderClient {
     fun cancelPendingRetries() {
         synchronized(bindRetryLock) {
             bindRetryAttempt = 0
+            powerKeeperRegistered = false
+            lastPowerKeeperEnsureElapsedMs = 0L
         }
         retryHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
@@ -277,6 +320,7 @@ object PowerKeeperBinderClient {
 
     private fun handlePowerKeeperInboundMessage(context: Context, message: String) {
         if (message == MilletIpcContract.MSG_REBIND_SYSTEM_BINDER) {
+            powerKeeperRegistered = false
             remoteSystemBinder = null
             Logger.postIoTask {
                 runCatching { bindFromPowerKeeper(context) }
@@ -469,12 +513,13 @@ object PowerKeeperBinderClient {
      *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）；
      *   系统服务未连接时返回 null。
      */
-    fun ensurePowerKeeperAlive(): Int? {
+    fun ensurePowerKeeperAlive(allowEnable: Boolean = true): Int? {
         val binder = remoteSystemBinder ?: return null
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+            data.writeInt(if (allowEnable) 1 else 0)
             binder.transact(MilletIpcContract.TX_ENSURE_POWER_KEEPER, data, reply, 0)
             reply.readException()
             reply.readInt()

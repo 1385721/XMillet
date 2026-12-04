@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 46 项）
+## 二、`system_server` 作用域 Hook 清单（共 52 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -84,6 +84,19 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S38_DOZE_BECOME_ACTIVE` | `DeviceIdleController#becomeActiveLocked` | `AFTER` | 全版本 | 捕获绕过 `moveToStateLocked` 直接回到 `ACTIVE(0)` 的退出事件 |
 | `S39_DOZE_STEP_IDLE` | `DeviceIdleController#stepIdleStateLocked` | `AFTER` | 全版本 | 在不易被内联的步进入口读取 `mState`，补齐深睡进入与维护观测 |
 | `S40_DOZE_EVENT` | `DeviceIdleController#addEvent` | `AFTER` | 全版本 | 订阅 ROM 事件环写入（`4 -> IDLE`、`5 -> IDLE_MAINTENANCE`、`1 -> ACTIVE`），在 `S14`/`S39` 受 AOT 内联影响时稳定提供实时统计 |
+
+### 6. 冻结态唤醒治理（跨包 Service / 周期 Alarm / Job 与自动同步）
+
+三个运行时对象（`system/BackgroundServiceWakeGate.kt`、`system/FrozenAlarmDeferral.kt`、`system/FrozenJobAndSyncDeferral.kt`）只负责取参数、调用策略与保存待重放数据，全部裁决由 `core/WakeGovernancePolicy.kt` 的纯函数给出。跨包 Service 拦截由独立开关 `blockBgServiceWake` 控制；Alarm、Job 与自动同步共用开关 `deferFrozenPeriodic`。延后项在亮屏、插电、目标 UID 解冻、开关关闭与热重载时回放。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S49_START_SERVICE` | `ActiveServices#startServiceLocked` | `BEFORE` → `result = null` | 全版本（`A13` 11 参 / `A14+` 14 参，按参数个数 + 类型指纹双路径解析：`intent=1`、`callingUid=4`、`fgRequired=5`、`callingPackage=6`、`userId=8`） | 拦截「后台第三方调用方 → 已冻结托管目标」的普通跨包 `startService`；静默返回 `null`，不抛异常。放行同包调用、带 URI 授权或 data 的 Intent、系统核心 / root / `system` UID、前台 UID、当前输入法、当前动态壁纸、`Bundle` 白名单与受信调用方 |
+| `S50_BIND_SERVICE` | `ActiveServices#bindServiceLocked` | `BEFORE` → `result = 0` | 全版本（12 参，`intent=2`；调用方 UID 取 `Binder.getCallingUid()` 而非参数位） | 与 `S49` 同一豁免矩阵，在绑定入口阻断后台互拉，返回 `0` 视为绑定失败 |
+| `S51_ALARM_DELIVER` | `AlarmManagerService$DeliveryTracker#deliverLocked(Alarm, long)` | `BEFORE` → `result = null` | 全版本（签名一致） | 真实闹钟时钟（`alarmClock != null`）无条件放行；仅在开关开启、息屏、未充电且目标 UID 已冻结时延后 `repeatInterval > 0` 的周期 Alarm，以及已确认的高频自重排心跳（回调内重排且下次触发 ≤ `60000ms`，或 `180000ms` 内同键投递 ≥ 3 次），并登记待重放。重排发生在 `triggerAlarmsLocked` 内、早于 `deliverLocked`，故跳过投递只推迟本次而不丢失后续周期 |
+| `S52_ALARM_SET_IMPL` | `AlarmManagerService#setImplLocked(Alarm)` | `AFTER` | 全版本（签名一致） | 为 `AlarmRearmHistory` 补充入队证据：同一键在投递后 `5000ms` 内重新入队且下次触发 ≤ `60000ms` 记为回调内快速自重排（证据保留 `30min`）；不改变原生返回值 |
+| `S53_JOB_READY` | `JobSchedulerService#isReadyToBeExecutedLocked(JobStatus, boolean)` | `BEFORE` → `result = false` | 全版本（签名一致） | 单一入口统一治理普通周期 Job、链式自重排 Job 与自动账号同步（所有同步都经 `com.android.server.content.SyncJobService` 调度）；放行加急、用户发起、`>= PRIORITY_HIGH(400)`、失败重试与手动/加急同步 |
+| `S54_JOB_COMPLETED` | `JobSchedulerService#onJobCompletedLocked(...)` | `AFTER` | 全版本（`A13` 为 `(JobStatus, int, boolean)`，`A14+` 为 `(JobStatus, int stopReason, int debugStopReason, boolean)`，按 `parameterCount` 取最大匹配） | 按 `(uid, jobId)` 记录完成时刻，供 `SelfRescheduledJobHistory` 在完成后 `30000ms` 内同键再次入队时判定链式自重排（证据保留 `30min`）；跳过周期 Job，其节律由 `S53` 直接治理 |
 
 ---
 

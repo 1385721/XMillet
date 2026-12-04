@@ -363,22 +363,40 @@ object SystemState {
 
     private val liveWallpaperRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val wallpaperRefreshExecutor by lazy {
-        java.util.concurrent.Executors.newSingleThreadExecutor { task ->
-            Thread(task, "XMillet-WallpaperRefresh").apply { isDaemon = true }
+    private val wallpaperExecutorLock = Any()
+
+    @Volatile
+    private var wallpaperRefreshExecutor: java.util.concurrent.ExecutorService? = null
+
+    @Volatile
+    private var hotReloading: Boolean = false
+
+    private fun ensureWallpaperRefreshExecutor(): java.util.concurrent.ExecutorService? {
+        if (hotReloading) return null
+        wallpaperRefreshExecutor?.let { return it }
+        synchronized(wallpaperExecutorLock) {
+            if (hotReloading) return null
+            wallpaperRefreshExecutor?.let { return it }
+            val created = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+                Thread(task, "XMillet-WallpaperRefresh").apply { isDaemon = true }
+            }
+            wallpaperRefreshExecutor = created
+            return created
         }
     }
 
     /** 后台刷新当前生效的动态壁纸包名集合（桌面与锁屏），避免在钩子线程做跨服务查询。 */
     fun refreshLiveWallpaperCacheAsync(force: Boolean = false) {
+        if (hotReloading) return
         val ctx = systemContext ?: return
         val now = android.os.SystemClock.uptimeMillis()
         if (!force && lastLiveWallpaperRefreshMs > 0L && now - lastLiveWallpaperRefreshMs in 0..LIVE_WALLPAPER_CACHE_TTL_MS) {
             return
         }
+        val executor = ensureWallpaperRefreshExecutor() ?: return
         if (!liveWallpaperRefreshInFlight.compareAndSet(false, true)) return
         runCatching {
-            wallpaperRefreshExecutor.execute {
+            executor.execute {
                 val token = android.os.Binder.clearCallingIdentity()
                 try {
                     val wm = ctx.getSystemService(android.app.WallpaperManager::class.java)
@@ -1456,6 +1474,32 @@ object SystemState {
             uidPidFreezeTable.clear()
             recentTombstoneReasons.clear()
             Logger.info("清除冻结记录")
+        } finally {
+            pidFreezeLock.unlock()
+        }
+    }
+
+    /**
+     * 热重载卸载前关闭动态壁纸刷新线程并清空运行期缓存，避免旧代线程与 ClassLoader 驻留。
+     */
+    fun onHotReloading() {
+        val executorToShutdown: java.util.concurrent.ExecutorService?
+        synchronized(wallpaperExecutorLock) {
+            hotReloading = true
+            executorToShutdown = wallpaperRefreshExecutor
+            wallpaperRefreshExecutor = null
+        }
+        try { executorToShutdown?.shutdownNow() } catch (_: Throwable) {}
+        cachedLiveWallpaperPackages = emptySet()
+        lastLiveWallpaperRefreshMs = 0L
+        liveWallpaperRefreshInFlight.set(false)
+        widgetBoundCache.clear()
+        appLabelCache.clear()
+        processCacheByName.clear()
+        pidFreezeLock.lock()
+        try {
+            uidPidFreezeTable.clear()
+            recentTombstoneReasons.clear()
         } finally {
             pidFreezeLock.unlock()
         }

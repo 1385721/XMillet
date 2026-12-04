@@ -47,11 +47,10 @@ object ActiveImeTracker {
     private val observerLock = Any()
 
     /** 设置读取与观察者注册一律转到后台，避免钩子线程在持有平台锁时做跨进程调用。 */
-    private val refreshExecutor: ExecutorService by lazy {
-        Executors.newSingleThreadExecutor { task ->
-            Thread(task, "XMillet-SettingsRefresh").apply { isDaemon = true }
-        }
-    }
+    private val executorLock = Any()
+
+    @Volatile
+    private var refreshExecutor: ExecutorService? = null
 
     private val mainRefreshInFlight = AtomicBoolean(false)
     private val userRefreshInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
@@ -64,6 +63,20 @@ object ActiveImeTracker {
 
     @Volatile
     private var registeredObserver: ContentObserver? = null
+
+    private fun ensureRefreshExecutor(): ExecutorService? {
+        if (hotReloading) return null
+        refreshExecutor?.let { return it }
+        synchronized(executorLock) {
+            if (hotReloading) return null
+            refreshExecutor?.let { return it }
+            val created = Executors.newSingleThreadExecutor { task ->
+                Thread(task, "XMillet-SettingsRefresh").apply { isDaemon = true }
+            }
+            refreshExecutor = created
+            return created
+        }
+    }
 
     fun onHotReloading() {
         synchronized(observerLock) {
@@ -78,7 +91,12 @@ object ActiveImeTracker {
             lastRefreshUptimeMs = 0L
             unregisterObserverLocked()
         }
-        try { refreshExecutor.shutdownNow() } catch (_: Throwable) {}
+        val toShutdown: ExecutorService?
+        synchronized(executorLock) {
+            toShutdown = refreshExecutor
+            refreshExecutor = null
+        }
+        try { toShutdown?.shutdownNow() } catch (_: Throwable) {}
     }
 
     private fun unregisterObserverLocked(): Boolean {
@@ -210,28 +228,40 @@ object ActiveImeTracker {
 
     /** 未命中缓存时在后台读取设置并注册观察者；失败返回 null，调用方按「未知」保守处理。 */
     private fun requestBackgroundRefresh(context: Context) {
+        if (hotReloading) return
+        val executor = ensureRefreshExecutor() ?: return
         if (!mainRefreshInFlight.compareAndSet(false, true)) return
-        refreshExecutor.execute {
-            try {
-                ensureObserver(context)
-                if (!isCacheFresh()) refresh(context)
-            } catch (_: Throwable) {
-            } finally {
-                mainRefreshInFlight.set(false)
+        runCatching {
+            executor.execute {
+                try {
+                    ensureObserver(context)
+                    if (!isCacheFresh()) refresh(context)
+                } catch (_: Throwable) {
+                } finally {
+                    mainRefreshInFlight.set(false)
+                }
             }
+        }.onFailure {
+            mainRefreshInFlight.set(false)
         }
     }
 
     private fun requestBackgroundUserRefresh(context: Context, userId: Int) {
+        if (hotReloading) return
+        val executor = ensureRefreshExecutor() ?: return
         if (!userRefreshInFlight.add(userId)) return
-        refreshExecutor.execute {
-            try {
-                ensureObserver(context)
-                refreshUserServices(context, userId)
-            } catch (_: Throwable) {
-            } finally {
-                userRefreshInFlight.remove(userId)
+        runCatching {
+            executor.execute {
+                try {
+                    ensureObserver(context)
+                    refreshUserServices(context, userId)
+                } catch (_: Throwable) {
+                } finally {
+                    userRefreshInFlight.remove(userId)
+                }
             }
+        }.onFailure {
+            userRefreshInFlight.remove(userId)
         }
     }
 

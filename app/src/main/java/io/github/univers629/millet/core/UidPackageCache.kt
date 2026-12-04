@@ -18,6 +18,7 @@ object UidPackageCache {
 
     /** 解析失败（无对应包）后的重试间隔。 */
     private const val NEGATIVE_RETRY_MS = 10 * 60_000L
+    private const val MAX_CACHE_ENTRIES = 1024
 
     private val cache = ConcurrentHashMap<Int, String>()
     private val resolvedAt = ConcurrentHashMap<Int, Long>()
@@ -25,6 +26,9 @@ object UidPackageCache {
 
     @Volatile
     private var executor: ExecutorService? = null
+
+    @Volatile
+    private var hotReloading: Boolean = false
 
     private val executorLock = Any()
 
@@ -35,23 +39,27 @@ object UidPackageCache {
         return cached.takeIf { it.isNotEmpty() }
     }
 
-    /** 未命中且超过重试间隔时投递一次后台解析；context 为空时跳过。 */
+    /** 未命中且超过重试间隔时投递一次后台解析；context 为空或正在热重载时跳过。 */
     fun requestResolve(uid: Int, context: Context?) {
-        if (uid <= 0) return
+        if (hotReloading || uid <= 0) return
         val ctx = context ?: return
         val now = SystemClock.elapsedRealtime()
         val last = resolvedAt[uid]
         if (last != null && now - last in 0 until NEGATIVE_RETRY_MS) return
+        val exec = ensureExecutor() ?: return
         if (!inFlight.add(uid)) return
-        executor().execute {
-            try {
-                val pkg = query(ctx, uid)
-                cache[uid] = pkg ?: ""
-                resolvedAt[uid] = SystemClock.elapsedRealtime()
-            } catch (_: Throwable) {
-            } finally {
-                inFlight.remove(uid)
+        runCatching {
+            exec.execute {
+                try {
+                    val pkg = query(ctx, uid)
+                    putBounded(uid, pkg ?: "", SystemClock.elapsedRealtime())
+                } catch (_: Throwable) {
+                } finally {
+                    inFlight.remove(uid)
+                }
             }
+        }.onFailure {
+            inFlight.remove(uid)
         }
     }
 
@@ -62,9 +70,17 @@ object UidPackageCache {
         if (uid <= 0) return null
         val ctx = context ?: return null
         val pkg = query(ctx, uid)
-        cache[uid] = pkg ?: ""
-        resolvedAt[uid] = SystemClock.elapsedRealtime()
+        putBounded(uid, pkg ?: "", SystemClock.elapsedRealtime())
         return pkg
+    }
+
+    private fun putBounded(uid: Int, pkg: String, timestampMs: Long) {
+        if (cache.size >= MAX_CACHE_ENTRIES && !cache.containsKey(uid)) {
+            cache.clear()
+            resolvedAt.clear()
+        }
+        cache[uid] = pkg
+        resolvedAt[uid] = timestampMs
     }
 
     fun clear() {
@@ -73,13 +89,16 @@ object UidPackageCache {
         inFlight.clear()
     }
 
-    /** 热重载前回收解析线程，避免旧代线程与 ClassLoader 驻留。 */
+    /** 热重载前回收解析线程并封堵新投递，避免旧代线程与 ClassLoader 驻留。 */
     fun shutdown() {
-        clear()
+        val toShutdown: ExecutorService?
         synchronized(executorLock) {
-            executor?.shutdownNow()
+            hotReloading = true
+            toShutdown = executor
             executor = null
         }
+        try { toShutdown?.shutdownNow() } catch (_: Throwable) {}
+        clear()
     }
 
     private fun query(context: Context, uid: Int): String? {
@@ -91,9 +110,11 @@ object UidPackageCache {
         }
     }
 
-    private fun executor(): ExecutorService {
+    private fun ensureExecutor(): ExecutorService? {
+        if (hotReloading) return null
         executor?.let { return it }
         synchronized(executorLock) {
+            if (hotReloading) return null
             executor?.let { return it }
             val created = Executors.newSingleThreadExecutor { task ->
                 Thread(task, "XMillet-UidPackage").apply { isDaemon = true }

@@ -228,6 +228,7 @@ object SystemHooks {
         try { ForegroundState.stop() } catch (_: Throwable) {}
         try { FreezeRejectionTracker.clear() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
+        try { SystemState.onHotReloading() } catch (_: Throwable) {}
         PrefReader.onSystemGroupReloaded = null
     }
 

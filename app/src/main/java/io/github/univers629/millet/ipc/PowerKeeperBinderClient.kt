@@ -316,6 +316,8 @@ object PowerKeeperBinderClient {
             powerKeeperRegistered = false
             lastPowerKeeperEnsureElapsedMs = 0L
         }
+        remoteSystemBinder = null
+        pkCallbackStub = null
         retryHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
     }

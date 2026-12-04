@@ -730,4 +730,13 @@ object PowerKeeperState {
             } catch (_: Throwable) {}
         }
     }
+
+    /** 热重载卸载前清理短时租约表与宿主引用。 */
+    fun onHotReloading() {
+        userPowerSaveLeases.clear()
+        applicationContext = null
+        milletPolicyInstance = null
+        powerKeeperManagerInstance = null
+        brightScenarioInstance = null
+    }
 }

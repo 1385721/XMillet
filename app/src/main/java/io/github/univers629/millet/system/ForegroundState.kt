@@ -56,6 +56,9 @@ object ForegroundState {
     @Volatile
     private var refreshThread: HandlerThread? = null
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     private var lastRequestAtElapsed = 0L
 
     private val lock = Any()
@@ -65,6 +68,7 @@ object ForegroundState {
 
     /** 注入时调用：记录初始屏幕状态，不启动任何周期任务。 */
     fun start(context: Context?) {
+        hotReloading = false
         if (context == null) return
         val interactive = runCatching {
             context.getSystemService(Context.POWER_SERVICE)
@@ -74,9 +78,10 @@ object ForegroundState {
         setScreenState(interactive)
     }
 
-    /** 热重载前回收采样线程。 */
+    /** 热重载前回收采样线程，并阻止卸载空窗期内旧钩子重新拉起线程。 */
     fun stop() {
         synchronized(lock) {
+            hotReloading = true
             refreshHandler?.removeCallbacksAndMessages(null)
             refreshThread?.quitSafely()
             refreshHandler = null
@@ -107,8 +112,10 @@ object ForegroundState {
      * 事件驱动地请求一次后台采样；[MIN_REFRESH_INTERVAL_MS] 内重复调用会被合并。
      */
     fun requestRefresh() {
+        if (hotReloading) return
         val now = nowProvider()
         synchronized(lock) {
+            if (hotReloading) return
             if (now - lastRequestAtElapsed < MIN_REFRESH_INTERVAL_MS) return
             lastRequestAtElapsed = now
         }
@@ -180,7 +187,9 @@ object ForegroundState {
     }
 
     private fun ensureHandler(): Handler? {
+        if (hotReloading) return null
         synchronized(lock) {
+            if (hotReloading) return null
             refreshHandler?.let { return it }
             // 单元测试没有 system_server Context，直接不建线程。
             if (SystemState.systemContext == null) return null

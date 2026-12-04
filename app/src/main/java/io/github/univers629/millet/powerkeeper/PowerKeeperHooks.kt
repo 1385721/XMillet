@@ -243,6 +243,7 @@ object PowerKeeperHooks {
     fun onHotReloading() {
         ActiveImeTracker.onHotReloading()
         PowerKeeperBinderClient.cancelPendingRetries()
+        PowerKeeperState.onHotReloading()
         PrefReader.onPowerKeeperGroupReloaded = null
     }
 

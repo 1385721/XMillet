@@ -46,6 +46,7 @@ import java.io.StringWriter
  *   S14（moveToStateLocked 跳过 IDLE_PENDING 直进 IDLE_MAINTENANCE）。
  */
 object BroadcastAndDozeHooks {
+    private const val MAX_SKIP_BROADCAST_LOG_ENTRIES = 256
     private val skipBroadcastLogAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private const val CLASS_AMS = "com.android.server.am.ActivityManagerService"
@@ -205,6 +206,8 @@ object BroadcastAndDozeHooks {
             screenThread = null
         }
         thread?.quitSafely()
+        skipBroadcastLogAt.clear()
+        idleShellInstance = null
     }
 
     private val dualScreenOffFreezeListener = AlarmManager.OnAlarmListener {
@@ -309,6 +312,11 @@ object BroadcastAndDozeHooks {
                 val now = android.os.SystemClock.uptimeMillis()
                 val last = skipBroadcastLogAt[procState.processName]
                 if (last == null || now - last !in 0..60_000L) {
+                    if (skipBroadcastLogAt.size >= MAX_SKIP_BROADCAST_LOG_ENTRIES &&
+                        !skipBroadcastLogAt.containsKey(procState.processName)
+                    ) {
+                        skipBroadcastLogAt.clear()
+                    }
                     skipBroadcastLogAt[procState.processName] = now
                     Logger.info("修改 ${procState.processName} ,跳过广播（60 秒内同进程不再重复记录）")
                 }

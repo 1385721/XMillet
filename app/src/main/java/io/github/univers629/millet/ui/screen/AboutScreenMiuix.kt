@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,6 +150,9 @@ fun AboutScreenMiuix(
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     var logoHeightPx by remember { mutableIntStateOf(0) }
     var logoHeightDp by remember { mutableStateOf(260.dp) }
+    // 弹性回弹位移（px，内容被向上拽时为负）。大最小宽度下列表几乎滚不动，拖动产生的位移
+    // 不计入 firstVisibleItemScrollOffset，只读滚动偏移会导致头部被内容压住时不渐隐。
+    var overscrollPx by remember { mutableFloatStateOf(0f) }
 
     // 滚动进度：0f = 停留在顶部，1f = 头部区域完全收起。
     // 分母取占位项（见下方 logoSpacer）的实际高度，与 InstallerX 的 MiuixAboutPage 同一口径。
@@ -158,8 +162,12 @@ fun AboutScreenMiuix(
                 0f
             } else {
                 val index = lazyListState.firstVisibleItemIndex
-                val offset = lazyListState.firstVisibleItemScrollOffset
-                if (index > 0) 1f else (offset.toFloat() / logoHeightPx).coerceIn(0f, 1f)
+                val offset = if (index > 0) {
+                    logoHeightPx
+                } else {
+                    lazyListState.firstVisibleItemScrollOffset - overscrollPx
+                }
+                (offset.toFloat() / logoHeightPx).coerceIn(0f, 1f)
             }
         }
     }
@@ -171,7 +179,7 @@ fun AboutScreenMiuix(
             scrollProgressState.value > 0f || lazyListState.canScrollBackward
         }
     }
-    // 三段错峰窗口：版本号 5%→20%、标题 20%→35%、图标 35%→50% 依次收起。
+    // 三段错峰窗口：版本号 5%→20%、标题 20%→35%、图标 35%→50%，到占位项的一半时收满。
     // 只在 graphicsLayer 的绘制阶段读取（不要提前求值），否则每滚动一像素都会触发重组。
     fun collapseProgress(start: Float): Float =
         ((scrollProgressState.value - start) / 0.15f).coerceIn(0f, 1f)
@@ -377,7 +385,7 @@ fun AboutScreenMiuix(
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical()
+                    .overScrollVertical(onOffsetChanged = { overscrollPx = it })
                     .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                 contentPadding = listContentPadding,
             ) {

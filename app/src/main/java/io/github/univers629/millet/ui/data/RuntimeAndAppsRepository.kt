@@ -701,6 +701,11 @@ class RuntimeAndAppsRepository(
                 inCloudDozeWhite = cloudLists != null && pkg in cloudLists.dozeWhiteList,
                 inCloudFrozenWhite = cloudLists != null && pkg in cloudLists.frozenNewWhiteList,
                 inCloudLaunchAllow = cloudLists != null && pkg in cloudLists.launchRestrict,
+                oomProtectAdj = io.github.univers629.millet.core.OomRetentionPolicy.resolveTargetAdj(
+                    prefs.oomProtectMap,
+                    pkg,
+                    uid,
+                ),
             )
         }
 

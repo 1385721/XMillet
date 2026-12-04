@@ -76,9 +76,13 @@ object SystemHooks {
                     if (changedKey == PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST) {
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
                     }
+                    if (changedKey == PrefsKeys.POST_FREEZE_COMPACT) {
+                        PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
+                    }
                     if (changedKey == "*") {
                         SystemState.syncDualAppSupportToAurogon(snapshot.freezeDualApp)
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
+                        PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
                     }
                 }
 
@@ -92,6 +96,12 @@ object SystemHooks {
                             .onFailure { Logger.error("热同步 ListAppsManager 免冻白名单失败", it) }
                         runCatching { SystemState.thawWhitelistedFrozenUids(snapshot.whiteAppSet) }
                             .onFailure { Logger.error("解冻免冻白名单应用失败", it) }
+                    }
+                    if (changedKey == PrefsKeys.OOM_PROTECT_SET ||
+                        changedKey == PrefsKeys.WHITE_APP_SET ||
+                        changedKey == "*"
+                    ) {
+                        OomRetentionController.onConfigReloaded(snapshot)
                     }
                     when (changedKey) {
                         PrefsKeys.MESSAGE_APP_SET,
@@ -162,6 +172,8 @@ object SystemHooks {
         BroadcastAndDozeHooks.buildS41AlarmAdjustIdleUntilHook(),
         BroadcastAndDozeHooks.buildS42DeviceIdleConstraintsHook(),
         BroadcastAndDozeHooks.buildS46DeviceIdleWhitelistAppIdsHook(),
+        OomRetentionController.buildS47OomAdjusterHook(classLoader),
+        PostFreezeCompactor.buildS48CachedAppOptimizerInitHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -230,6 +242,9 @@ object SystemHooks {
         try { SystemBinderService.onHotReloading() } catch (_: Throwable) {}
         try { ForegroundState.stop() } catch (_: Throwable) {}
         try { FreezeRejectionTracker.clear() } catch (_: Throwable) {}
+        try { OomRetentionController.onHotReloading() } catch (_: Throwable) {}
+        try { PostFreezeCompactor.onHotReloading() } catch (_: Throwable) {}
+        try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         try { SystemState.onHotReloading() } catch (_: Throwable) {}
         PrefReader.onSystemGroupReloaded = null

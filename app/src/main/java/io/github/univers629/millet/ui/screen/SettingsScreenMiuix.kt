@@ -106,7 +106,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
-import top.yukonga.miuix.kmp.icon.symbol.Lock
 import top.yukonga.miuix.kmp.icon.symbol.Notes
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
@@ -116,6 +115,7 @@ import top.yukonga.miuix.kmp.icon.symbol.RecordingTape
 import top.yukonga.miuix.kmp.icon.symbol.Report
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Save
+import top.yukonga.miuix.kmp.icon.symbol.Security2
 import top.yukonga.miuix.kmp.icon.symbol.Send
 import top.yukonga.miuix.kmp.icon.symbol.Share
 import top.yukonga.miuix.kmp.icon.symbol.Slideshow
@@ -208,6 +208,7 @@ fun SettingsContent(
     val disableScreenOnThaw = prefs.disableScreenOnThaw
     val blockPowerSaveWhitelist = prefs.blockAddPowerSaveWhitelistApps
     val freezeDualApp = prefs.freezeDualApp
+    val postFreezeCompact = prefs.postFreezeCompact
     val isLog = prefs.isLog
     val simplifyLog = prefs.simplifyLog
     val enableDoze = prefs.enableDoze
@@ -376,7 +377,7 @@ fun SettingsContent(
                         ) {
                             FoldablePreferenceSection(
                                 title = "Millet 墓碑冻结全局策略",
-                                summary = "已开启 ${listOf(disableKill, disableCharge, disableScreenOnThaw, blockPowerSaveWhitelist, freezeDualApp).count { it }}/5 项",
+                                summary = "已开启 ${listOf(disableKill, disableCharge, disableScreenOnThaw, blockPowerSaveWhitelist, freezeDualApp, postFreezeCompact).count { it }}/6 项",
                                 icon = XMilletIcons.Snowflake,
                             ) {
                             SwitchPreference(
@@ -460,6 +461,22 @@ fun SettingsContent(
                                 summary = "接管双开空间（用户 999）的冻结，应用策略单独设置；原生包名级名单仍可能共享",
                                 checked = freezeDualApp,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.FREEZE_DUAL_APP, it) }
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Clear),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "冻结后原生内存压缩",
+                                summary = "进程冻结 4 秒后调用系统原生压缩将冷页压入 ZRAM（零轮询）",
+                                checked = postFreezeCompact,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.POST_FREEZE_COMPACT, it) }
                             )
                             }
                             FoldablePreferenceSection(
@@ -602,7 +619,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Lock),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)

@@ -90,14 +90,18 @@ object AnrAndProcessHooks {
             if (appUid <= 0) return@HookSpec
 
             val removed = SystemState.removeCachedProcessRecord(processName, appUid)
+            val targetRecord = expectingRecord ?: removed?.processRecord
+            val pid = if (targetRecord != null) {
+                XReflect.getIntFieldOr(targetRecord, "mPid", "pid")
+            } else {
+                -1
+            }
+            OomRetentionController.onProcessRemoved(appUid, pid)
+            if (pid > 0) {
+                PostFreezeCompactor.onProcessRemoved(pid)
+            }
 
             if (PrefReader.systemPrefs.simplifyLog && !(extracted?.isSystemApp ?: SystemState.isSystemAppUid(appUid))) {
-                val targetRecord = expectingRecord ?: removed?.processRecord
-                val pid = if (targetRecord != null) {
-                    XReflect.getIntFieldOr(targetRecord, "mPid", "pid")
-                } else {
-                    -1
-                }
                 if (pid > 0) {
                     Logger.postIoTask {
                         SystemState.removePidFromFreezeTable(appUid, pid)

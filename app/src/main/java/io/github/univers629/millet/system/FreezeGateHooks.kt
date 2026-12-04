@@ -155,6 +155,9 @@ object FreezeGateHooks {
             // 同步活跃消息应用的深睡网络白名单（纯内存投射）
             BroadcastAndDozeHooks.scheduleMessageDozeSync()
 
+            // Greeze 就绪后同步当前冻结态 UID 的后台 OOM 留存保护（覆盖热重载后已冻结进程）
+            OomRetentionController.onConfigReloaded(PrefReader.systemPrefs)
+
             // 一次性回收旧版本写入的 xmillet_no_restrict_written 及对应系统键；无旧键时直接返回
             ModuleCleanupManager.scheduleLegacyMigration(ctx)
         }
@@ -356,14 +359,18 @@ object FreezeGateHooks {
         },
         after = { param ->
             val prefs = PrefReader.systemPrefs
+            val argUids = (param.args.getOrNull(0) as? IntArray) ?: IntArray(0)
+            val reason = (param.args.getOrNull(3) as? String) ?: "unknown"
+            val accepted = if (param.throwable == null && !param.isSkipped) resolveEffectiveIds(param.result, argUids) else emptyList()
+            if (SystemState.isGreezeReady && accepted.isNotEmpty()) {
+                OomRetentionController.onUidsFrozen(accepted)
+                PostFreezeCompactor.onUidsFrozen(accepted)
+            }
+
             val needLog = prefs.isLog || prefs.simplifyLog
             val needStats = SystemState.isGreezeReady && prefs.freezeStats
             if (!needLog && !needStats) return@HookSpec
 
-            val argUids = (param.args.getOrNull(0) as? IntArray) ?: IntArray(0)
-            val reason = (param.args.getOrNull(3) as? String) ?: "unknown"
-
-            val accepted = if (param.throwable == null && !param.isSkipped) resolveEffectiveIds(param.result, argUids) else emptyList()
             val outerSuccess = finishStats(param, accepted, reason)
             if (needStats) {
                 val actuallyFrozenUids = if (outerSuccess) accepted else emptyList()
@@ -377,10 +384,9 @@ object FreezeGateHooks {
                 val fromWho = (param.args.getOrNull(2) as? Int) ?: 0
                 val flag = (param.args.getOrNull(4) as? Boolean) ?: false
 
-                val effectiveUids = resolveEffectiveIds(param.result, argUids)
-                if (effectiveUids.isEmpty()) return@HookSpec
+                if (accepted.isEmpty()) return@HookSpec
 
-                val labelList = effectiveUids.joinToString(",") { uid ->
+                val labelList = accepted.joinToString(",") { uid ->
                     SystemState.formatAppLabelAndUid(uid)
                 }
 
@@ -489,12 +495,16 @@ object FreezeGateHooks {
         },
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
-            val prefs = PrefReader.systemPrefs
-            if (!prefs.freezeStats) return@HookSpec
             val uid = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
             if (uid < 10000) return@HookSpec
             val reason = (param.args.getOrNull(2) as? String) ?: ""
             val accepted = if (param.result == true && param.throwable == null && !param.isSkipped) listOf(uid) else emptyList()
+            if (accepted.isNotEmpty()) {
+                OomRetentionController.onUidsFrozen(accepted)
+                PostFreezeCompactor.onUidsFrozen(accepted)
+            }
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.freezeStats) return@HookSpec
             if (!finishStats(param, accepted, reason) || accepted.isEmpty()) return@HookSpec
             FreezeStatsRecorder.recordFreeze(
                 uid = uid,
@@ -664,6 +674,10 @@ object FreezeGateHooks {
             if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val reason = param.args.getOrNull(2) as? String ?: return@HookSpec
+            if (param.throwable == null && !param.isSkipped && param.result == true) {
+                OomRetentionController.onUidThawed(uid)
+                PostFreezeCompactor.onUidThawed(uid)
+            }
             recordThawAccounting(param, intArrayOf(uid), reason)
         }
     )
@@ -711,6 +725,13 @@ object FreezeGateHooks {
             if ((param.method as? java.lang.reflect.Method)?.returnType != List::class.java) return@HookSpec
             val uids = param.args.getOrNull(0) as? IntArray ?: return@HookSpec
             val reason = param.args.getOrNull(2) as? String ?: return@HookSpec
+            if (param.throwable == null && !param.isSkipped) {
+                val thawed = resolveEffectiveIds(param.result, uids)
+                if (thawed.isNotEmpty()) {
+                    OomRetentionController.onUidsThawed(thawed)
+                    PostFreezeCompactor.onUidsThawed(thawed)
+                }
+            }
             recordThawAccounting(param, uids, reason)
         }
     )
@@ -742,6 +763,10 @@ object FreezeGateHooks {
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val reason = param.args.getOrNull(1) as? String ?: "-"
             val success = param.throwable == null && !param.isSkipped
+            if (success && uid >= 10000) {
+                OomRetentionController.onUidThawed(uid)
+                PostFreezeCompactor.onUidThawed(uid)
+            }
             finishStats(param, if (success) listOf(uid) else emptyList(), reason)
             if (success && SystemState.isGreezeReady && PrefReader.systemPrefs.freezeStats) {
                 FreezeStatsRecorder.recordThaw(uid, reason)
@@ -822,12 +847,27 @@ object FreezeGateHooks {
             }
         },
         after = { param ->
-            val identities = freezePidInvocations.remove(param) ?: return@HookSpec
+            val identities = freezePidInvocations.remove(param)
             if (!SystemState.isGreezeReady) return@HookSpec
-            val prefs = PrefReader.systemPrefs
-            if (!prefs.freezeStats) return@HookSpec
             val argPids = (param.args.getOrNull(0) as? IntArray)?.takeIf { it.isNotEmpty() } ?: return@HookSpec
-            val frozenPids = resolveEffectiveIds(param.result, argPids)
+            val frozenPids = if (param.throwable == null && !param.isSkipped) {
+                resolveEffectiveIds(param.result, argPids)
+            } else {
+                emptyList()
+            }
+            if (frozenPids.isNotEmpty()) {
+                val uidsForMaintenance = if (identities != null) {
+                    acceptedFreezeUids(identities, frozenPids, ::readPidIdentity)
+                } else {
+                    frozenPids.mapNotNull { pid -> uidForPid(pid).takeIf { it >= 10000 } }.distinct()
+                }
+                if (uidsForMaintenance.isNotEmpty()) {
+                    OomRetentionController.onUidsFrozen(uidsForMaintenance)
+                }
+                PostFreezeCompactor.onPidsFrozen(frozenPids)
+            }
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.freezeStats || identities == null) return@HookSpec
             val reason = param.args.getOrNull(3) as? String ?: return@HookSpec
             val uids = if (param.throwable == null && !param.isSkipped)
                 acceptedFreezeUids(identities, frozenPids, ::readPidIdentity) else emptyList()
@@ -1028,7 +1068,7 @@ object FreezeGateHooks {
         targetClass = CLASS_GREEZE_SERVICE,
         methodName = "thawAll",
         paramTypes = listOf(String::class.java),
-        mode = HookMode.BEFORE,
+        mode = HookMode.BEFORE_AND_AFTER,
         before = { param ->
             if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
             if (!SystemState.isGreezeReady || SystemState.greezeService == null) return@HookSpec
@@ -1045,6 +1085,12 @@ object FreezeGateHooks {
             val label = if (chargeThaw) "禁止插电解冻" else "禁止亮屏解冻"
             if (prefs.isLog) Logger.warn("--系统[解冻uid]:$label(thawAll),拒绝[$reason]全量解冻")
             thawProtectedUidsAsync(reason, prefs)
+        },
+        after = { param ->
+            if (!param.isSkipped && param.throwable == null && param.result == true) {
+                OomRetentionController.onAllThawed()
+                PostFreezeCompactor.onAllThawed()
+            }
         }
     )
 

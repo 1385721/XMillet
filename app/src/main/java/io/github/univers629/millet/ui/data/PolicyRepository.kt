@@ -2,6 +2,8 @@ package io.github.univers629.millet.ui.data
 
 import android.content.SharedPreferences
 import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.OomProtectLevel
+import io.github.univers629.millet.core.OomRetentionPolicy
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
@@ -166,6 +168,21 @@ class PolicyRepository(
         }
         if (updates.isEmpty()) return
         writer.putStringSets(updates, flag.key)
+        _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
+    }
+
+    /**
+     * 设置单应用实例的冻结态后台 OOM 留存档位（关闭 / 适中 500 / 强留存 200）。
+     */
+    fun setOomProtectLevel(
+        packageName: String,
+        uid: Int,
+        level: OomProtectLevel,
+    ) {
+        val current = PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)
+        val updated = OomRetentionPolicy.updateEntry(current, packageName, uid, level)
+        if (updated == current) return
+        writer.putStringSets(mapOf(PrefsKeys.OOM_PROTECT_SET to updated), PrefsKeys.OOM_PROTECT_SET)
         _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
     }
 

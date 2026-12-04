@@ -41,7 +41,10 @@ object PrefsKeys {
     const val FREEZE_STATS = "freezeStats"
     const val FREEZE_DUAL_APP = "freezeDualApp"
 
-    // 2. 七个 Set<String> 策略目标集合：主用户包名或双开包名#999
+    /** 冻结后触发系统原生内存压缩（事件驱动、单 PID 10 分钟冷却、全局 5 秒限速）。 */
+    const val POST_FREEZE_COMPACT = "postFreezeCompact"
+
+    // 2. 应用策略目标集合：主用户包名或双开包名#999
     const val WHITE_APP_SET = "whiteAppSet"
     const val MESSAGE_APP_SET = "messageAppSet"
     const val FORCE_FREEZE_SET = "forceFreezeSet"
@@ -54,6 +57,11 @@ object PrefsKeys {
      * 不再命中放行表，冻结会一直保持到用户主动打开应用。
      */
     const val IGNORE_NETWORK_WAKE_SET = "ignoreNetworkWakeSet"
+
+    /**
+     * 冻结态后台 OOM 优先级留存映射集合，条目格式 `<policyTarget>=<adj>`（如 `com.tencent.mm=500`）。
+     */
+    const val OOM_PROTECT_SET = "oomProtectSet"
 
     // 3. 两个 String 日志配置项
     const val LOG_TYPE = "logType"
@@ -80,6 +88,7 @@ object PrefsKeys {
         DISABLE_MOTION_LISTENER,
         FREEZE_STATS,
         FREEZE_DUAL_APP,
+        POST_FREEZE_COMPACT,
         WHITE_APP_SET,
         MESSAGE_APP_SET,
         FORCE_FREEZE_SET,
@@ -87,6 +96,7 @@ object PrefsKeys {
         FORBID_SYNC_BINDER_SET,
         NOT_FREEZE_WHEN_HAS_FGS_SET,
         IGNORE_NETWORK_WAKE_SET,
+        OOM_PROTECT_SET,
         LOG_TYPE,
         LOG_LEVEL
     )
@@ -113,6 +123,7 @@ object PrefsDefaults {
     const val DISABLE_MOTION_LISTENER = true
     const val FREEZE_STATS = true
     const val FREEZE_DUAL_APP = true
+    const val POST_FREEZE_COMPACT = false
 
     // Set<String> 默认值（保持 LinkedHashSet 顺序语义）
     val WHITE_APP_SET: Set<String> = emptySet()
@@ -122,6 +133,7 @@ object PrefsDefaults {
     val FORBID_SYNC_BINDER_SET: Set<String> = emptySet()
     val NOT_FREEZE_WHEN_HAS_FGS_SET: Set<String> = emptySet()
     val IGNORE_NETWORK_WAKE_SET: Set<String> = emptySet()
+    val OOM_PROTECT_SET: Set<String> = emptySet()
 
     // String 默认值
     const val LOG_TYPE = "xposed"
@@ -147,6 +159,7 @@ object PrefsDefaults {
         PrefsKeys.DISABLE_MOTION_LISTENER -> DISABLE_MOTION_LISTENER
         PrefsKeys.FREEZE_STATS -> FREEZE_STATS
         PrefsKeys.FREEZE_DUAL_APP -> FREEZE_DUAL_APP
+        PrefsKeys.POST_FREEZE_COMPACT -> POST_FREEZE_COMPACT
         else -> false
     }
 
@@ -177,7 +190,8 @@ enum class PrefGroup(val keys: Set<String>) {
             PrefsKeys.BATTERY_CHANGE_OBSERVE,
             PrefsKeys.LOG_TO_LOCAL,
             PrefsKeys.FREEZE_STATS,
-            PrefsKeys.FREEZE_DUAL_APP
+            PrefsKeys.FREEZE_DUAL_APP,
+            PrefsKeys.POST_FREEZE_COMPACT
         )
     ),
     DOZE_FLAGS(
@@ -196,7 +210,8 @@ enum class PrefGroup(val keys: Set<String>) {
             PrefsKeys.BLOCK_THAW_SET,
             PrefsKeys.FORBID_SYNC_BINDER_SET,
             PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET,
-            PrefsKeys.IGNORE_NETWORK_WAKE_SET
+            PrefsKeys.IGNORE_NETWORK_WAKE_SET,
+            PrefsKeys.OOM_PROTECT_SET
         )
     ),
     LOG_CONFIG(
@@ -217,7 +232,7 @@ enum class PrefGroup(val keys: Set<String>) {
  * 不可变配置快照（对应原模块 FreezeWhitelist / MemData）。
  */
 data class PrefsSnapshot(
-    // 7 个 Millet 布尔开关
+    // Millet 布尔开关
     val isLog: Boolean = PrefsDefaults.IS_LOG,
     val simplifyLog: Boolean = PrefsDefaults.SIMPLIFY_LOG,
     val disableKill: Boolean = PrefsDefaults.DISABLE_KILL,
@@ -230,6 +245,7 @@ data class PrefsSnapshot(
     val logToLocal: Boolean = PrefsDefaults.LOG_TO_LOCAL,
     val freezeStats: Boolean = PrefsDefaults.FREEZE_STATS,
     val freezeDualApp: Boolean = PrefsDefaults.FREEZE_DUAL_APP,
+    val postFreezeCompact: Boolean = PrefsDefaults.POST_FREEZE_COMPACT,
 
     // 4 个 Doze 布尔开关
     val dozeLog: Boolean = PrefsDefaults.DOZE_LOG,
@@ -237,7 +253,7 @@ data class PrefsSnapshot(
     val skipStateCheck: Boolean = PrefsDefaults.SKIP_STATE_CHECK,
     val disableMotionListener: Boolean = PrefsDefaults.DISABLE_MOTION_LISTENER,
 
-    // 7 个应用策略集合；无后缀条目仅属于主用户
+    // 应用策略集合；无后缀条目仅属于主用户
     val whiteAppSet: Set<String> = PrefsDefaults.WHITE_APP_SET,
     val messageAppSet: Set<String> = PrefsDefaults.MESSAGE_APP_SET,
     val forceFreezeSet: Set<String> = PrefsDefaults.FORCE_FREEZE_SET,
@@ -245,8 +261,12 @@ data class PrefsSnapshot(
     val forbidSyncBinderSet: Set<String> = PrefsDefaults.FORBID_SYNC_BINDER_SET,
     val notFreezeWhenHasFgsSet: Set<String> = PrefsDefaults.NOT_FREEZE_WHEN_HAS_FGS_SET,
     val ignoreNetworkWakeSet: Set<String> = PrefsDefaults.IGNORE_NETWORK_WAKE_SET,
+    val oomProtectSet: Set<String> = PrefsDefaults.OOM_PROTECT_SET,
 
     // 2 个日志属性
     val logType: String = PrefsDefaults.LOG_TYPE,
     val logLevel: String = PrefsDefaults.LOG_LEVEL
-)
+) {
+    /** 由 [oomProtectSet] 预解析的 `policyTarget -> adj` 映射表，供热路径与 UI 直接 O(1) 查询。 */
+    val oomProtectMap: Map<String, Int> = OomRetentionPolicy.parseMap(oomProtectSet)
+}

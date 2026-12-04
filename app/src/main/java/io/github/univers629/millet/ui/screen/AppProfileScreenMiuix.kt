@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.core.FreezeModeLabels
+import io.github.univers629.millet.core.OomProtectLevel
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ui.component.AppFreezeDiagnosisSheetMiuix
 import io.github.univers629.millet.ui.component.AppIconImage
@@ -83,6 +84,7 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
 import top.yukonga.miuix.kmp.icon.symbol.Blocklist
@@ -92,6 +94,7 @@ import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
 import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
 import top.yukonga.miuix.kmp.icon.symbol.Movie
+import top.yukonga.miuix.kmp.icon.symbol.RecentTasks
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -137,6 +140,7 @@ fun AppProfileRoute(
         onSetWhiteList = vm::setWhiteList,
         onSetMessageApp = vm::setMessageApp,
         onSetNotFreezeWhenHasFgs = vm::setNotFreezeWhenHasFgs,
+        onSetOomProtectLevel = vm::setOomProtectLevel,
         onSetForceFreeze = vm::setForceFreeze,
         onSetBlockThaw = vm::setBlockThaw,
         onSetForbidSyncBinder = vm::setForbidSyncBinder,
@@ -153,6 +157,7 @@ fun AppProfileContent(
     onSetWhiteList: (Boolean) -> Unit,
     onSetMessageApp: (Boolean) -> Unit,
     onSetNotFreezeWhenHasFgs: (Boolean) -> Unit,
+    onSetOomProtectLevel: (OomProtectLevel) -> Unit = {},
     onSetForceFreeze: (Boolean) -> Unit,
     onSetBlockThaw: (Boolean) -> Unit,
     onSetForbidSyncBinder: (Boolean) -> Unit,
@@ -670,6 +675,36 @@ fun AppProfileContent(
                             summary = "当 Aurogon 检测到活跃 ForegroundService 时阻止冻结（与免冻结白名单、强制冻结互斥）",
                             checked = inNotFreezeFgs,
                             onCheckedChange = onSetNotFreezeWhenHasFgs
+                        )
+                        val oomLevel = uiState.oomProtectLevel
+                        val oomSummary = when {
+                            inWhite -> "当前已加入免冻结白名单，此项仅在应用处于冻结态时生效"
+                            oomLevel == OomProtectLevel.OFF ->
+                                "冻结后保持系统原生优先级；切回后台易被 LMKD 查杀重载时可开启"
+                            !uiState.postFreezeCompactEnabled ->
+                                "冻结期间压低 OOM 优先级防止被 LMKD 查杀，解冻或进前台自动恢复（建议在设置中开启「冻结后原生内存压缩」）"
+                            else ->
+                                "冻结期间压低 OOM 优先级防止被 LMKD 查杀，解冻或进前台自动恢复"
+                        }
+                        GlassDropdownPreference(
+                            backdrop = backdrop,
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.RecentTasks),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "后台留存（OOM 保护）",
+                            summary = oomSummary,
+                            items = OomProtectLevel.entries.map { it.label },
+                            selectedIndex = oomLevel.ordinal,
+                            onSelectedIndexChange = { index ->
+                                onSetOomProtectLevel(OomProtectLevel.fromIndex(index))
+                            }
                         )
                     }
 

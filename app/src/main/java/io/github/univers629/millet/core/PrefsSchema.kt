@@ -50,10 +50,12 @@ object PrefsSchema {
             PrefsKeys.IGNORE_NETWORK_WAKE_SET to raw.ignoreNetworkWakeSet,
         )
         val (cleanSets, setsModified) = PolicyRules.sanitizePolicySets(rawSets)
+        val cleanOomProtect = OomRetentionPolicy.sanitizeEntries(raw.oomProtectSet)
+        val oomModified = cleanOomProtect != raw.oomProtectSet
         val cleanLogType = normalizeLogType(raw.logType)
         val cleanLogLevel = normalizeLogLevel(raw.logLevel)
         val logModified = cleanLogType != raw.logType || cleanLogLevel != raw.logLevel
-        if (!setsModified && !logModified) {
+        if (!setsModified && !oomModified && !logModified) {
             return SanitizeResult(raw, modified = false)
         }
         val cleaned = raw.copy(
@@ -64,6 +66,7 @@ object PrefsSchema {
             forbidSyncBinderSet = cleanSets.getValue(PrefsKeys.FORBID_SYNC_BINDER_SET),
             notFreezeWhenHasFgsSet = cleanSets.getValue(PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
             ignoreNetworkWakeSet = cleanSets.getValue(PrefsKeys.IGNORE_NETWORK_WAKE_SET),
+            oomProtectSet = cleanOomProtect,
             logType = cleanLogType,
             logLevel = cleanLogLevel,
         )

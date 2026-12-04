@@ -51,6 +51,8 @@ import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.AppSettings
+import top.yukonga.miuix.kmp.icon.symbol.Desktop
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.HomeScreen
 import top.yukonga.miuix.kmp.icon.symbol.Notes
@@ -137,7 +139,7 @@ enum class BottomBarDestination(
 ) {
     Home(
         "主页",
-        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Regular),
+        MiuixIcons.Symbol.Desktop.toImageVector(weight = SymbolWeights.Regular),
         MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Demibold),
     ),
     Processes(
@@ -153,7 +155,7 @@ enum class BottomBarDestination(
     Settings(
         "设置",
         MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.AppSettings.toImageVector(weight = SymbolWeights.Demibold),
     );
 
     fun icon(selected: Boolean): ImageVector = if (selected) iconFill else iconOutline

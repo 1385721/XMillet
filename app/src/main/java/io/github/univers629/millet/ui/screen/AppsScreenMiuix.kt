@@ -104,13 +104,15 @@ data class InstalledAppUiModel(
     val inCloudDozeWhite: Boolean = false,
     val inCloudFrozenWhite: Boolean = false,
     val inCloudLaunchAllow: Boolean = false,
+    /** 冻结态后台 OOM 优先级留存目标值（`500` / `200`），未开启时为 null。 */
+    val oomProtectAdj: Int? = null,
 ) {
     val isDualApp: Boolean
         get() = io.github.univers629.millet.core.AppUidUtils.isDualAppUid(uid)
 
     val hasAnyConfig: Boolean
         get() = inWhiteSet || inMessageSet || inForceFreezeSet || inBlockThawSet ||
-            inForbidSyncSet || inNotFreezeFgsSet || inBatteryWhiteSet
+            inForbidSyncSet || inNotFreezeFgsSet || inBatteryWhiteSet || oomProtectAdj != null
 }
 
 /**
@@ -501,6 +503,14 @@ private fun AppItemCardMiuix(
                     if (app.inNotFreezeFgsSet) {
                         StatusTagMiuix(
                             label = "FGS免冻",
+                            backgroundColor = Color.Transparent,
+                            contentColor = colorScheme.primary,
+                            borderColor = colorScheme.primary
+                        )
+                    }
+                    app.oomProtectAdj?.let { adj ->
+                        StatusTagMiuix(
+                            label = "留存 $adj",
                             backgroundColor = Color.Transparent,
                             contentColor = colorScheme.primary,
                             borderColor = colorScheme.primary

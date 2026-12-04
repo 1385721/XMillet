@@ -886,6 +886,35 @@ object SystemState {
         }
     }
 
+    /**
+     * 获取指定 UID 当前已缓存的全部存活进程快照（用于冻结态 OOM 护命与冻结后内存压缩，零 AMS 锁竞争）。
+     */
+    fun getCachedProcessesForUid(uid: Int): List<CachedProcessState> {
+        if (uid <= 0 || processCacheByName.isEmpty()) return emptyList()
+        val result = ArrayList<CachedProcessState>(2)
+        for (byUid in processCacheByName.values) {
+            val state = byUid[uid]
+            if (state != null) {
+                result.add(state)
+            }
+        }
+        return result
+    }
+
+    /**
+     * 按 PID 反查已缓存的进程快照（用于 S23 进程级冻结后精准定位 ProcessRecord）。
+     */
+    fun findCachedProcessByPid(pid: Int): CachedProcessState? {
+        if (pid <= 0 || processCacheByName.isEmpty()) return null
+        for (byUid in processCacheByName.values) {
+            for (state in byUid.values) {
+                val recordPid = XReflect.getIntFieldOr(state.processRecord, "mPid", "pid")
+                if (recordPid == pid) return state
+            }
+        }
+        return null
+    }
+
     // ==================== 5. PID 冻结状态记账表（供 S16/S17/S18 simplifyLog 使用） ====================
 
     data class UidPidFreezeRecord(

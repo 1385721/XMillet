@@ -124,6 +124,15 @@ object PrefReader {
                     updated
                 )
             }
+            if (changedKey == PrefsKeys.POST_FREEZE_COMPACT ||
+                prev.postFreezeCompact != updated.postFreezeCompact
+            ) {
+                dispatchSystemReloadCallback(
+                    PrefsKeys.POST_FREEZE_COMPACT,
+                    PrefGroup.MILLET_FLAGS,
+                    updated
+                )
+            }
         }
         if (group == null || group == PrefGroup.DOZE_FLAGS) {
             if (changedKey == PrefsKeys.ENABLE_DOZE || prev.enableDoze != updated.enableDoze) {
@@ -147,6 +156,11 @@ object PrefReader {
                 prev.ignoreNetworkWakeSet != updated.ignoreNetworkWakeSet
             ) {
                 dispatchSystemReloadCallback(PrefsKeys.IGNORE_NETWORK_WAKE_SET, PrefGroup.APP_SETS, updated)
+            }
+            if (changedKey == PrefsKeys.OOM_PROTECT_SET ||
+                prev.oomProtectSet != updated.oomProtectSet
+            ) {
+                dispatchSystemReloadCallback(PrefsKeys.OOM_PROTECT_SET, PrefGroup.APP_SETS, updated)
             }
         }
     }
@@ -227,9 +241,11 @@ object PrefReader {
                 "blockCloudDoze=${snapshot.blockCloudDozeWhitelist}, " +
                 "blockCloudFrozen=${snapshot.blockCloudFrozenWhitelist}, " +
                 "freezeStats=${snapshot.freezeStats}, freezeDualApp=${snapshot.freezeDualApp}, " +
+                "postFreezeCompact=${snapshot.postFreezeCompact}, " +
                 "enableDoze=${snapshot.enableDoze}, " +
                 "whiteAppSet=${snapshot.whiteAppSet.size}, " +
-                "messageAppSet=${snapshot.messageAppSet.size}, ignoreNetworkWake=${snapshot.ignoreNetworkWakeSet.size}"
+                "messageAppSet=${snapshot.messageAppSet.size}, ignoreNetworkWake=${snapshot.ignoreNetworkWakeSet.size}, " +
+                "oomProtect=${snapshot.oomProtectSet.size}"
         )
     }
 
@@ -286,7 +302,8 @@ object PrefReader {
                 batteryChangeObserve = getBooleanOrDefault(raw, PrefsKeys.BATTERY_CHANGE_OBSERVE),
                 logToLocal = getBooleanOrDefault(raw, PrefsKeys.LOG_TO_LOCAL),
                 freezeStats = getBooleanOrDefault(raw, PrefsKeys.FREEZE_STATS),
-                freezeDualApp = getBooleanOrDefault(raw, PrefsKeys.FREEZE_DUAL_APP)
+                freezeDualApp = getBooleanOrDefault(raw, PrefsKeys.FREEZE_DUAL_APP),
+                postFreezeCompact = getBooleanOrDefault(raw, PrefsKeys.POST_FREEZE_COMPACT)
             )
 
             PrefGroup.DOZE_FLAGS -> base.copy(
@@ -305,6 +322,7 @@ object PrefReader {
                     forbidSyncBinderSet = getStringSetOrDefault(raw, PrefsKeys.FORBID_SYNC_BINDER_SET),
                     notFreezeWhenHasFgsSet = getStringSetOrDefault(raw, PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
                     ignoreNetworkWakeSet = getStringSetOrDefault(raw, PrefsKeys.IGNORE_NETWORK_WAKE_SET),
+                    oomProtectSet = getStringSetOrDefault(raw, PrefsKeys.OOM_PROTECT_SET),
                 )
             ).snapshot
 
@@ -322,6 +340,9 @@ object PrefReader {
     private fun getStringSetOrDefault(raw: Map<String, Any?>, key: String): Set<String> {
         val value = raw[key]
         if (value is Collection<*>) {
+            if (key == PrefsKeys.OOM_PROTECT_SET) {
+                return OomRetentionPolicy.sanitizeEntries(value.mapNotNull { it as? String })
+            }
             val result = LinkedHashSet<String>()
             for (item in value) {
                 if (item is String && AppUidUtils.validPolicyTarget(item)) {
@@ -384,6 +405,7 @@ object PrefReader {
                 putStringSet(PrefsKeys.FORBID_SYNC_BINDER_SET, cleaned.forbidSyncBinderSet)
                 putStringSet(PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET, cleaned.notFreezeWhenHasFgsSet)
                 putStringSet(PrefsKeys.IGNORE_NETWORK_WAKE_SET, cleaned.ignoreNetworkWakeSet)
+                putStringSet(PrefsKeys.OOM_PROTECT_SET, cleaned.oomProtectSet)
                 putString(PrefsKeys.LOG_TYPE, cleaned.logType)
                 putString(PrefsKeys.LOG_LEVEL, cleaned.logLevel)
             }
@@ -403,6 +425,9 @@ object PrefReader {
     fun readUiStringSet(prefs: SharedPreferences, key: String): LinkedHashSet<String> {
         val defaultSet = PrefsDefaults.stringSetDefault(key)
         val stored = prefs.getStringSet(key, defaultSet) ?: defaultSet
+        if (key == PrefsKeys.OOM_PROTECT_SET) {
+            return OomRetentionPolicy.sanitizeEntries(stored)
+        }
         val copy = LinkedHashSet<String>()
         for (item in stored) {
             if (AppUidUtils.validPolicyTarget(item)) {
@@ -422,6 +447,19 @@ object PrefReader {
             cleanCopy.add(target)
         }
         return cleanCopy
+    }
+
+    fun sanitizeStringSetForKey(key: String, values: Set<String>): LinkedHashSet<String> {
+        if (key == PrefsKeys.OOM_PROTECT_SET) {
+            val cleanCopy = LinkedHashSet<String>()
+            for (entry in values) {
+                val (target, adj) = OomRetentionPolicy.parseEntry(entry)
+                    ?: throw IllegalArgumentException("Invalid OOM protect entry: $entry")
+                cleanCopy.add("$target=$adj")
+            }
+            return OomRetentionPolicy.sanitizeEntries(cleanCopy)
+        }
+        return sanitizeStringSet(values)
     }
 
     /** UI 侧通过 [PrefReader] 完成一次本地落盘后的轻量监听（仅 App 进程内使用）。 */
@@ -447,6 +485,7 @@ object PrefReader {
         logToLocal = readUiBoolean(prefs, PrefsKeys.LOG_TO_LOCAL),
         freezeStats = readUiBoolean(prefs, PrefsKeys.FREEZE_STATS),
         freezeDualApp = readUiBoolean(prefs, PrefsKeys.FREEZE_DUAL_APP),
+        postFreezeCompact = readUiBoolean(prefs, PrefsKeys.POST_FREEZE_COMPACT),
         dozeLog = readUiBoolean(prefs, PrefsKeys.DOZE_LOG),
         enableDoze = readUiBoolean(prefs, PrefsKeys.ENABLE_DOZE),
         skipStateCheck = readUiBoolean(prefs, PrefsKeys.SKIP_STATE_CHECK),
@@ -458,6 +497,7 @@ object PrefReader {
         forbidSyncBinderSet = readUiStringSet(prefs, PrefsKeys.FORBID_SYNC_BINDER_SET),
         notFreezeWhenHasFgsSet = readUiStringSet(prefs, PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
         ignoreNetworkWakeSet = readUiStringSet(prefs, PrefsKeys.IGNORE_NETWORK_WAKE_SET),
+        oomProtectSet = readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET),
         logType = prefs.getString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE) ?: PrefsDefaults.LOG_TYPE,
         logLevel = prefs.getString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL) ?: PrefsDefaults.LOG_LEVEL,
     )
@@ -504,7 +544,7 @@ object PrefReader {
      * UI 侧写入包名集合配置，同步远程配置并触发一次跨进程热重载。
      */
     fun putStringSetAndNotify(prefs: SharedPreferences, key: String, values: Set<String>) =
-        writeKeysAndNotify(prefs, setOf(key), key) { putStringSet(key, sanitizeStringSet(values)) }
+        writeKeysAndNotify(prefs, setOf(key), key) { putStringSet(key, sanitizeStringSetForKey(key, values)) }
 
     /**
      * UI 侧在单次事务中批量更新多个应用集合，并只发一次远程同步与热重载通知。
@@ -517,7 +557,7 @@ object PrefReader {
         if (updates.isEmpty()) return
         writeKeysAndNotify(prefs, updates.keys, notifyKey) {
             for ((key, values) in updates) {
-                putStringSet(key, sanitizeStringSet(values))
+                putStringSet(key, sanitizeStringSetForKey(key, values))
             }
         }
     }

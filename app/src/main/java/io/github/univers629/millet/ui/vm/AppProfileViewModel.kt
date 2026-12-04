@@ -10,6 +10,8 @@ import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BatteryPolicyHelper
 import io.github.univers629.millet.core.HookDecisions
+import io.github.univers629.millet.core.OomProtectLevel
+import io.github.univers629.millet.core.OomRetentionPolicy
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
@@ -141,6 +143,8 @@ data class AppProfileUiState(
     val inForbidSync: Boolean = false,
     val inNotFreezeFgs: Boolean = false,
     val inIgnoreNetworkWake: Boolean = false,
+    val oomProtectLevel: OomProtectLevel = OomProtectLevel.OFF,
+    val postFreezeCompactEnabled: Boolean = false,
     val appProcesses: List<RootHelper.ProcessRawEntry> = emptyList(),
     val isScanningProcesses: Boolean = false,
     val processSnapshotUnavailable: Boolean = false,
@@ -319,6 +323,10 @@ class AppProfileViewModel(
         policyRepo.toggleAppPolicy(packageName, uid, PolicyFlag.NOT_FREEZE_FGS, checked)
     }
 
+    fun setOomProtectLevel(level: OomProtectLevel) {
+        policyRepo.setOomProtectLevel(packageName, uid, level)
+    }
+
     fun setForceFreeze(checked: Boolean) {
         policyRepo.toggleAppPolicy(packageName, uid, PolicyFlag.FORCE_FREEZE, checked)
     }
@@ -422,6 +430,10 @@ class AppProfileViewModel(
             inForbidSync = AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, packageName, uid),
             inNotFreezeFgs = AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, packageName, uid),
             inIgnoreNetworkWake = AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid),
+            oomProtectLevel = OomProtectLevel.fromAdj(
+                OomRetentionPolicy.resolveTargetAdj(prefs.oomProtectMap, packageName, uid)
+            ),
+            postFreezeCompactEnabled = prefs.postFreezeCompact,
             appProcesses = local.appProcesses,
             isScanningProcesses = local.isScanningProcesses,
             processSnapshotUnavailable = local.processSnapshotUnavailable,

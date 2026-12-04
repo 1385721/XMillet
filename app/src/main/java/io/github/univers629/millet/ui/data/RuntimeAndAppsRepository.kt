@@ -66,7 +66,8 @@ interface RuntimeEnvironmentSource {
     suspend fun readBatteryUnrestrictedPackages(): Set<String>
     suspend fun thawAllFrozenUids(): Int
     suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport? = null
-    suspend fun scanConflictEnvironment(): ConflictReport = ConflictReport.EMPTY
+    suspend fun scanConflictEnvironment(allowRootPrompt: Boolean = false): ConflictReport =
+        ConflictReport.EMPTY
     suspend fun refreshFrameworkState() = Unit
     suspend fun isPowerKeeperSilentWakeEligible(): Boolean = false
     suspend fun wakePowerKeeperIfEnabled(): Int? = null
@@ -259,9 +260,9 @@ internal class AndroidRuntimeEnvironmentSource(
             PowerKeeperBinderClient.queryKernelFreezerReport()
         }
 
-    override suspend fun scanConflictEnvironment(): ConflictReport =
+    override suspend fun scanConflictEnvironment(allowRootPrompt: Boolean): ConflictReport =
         withContext(ioDispatcher) {
-            ConflictEnvironmentDetector.scan(appContext)
+            ConflictEnvironmentDetector.scan(appContext, allowRootPrompt = allowRootPrompt)
         }
 
     override suspend fun refreshFrameworkState() {
@@ -559,7 +560,9 @@ class RuntimeAndAppsRepository(
                     if (force || !hasScannedConflicts) {
                         _isKernelProbingFlow.value = true
                         try {
-                            runCatching { environmentSource.scanConflictEnvironment() }
+                            runCatching {
+                                environmentSource.scanConflictEnvironment(allowRootPrompt = false)
+                            }
                                 .onSuccess {
                                     _conflictReportFlow.value = it
                                     hasScannedConflicts = true
@@ -590,7 +593,8 @@ class RuntimeAndAppsRepository(
                 }
                 if (force || !hasScannedConflicts) {
                     try {
-                        _conflictReportFlow.value = environmentSource.scanConflictEnvironment()
+                        _conflictReportFlow.value =
+                            environmentSource.scanConflictEnvironment(allowRootPrompt = force)
                         hasScannedConflicts = true
                     } catch (c: CancellationException) {
                         throw c

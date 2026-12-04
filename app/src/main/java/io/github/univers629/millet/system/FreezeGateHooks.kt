@@ -677,6 +677,9 @@ object FreezeGateHooks {
             if (param.throwable == null && !param.isSkipped && param.result == true) {
                 OomRetentionController.onUidThawed(uid)
                 PostFreezeCompactor.onUidThawed(uid)
+                // 冻结期间被延后的 Alarm / Job / 自动同步随解冻立即交回系统调度
+                FrozenAlarmDeferral.onUidThawed(uid)
+                FrozenJobAndSyncDeferral.onUidThawed(uid)
             }
             recordThawAccounting(param, intArrayOf(uid), reason)
         }
@@ -730,6 +733,8 @@ object FreezeGateHooks {
                 if (thawed.isNotEmpty()) {
                     OomRetentionController.onUidsThawed(thawed)
                     PostFreezeCompactor.onUidsThawed(thawed)
+                    FrozenAlarmDeferral.onUidsThawed(thawed)
+                    FrozenJobAndSyncDeferral.onUidsThawed(thawed)
                 }
             }
             recordThawAccounting(param, uids, reason)
@@ -766,6 +771,8 @@ object FreezeGateHooks {
             if (success && uid >= 10000) {
                 OomRetentionController.onUidThawed(uid)
                 PostFreezeCompactor.onUidThawed(uid)
+                FrozenAlarmDeferral.onUidThawed(uid)
+                FrozenJobAndSyncDeferral.onUidThawed(uid)
             }
             finishStats(param, if (success) listOf(uid) else emptyList(), reason)
             if (success && SystemState.isGreezeReady && PrefReader.systemPrefs.freezeStats) {
@@ -1090,6 +1097,8 @@ object FreezeGateHooks {
             if (!param.isSkipped && param.throwable == null && param.result == true) {
                 OomRetentionController.onAllThawed()
                 PostFreezeCompactor.onAllThawed()
+                FrozenAlarmDeferral.onAllThawed()
+                FrozenJobAndSyncDeferral.onAllThawed()
             }
         }
     )

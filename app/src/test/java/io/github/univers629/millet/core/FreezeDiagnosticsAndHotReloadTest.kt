@@ -295,4 +295,56 @@ class FreezeDiagnosticsAndHotReloadTest {
             UidPackageCache.clear()
         }
     }
+
+    @Test
+    fun conflictDetector_ignoresFreezerDisabledOrUnscopedInLsposed() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf(
+                "nep.timeline.cfreezer",
+                "cn.myflv.noactive",
+                "io.github.jark006.freezeit",
+            ),
+            rootModules = emptyList(),
+            lsposedModules = mapOf(
+                // 模块管理器里停用：APK 仍 enabled，但已不参与注入
+                "nep.timeline.cfreezer" to LsposedModuleState(enabled = false, scope = setOf("system")),
+                // 模块仍启用但被移出 system 作用域：也不会接管冻结
+                "cn.myflv.noactive" to LsposedModuleState(
+                    enabled = true,
+                    scope = setOf("com.android.settings"),
+                ),
+            ),
+        )
+        assertTrue(report.items.none { it.id == "app_nep.timeline.cfreezer" })
+        assertTrue(report.items.none { it.id == "app_cn.myflv.noactive" })
+        // Freezeit 是独立守护进程而非 LSPosed 模块，没有状态数据时保持原有判定
+        assertTrue(report.items.any { it.id == "app_io.github.jark006.freezeit" })
+    }
+
+    @Test
+    fun conflictDetector_keepsFreezerThatStillHooksSystemServer() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf("cn.myflv.noactive"),
+            rootModules = emptyList(),
+            lsposedModules = mapOf(
+                "cn.myflv.noactive" to LsposedModuleState(enabled = true, scope = setOf("system")),
+            ),
+        )
+        val item = report.items.first { it.id == "app_cn.myflv.noactive" }
+        assertEquals(ConflictSeverity.WARNING, item.severity)
+        assertTrue(item.detail.contains("GreezeHook"))
+    }
+
+    @Test
+    fun conflictDetector_withoutLsposedDataKeepsInstalledFreezerAsWarning() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf("cn.myflv.noactive"),
+            rootModules = emptyList(),
+            lsposedModules = null,
+        )
+        assertTrue(report.items.any { it.id == "app_cn.myflv.noactive" })
+    }
 }

@@ -209,6 +209,10 @@ fun SettingsContent(
     val blockPowerSaveWhitelist = prefs.blockAddPowerSaveWhitelistApps
     val freezeDualApp = prefs.freezeDualApp
     val postFreezeCompact = prefs.postFreezeCompact
+    val strictFrozenBroadcast = prefs.strictFrozenBroadcast
+    val blockBgServiceWake = prefs.blockBgServiceWake
+    val deferFrozenAlarm = prefs.deferFrozenAlarm
+    val deferFrozenJobSync = prefs.deferFrozenJobSync
     val isLog = prefs.isLog
     val simplifyLog = prefs.simplifyLog
     val enableDoze = prefs.enableDoze
@@ -377,7 +381,17 @@ fun SettingsContent(
                         ) {
                             FoldablePreferenceSection(
                                 title = "Millet 墓碑冻结全局策略",
-                                summary = "已开启 ${listOf(disableKill, disableCharge, disableScreenOnThaw, blockPowerSaveWhitelist, freezeDualApp, postFreezeCompact).count { it }}/6 项",
+                                summary = "已开启 ${listOf(
+                                    disableKill,
+                                    disableCharge,
+                                    disableScreenOnThaw,
+                                    blockPowerSaveWhitelist,
+                                    freezeDualApp,
+                                    postFreezeCompact,
+                                    strictFrozenBroadcast,
+                                    blockBgServiceWake,
+                                    deferFrozenAlarm && deferFrozenJobSync,
+                                ).count { it }}/9 项",
                                 icon = XMilletIcons.Snowflake,
                             ) {
                             SwitchPreference(
@@ -477,6 +491,51 @@ fun SettingsContent(
                                 summary = "进程冻结 4 秒后调用系统原生压缩将冷页压入 ZRAM（零轮询）",
                                 checked = postFreezeCompact,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.POST_FREEZE_COMPACT, it) }
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Prohibit),
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                title = "严格过滤冻结广播",
+                                summary = "跳过机械静态广播与消息应用普通动态广播，保留官方推送、网络恢复和前台交互",
+                                checked = strictFrozenBroadcast,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.STRICT_FROZEN_BROADCAST, it) },
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                title = "拦截后台 Service 互拉",
+                                summary = "阻止第三方后台调用拉起已冻结托管应用，不影响应用显式启动自己的服务",
+                                checked = blockBgServiceWake,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.BLOCK_BG_SERVICE_WAKE, it) },
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Timer),
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                title = "冻结时延后周期任务",
+                                summary = "息屏未充电时延后周期 Alarm、链式 Job 与自动同步，解冻或亮屏后交还系统",
+                                checked = deferFrozenAlarm && deferFrozenJobSync,
+                                onCheckedChange = {
+                                    onSetBooleanPref(PrefsKeys.DEFER_FROZEN_ALARM, it)
+                                    onSetBooleanPref(PrefsKeys.DEFER_FROZEN_JOB_SYNC, it)
+                                },
                             )
                             }
                             FoldablePreferenceSection(

@@ -133,6 +133,24 @@ object PrefReader {
                     updated
                 )
             }
+            if (changedKey == PrefsKeys.DEFER_FROZEN_ALARM ||
+                prev.deferFrozenAlarm != updated.deferFrozenAlarm
+            ) {
+                dispatchSystemReloadCallback(
+                    PrefsKeys.DEFER_FROZEN_ALARM,
+                    PrefGroup.MILLET_FLAGS,
+                    updated
+                )
+            }
+            if (changedKey == PrefsKeys.DEFER_FROZEN_JOB_SYNC ||
+                prev.deferFrozenJobSync != updated.deferFrozenJobSync
+            ) {
+                dispatchSystemReloadCallback(
+                    PrefsKeys.DEFER_FROZEN_JOB_SYNC,
+                    PrefGroup.MILLET_FLAGS,
+                    updated
+                )
+            }
         }
         if (group == null || group == PrefGroup.DOZE_FLAGS) {
             if (changedKey == PrefsKeys.ENABLE_DOZE || prev.enableDoze != updated.enableDoze) {
@@ -242,6 +260,8 @@ object PrefReader {
                 "blockCloudFrozen=${snapshot.blockCloudFrozenWhitelist}, " +
                 "freezeStats=${snapshot.freezeStats}, freezeDualApp=${snapshot.freezeDualApp}, " +
                 "postFreezeCompact=${snapshot.postFreezeCompact}, " +
+                "strictBcast=${snapshot.strictFrozenBroadcast}, blockBgSvc=${snapshot.blockBgServiceWake}, " +
+                "deferAlarm=${snapshot.deferFrozenAlarm}, deferJobSync=${snapshot.deferFrozenJobSync}, " +
                 "enableDoze=${snapshot.enableDoze}, " +
                 "whiteAppSet=${snapshot.whiteAppSet.size}, " +
                 "messageAppSet=${snapshot.messageAppSet.size}, ignoreNetworkWake=${snapshot.ignoreNetworkWakeSet.size}, " +
@@ -303,7 +323,11 @@ object PrefReader {
                 logToLocal = getBooleanOrDefault(raw, PrefsKeys.LOG_TO_LOCAL),
                 freezeStats = getBooleanOrDefault(raw, PrefsKeys.FREEZE_STATS),
                 freezeDualApp = getBooleanOrDefault(raw, PrefsKeys.FREEZE_DUAL_APP),
-                postFreezeCompact = getBooleanOrDefault(raw, PrefsKeys.POST_FREEZE_COMPACT)
+                postFreezeCompact = getBooleanOrDefault(raw, PrefsKeys.POST_FREEZE_COMPACT),
+                strictFrozenBroadcast = getBooleanOrDefault(raw, PrefsKeys.STRICT_FROZEN_BROADCAST),
+                blockBgServiceWake = getBooleanOrDefault(raw, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
+                deferFrozenAlarm = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_ALARM),
+                deferFrozenJobSync = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_JOB_SYNC)
             )
 
             PrefGroup.DOZE_FLAGS -> base.copy(
@@ -486,6 +510,10 @@ object PrefReader {
         freezeStats = readUiBoolean(prefs, PrefsKeys.FREEZE_STATS),
         freezeDualApp = readUiBoolean(prefs, PrefsKeys.FREEZE_DUAL_APP),
         postFreezeCompact = readUiBoolean(prefs, PrefsKeys.POST_FREEZE_COMPACT),
+        strictFrozenBroadcast = readUiBoolean(prefs, PrefsKeys.STRICT_FROZEN_BROADCAST),
+        blockBgServiceWake = readUiBoolean(prefs, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
+        deferFrozenAlarm = readUiBoolean(prefs, PrefsKeys.DEFER_FROZEN_ALARM),
+        deferFrozenJobSync = readUiBoolean(prefs, PrefsKeys.DEFER_FROZEN_JOB_SYNC),
         dozeLog = readUiBoolean(prefs, PrefsKeys.DOZE_LOG),
         enableDoze = readUiBoolean(prefs, PrefsKeys.ENABLE_DOZE),
         skipStateCheck = readUiBoolean(prefs, PrefsKeys.SKIP_STATE_CHECK),

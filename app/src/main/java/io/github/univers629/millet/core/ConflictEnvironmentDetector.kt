@@ -67,8 +67,9 @@ data class ScannedRootModule(
  * 推送辅助或提权工具产生误报：
  * 1. 官方 Greeze / Millet 系统属性：识别 `lib_tombstone` / `freezeitVS` 等将
  *    `persist.sys.gz.enable` / `powmillet` / `brightmillet` / `freezebinder` 置为关闭的行为；
- * 2. 已安装且未禁用的第三方独立墓碑 App（`CFreezer` / `Cirno` / `NoActive` / `Freezeit`），
- *    它们直接接管进程 cgroup 冻结或 Hook 关闭 Greeze，与官方 Millet 争抢冻结权；
+ * 2. 第三方独立墓碑 App（`CFreezer` / `Cirno` / `NoActive` / `Freezeit`）：只有确认它真的还在
+ *    生效才算冲突——读到 LSPosed 模块状态时，已停用或未注入 `system_server` 的模块会降级说明
+ *    而不是直接报冲突，避免「已在模块管理器里停用、仍被反复提示」的误报；
  * 3. 有 Root 授权时按需扫描 `/data/adb/modules` 中未禁用的互斥模块（`lib_tombstone`、
  *    `freezeit`、`Frozen`、`universal-gms-doze`），以及脚本/`system.prop` 内显式关闭
  *    官方 Millet 属性的任意模块。
@@ -179,6 +180,7 @@ object ConflictEnvironmentDetector {
         enabledPackages: Set<String>,
         rootModules: List<ScannedRootModule>,
         scannedRootModules: Boolean = false,
+        lsposedModules: Map<String, LsposedModuleState>? = null,
     ): ConflictReport {
         val items = ArrayList<ConflictItem>()
 
@@ -247,20 +249,23 @@ object ConflictEnvironmentDetector {
             }
         }
 
-        // 3. 已安装且未禁用的第三方冲突模块 App 检测
+        // 3. 已安装且未禁用的第三方冲突模块 App 检测。
+        // 读到 LSPosed 状态时以「模块是否启用 + 是否注入 system_server」为准：停用后残留的安装、
+        // 或启用但从未注入系统进程的模块都不再算冲突，避免用户停用后仍被反复提示。
         for (rule in KNOWN_CONFLICT_APPS) {
-            if (rule.packageName in enabledPackages) {
-                items.add(
-                    ConflictItem(
-                        id = "app_${rule.packageName}",
-                        category = ConflictCategory.APP_PACKAGE,
-                        severity = rule.severity,
-                        title = "${rule.displayName} (${rule.packageName})",
-                        detail = rule.detail,
-                        suggestion = rule.suggestion,
-                    )
+            if (rule.packageName !in enabledPackages) continue
+            val lsposed = lsposedModules?.get(rule.packageName)
+            if (lsposed != null && !lsposed.hooksFrozenPipeline) continue
+            items.add(
+                ConflictItem(
+                    id = "app_${rule.packageName}",
+                    category = ConflictCategory.APP_PACKAGE,
+                    severity = rule.severity,
+                    title = "${rule.displayName} (${rule.packageName})",
+                    detail = rule.detail,
+                    suggestion = rule.suggestion,
                 )
-            }
+            )
         }
 
         val sorted = items.sortedWith(
@@ -273,8 +278,14 @@ object ConflictEnvironmentDetector {
 
     /**
      * 在 IO 线程按需扫描本机冲突属性、已安装冲突模块与（若已授 Root）已启用 Root 模块。
+     *
+     * [allowRootPrompt] 只由用户主动触发的刷新传入：冷启动自动扫描不得弹超级用户授权；
+     * 用户手动刷新时补一次授权，才能读到 LSPosed 模块状态与 Root 模块清单。
      */
-    fun scan(context: Context): ConflictReport {
+    fun scan(context: Context, allowRootPrompt: Boolean = false): ConflictReport {
+        if (allowRootPrompt && !RootHelper.isRootGranted) {
+            runCatching { RootHelper.requestRoot(5_000L) }
+        }
         val properties = LinkedHashMap<String, String>()
         for ((key, _) in MILLET_DISABLE_PROPERTIES) {
             properties[key] = VersionGate.getSystemProperty(key)
@@ -283,12 +294,14 @@ object ConflictEnvironmentDetector {
 
         val enabledPackages = scanEnabledConflictPackages(context)
         val (rootModules, scannedRoot) = scanEnabledRootModules()
+        val lsposedModules = LsposedModuleReader.read(context)
 
         return evaluate(
             properties = properties,
             enabledPackages = enabledPackages,
             rootModules = rootModules,
             scannedRootModules = scannedRoot,
+            lsposedModules = lsposedModules,
         )
     }
 

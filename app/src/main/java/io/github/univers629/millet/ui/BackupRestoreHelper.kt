@@ -38,7 +38,10 @@ object BackupRestoreHelper {
         PrefsKeys.DISABLE_MOTION_LISTENER,
         PrefsKeys.FREEZE_STATS,
         PrefsKeys.FREEZE_DUAL_APP,
-        PrefsKeys.POST_FREEZE_COMPACT
+        PrefsKeys.POST_FREEZE_COMPACT,
+        PrefsKeys.STRICT_FROZEN_BROADCAST,
+        PrefsKeys.BLOCK_BG_SERVICE_WAKE,
+        PrefsKeys.DEFER_FROZEN_PERIODIC
     )
 
     private val STRING_SET_KEYS: List<String> = listOf(

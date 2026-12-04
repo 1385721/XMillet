@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.os.BatteryManager
 import android.os.Binder
 import android.os.Handler
@@ -17,6 +19,8 @@ import android.util.SparseBooleanArray
 import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.BroadcastGovernancePolicy
+import io.github.univers629.millet.core.BuiltinProtect
 import io.github.univers629.millet.core.ConditionalDozeLifecycle
 import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.DozeDiagnostics
@@ -117,6 +121,16 @@ object BroadcastAndDozeHooks {
     @Volatile
     private var lastBatteryTimestamp: Long = -1L
 
+    @Volatile
+    private var lastChargingState: Boolean = false
+
+    /** 亮屏或接入充电时触发的轻量待机退出回调（供后台唤醒延后器统一放行）。 */
+    @Volatile
+    var onStandbyExitedListener: ((reason: String) -> Unit)? = null
+
+    /** 无锁读取最近一次已知的充电状态（由屏幕/电源广播接收器实时维护）。 */
+    fun isChargingNow(): Boolean = lastChargingState
+
     private val screenThreadLock = Any()
 
     private val projectedMessageDozeLock = Any()
@@ -207,6 +221,7 @@ object BroadcastAndDozeHooks {
         }
         thread?.quitSafely()
         skipBroadcastLogAt.clear()
+        onStandbyExitedListener = null
         idleShellInstance = null
     }
 
@@ -234,19 +249,63 @@ object BroadcastAndDozeHooks {
         }
     }
 
-    private fun extractBroadcastAction(broadcastRecord: Any?): String? {
-        if (broadcastRecord == null) return null
-        return try {
+    private data class BroadcastMeta(
+        val action: String?,
+        val callingUid: Int,
+        val callerPackage: String?,
+    )
+
+    private fun extractBroadcastMeta(broadcastRecord: Any?): BroadcastMeta {
+        if (broadcastRecord == null) return BroadcastMeta(null, -1, null)
+        val action = try {
             (XReflect.getObjectField(broadcastRecord, "intent") as? Intent)?.action
         } catch (_: Throwable) {
             null
+        }
+        val callingUid = try {
+            XReflect.getIntField(broadcastRecord, "callingUid")
+        } catch (_: Throwable) {
+            -1
+        }
+        val callerPackage = try {
+            XReflect.getObjectField(broadcastRecord, "callerPackage") as? String
+        } catch (_: Throwable) {
+            null
+        }
+        return BroadcastMeta(action, callingUid, callerPackage)
+    }
+
+    private fun extractBroadcastAction(broadcastRecord: Any?): String? =
+        extractBroadcastMeta(broadcastRecord).action
+
+    private fun isBroadcastCallerForeground(callingUid: Int, callerPackage: String?): Boolean {
+        if (callingUid in 0 until AppUidUtils.MIN_APP_ID) return false
+        if (!callerPackage.isNullOrEmpty()) {
+            if (ForegroundState.isForeground(callerPackage) == true) return true
+            if (SystemState.lastToFrontPackage == callerPackage) return true
+        }
+        return callingUid > 0 && SystemState.isUidGreezeForegroundForThaw(callingUid)
+    }
+
+    private fun logSkippedBroadcastThrottled(key: String, message: String) {
+        val now = SystemClock.uptimeMillis()
+        val last = skipBroadcastLogAt[key]
+        if (last == null || now - last !in 0..60_000L) {
+            if (skipBroadcastLogAt.size >= MAX_SKIP_BROADCAST_LOG_ENTRIES &&
+                !skipBroadcastLogAt.containsKey(key)
+            ) {
+                skipBroadcastLogAt.clear()
+            }
+            skipBroadcastLogAt[key] = now
+            Logger.info(message)
         }
     }
 
     /**
      * S9（PA(1)）：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, BroadcastFilter)
      * 门控：`SDK_INT > 33`（Android 14+ 新广播管线）。
-     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）。
+     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）；
+     * 开启 `strictFrozenBroadcast` 时，冻结消息应用仅放行官方推送发送方、核心网络切换与前台跨应用交互。
      */
     fun buildS9BroadcastSkipPolicyHook(): HookSpec = HookSpec(
         id = "S9",
@@ -256,7 +315,7 @@ object BroadcastAndDozeHooks {
         paramTypes = listOf(CLASS_BROADCAST_RECORD, CLASS_BROADCAST_FILTER),
         paramResolver = { _, clazz ->
             // 澎湃 1.0/2.0：(Record, BroadcastFilter)；
-            // 澎湃 3.0（Android 16）保留的是 (Record, BroadcastFilter, boolean)，
+            // 澎湃 3.0/4.0（Android 16/17）保留的是 (Record, BroadcastFilter, boolean)，
             // 另有两个 (Record, ResolveInfo/Object, boolean) 的重载，这里按第二参类型挑。
             clazz.declaredMethods
                 .filter { method ->
@@ -271,7 +330,7 @@ object BroadcastAndDozeHooks {
         gate = { VersionGate.isSdkAfter33 },
         successLog = "获取广播成功",
         replace = { param ->
-            if (!SystemState.isGreezeReady) {
+            if (!SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec param.invokeOriginal()
             }
             val filter = param.args.getOrNull(1) ?: return@HookSpec param.invokeOriginal()
@@ -290,36 +349,153 @@ object BroadcastAndDozeHooks {
             val procState = SystemState.extractProcessStateOrNull(appProcessRecord)
                 ?: return@HookSpec param.invokeOriginal()
 
+            if (!SystemState.isUidFrozen(procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
             val prefs = PrefReader.systemPrefs
-            if (HookDecisions.isFrozenBroadcastExempt(
-                    packageName = procState.packageName,
-                    uid = procState.uid,
-                    isSystemApp = procState.isSystemApp,
-                    prefs = prefs,
-                ) ||
-                SystemState.greezeService == null ||
-                !SystemState.isUidFrozen(procState.uid)
+            if (procState.isSystemApp) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val targetIsActiveIme = ActiveImeTracker.isProtectedSystemServiceApp(
+                SystemState.systemContext, procState.packageName, prefs, procState.uid,
+            )
+            if (targetIsActiveIme) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val packages = SystemState.resolvePackagesForUid(procState.uid, procState.packageName)
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, procState.uid) ||
+                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val isActiveMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
+
+            val meta = extractBroadcastMeta(param.args.getOrNull(0))
+            if (isActiveMessageApp) {
+                if (!prefs.strictFrozenBroadcast) {
+                    return@HookSpec param.invokeOriginal()
+                }
+                val skipMsg = BroadcastGovernancePolicy.shouldSkipFrozenMessageDynamicBroadcast(
+                    strictEnabled = true,
+                    action = meta.action,
+                    callerUid = meta.callingUid,
+                    targetUid = procState.uid,
+                    callerPackage = meta.callerPackage,
+                    callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                )
+                if (!skipMsg) {
+                    return@HookSpec param.invokeOriginal()
+                }
+                if (prefs.isLog) {
+                    logSkippedBroadcastThrottled(
+                        "msg:${procState.processName}",
+                        "严格过滤消息应用 ${procState.processName} 冻结态动态广播[${meta.action ?: "unknown"}]（60 秒内同进程不再重复记录）"
+                    )
+                }
+                return@HookSpec SKIP_FROZEN_BROADCAST_REASON
+            }
+
+            if (!HookDecisions.shouldSkipFrozenBroadcast(meta.action)) {
+                return@HookSpec param.invokeOriginal()
+            }
+            if (prefs.strictFrozenBroadcast &&
+                (meta.callerPackage == "com.android.systemui" ||
+                    BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage))
             ) {
                 return@HookSpec param.invokeOriginal()
             }
 
-            val action = extractBroadcastAction(param.args.getOrNull(0))
-            if (!HookDecisions.shouldSkipFrozenBroadcast(action)) {
+            if (prefs.isLog) {
+                logSkippedBroadcastThrottled(
+                    procState.processName,
+                    "修改 ${procState.processName} ,跳过广播（60 秒内同进程不再重复记录）"
+                )
+            }
+            SKIP_FROZEN_BROADCAST_REASON
+        }
+    )
+
+    /**
+     * S9_STATIC：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, ResolveInfo[, boolean])
+     * 门控：`SDK_INT > 33`（Android 14+ 静态清单广播管线）。
+     * 仅在开启 `strictFrozenBroadcast` 且目标 UID 已冻结时生效，阻止被动静态广播在源头拉起已冻结应用，
+     * 同时始终放行系统核心、免冻白名单、官方推送通道、关键静态动作（微件/媒体键/启动/安装更新等）与前台跨应用交互。
+     */
+    fun buildS9StaticBroadcastSkipHook(): HookSpec = HookSpec(
+        id = "S9_STATIC",
+        name = "BroadcastSkipPolicy#shouldSkipMessage(ResolveInfo)",
+        targetClass = CLASS_BROADCAST_SKIP_POLICY,
+        methodName = "shouldSkipMessage",
+        paramTypes = listOf(CLASS_BROADCAST_RECORD, ResolveInfo::class.java),
+        paramResolver = { _, clazz ->
+            clazz.declaredMethods
+                .filter { method ->
+                    method.name == "shouldSkipMessage" &&
+                        method.parameterCount >= 2 &&
+                        method.parameterTypes[1] == ResolveInfo::class.java
+                }
+                .minByOrNull { it.parameterCount }
+                ?.parameterTypes?.toList()
+        },
+        mode = HookMode.REPLACE,
+        gate = { VersionGate.isSdkAfter33 },
+        successLog = "静态广播源头跳过钩子注册成功",
+        replace = { param ->
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.strictFrozenBroadcast || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val resolveInfo = param.args.getOrNull(1) as? ResolveInfo
+                ?: return@HookSpec param.invokeOriginal()
+            val appInfo = resolveInfo.activityInfo?.applicationInfo
+                ?: return@HookSpec param.invokeOriginal()
+            val targetUid = appInfo.uid
+            val targetPkg = appInfo.packageName
+            if (targetPkg.isNullOrEmpty() || !AppUidUtils.isManagedAppUid(targetUid, prefs.freezeDualApp)) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val isSystemApp = (appInfo.flags and
+                (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            if (isSystemApp || !SystemState.isUidFrozen(targetUid)) {
                 return@HookSpec param.invokeOriginal()
             }
 
+            val packages = SystemState.resolvePackagesForUid(targetUid, targetPkg)
+            val targetIsProtected = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, targetUid) ||
+                BuiltinProtect.FREEZE_EXEMPT_PACKAGES.contains(targetPkg) ||
+                SystemState.isActiveLiveWallpaper(targetUid, targetPkg)
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, targetUid) ||
+                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, targetUid)
+            val targetIsMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, targetUid)
+            val targetIsActiveIme = ActiveImeTracker.isProtectedSystemServiceApp(
+                SystemState.systemContext, targetPkg, prefs, targetUid,
+            )
+            val meta = extractBroadcastMeta(param.args.getOrNull(0))
+
+            val shouldSkip = BroadcastGovernancePolicy.shouldSkipFrozenStaticBroadcast(
+                strictEnabled = true,
+                action = meta.action,
+                callerUid = meta.callingUid,
+                targetUid = targetUid,
+                callerPackage = meta.callerPackage,
+                callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                targetIsFrozen = true,
+                targetIsProtected = targetIsProtected,
+                targetIsMessageApp = targetIsMessageApp,
+                targetIsActiveIme = targetIsActiveIme,
+            )
+            if (!shouldSkip) {
+                return@HookSpec param.invokeOriginal()
+            }
             if (prefs.isLog) {
-                val now = android.os.SystemClock.uptimeMillis()
-                val last = skipBroadcastLogAt[procState.processName]
-                if (last == null || now - last !in 0..60_000L) {
-                    if (skipBroadcastLogAt.size >= MAX_SKIP_BROADCAST_LOG_ENTRIES &&
-                        !skipBroadcastLogAt.containsKey(procState.processName)
-                    ) {
-                        skipBroadcastLogAt.clear()
-                    }
-                    skipBroadcastLogAt[procState.processName] = now
-                    Logger.info("修改 ${procState.processName} ,跳过广播（60 秒内同进程不再重复记录）")
-                }
+                logSkippedBroadcastThrottled(
+                    "static:$targetPkg#$targetUid",
+                    "跳过冻结应用 $targetPkg($targetUid) 静态广播[${meta.action ?: "unknown"}]（60 秒内同应用不再重复记录）"
+                )
             }
             SKIP_FROZEN_BROADCAST_REASON
         }
@@ -1380,6 +1556,7 @@ object BroadcastAndDozeHooks {
                 screenReceiver = receiver
                 screenReceiverContext = targetCtx
                 screenReceiverRegistered = true
+                lastChargingState = readInitialChargingState(targetCtx)
                 cancelScreenReceiverRetryLocked()
                 Logger.alwaysWarn("registerReceiverScreenStatus")
             } catch (t: Throwable) {
@@ -1413,6 +1590,19 @@ object BroadcastAndDozeHooks {
         screenRetryHandler = null
     }
 
+    private fun readInitialChargingState(context: Context): Boolean {
+        return try {
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (battery != null && battery.hasExtra(BatteryManager.EXTRA_PLUGGED)) {
+                battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            } else {
+                controllerBoolean("mCharging") == true
+            }
+        } catch (_: Throwable) {
+            controllerBoolean("mCharging") == true
+        }
+    }
+
     private fun handleScreenBroadcast(action: String?) {
         if (action == null) return
         if (action == ACTION_WALLPAPER_CHANGED) {
@@ -1423,9 +1613,18 @@ object BroadcastAndDozeHooks {
         when (action) {
             Intent.ACTION_SCREEN_ON -> ForegroundState.setScreenState(true)
             Intent.ACTION_SCREEN_OFF -> ForegroundState.setScreenState(false)
+            Intent.ACTION_POWER_CONNECTED -> lastChargingState = true
+            Intent.ACTION_POWER_DISCONNECTED -> lastChargingState = false
         }
         if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_POWER_CONNECTED) {
-            cancelAndReleaseDoze(if (action == Intent.ACTION_SCREEN_ON) "screen" else "charging")
+            val reason = if (action == Intent.ACTION_SCREEN_ON) "screen" else "charging"
+            cancelAndReleaseDoze(reason)
+            if (!hotReloading) {
+                try {
+                    onStandbyExitedListener?.invoke(reason)
+                } catch (_: Throwable) {
+                }
+            }
         }
         if (hotReloading || !SystemState.isGreezeReady) return
         if (action == Intent.ACTION_POWER_CONNECTED) return

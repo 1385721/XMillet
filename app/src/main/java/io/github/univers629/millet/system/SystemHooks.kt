@@ -79,10 +79,16 @@ object SystemHooks {
                     if (changedKey == PrefsKeys.POST_FREEZE_COMPACT) {
                         PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
                     }
+                    if (changedKey == PrefsKeys.DEFER_FROZEN_PERIODIC) {
+                        FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                        FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                    }
                     if (changedKey == "*") {
                         SystemState.syncDualAppSupportToAurogon(snapshot.freezeDualApp)
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
                         PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
+                        FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                        FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                     }
                 }
 
@@ -156,6 +162,7 @@ object SystemHooks {
         FreezeGateHooks.buildS44WhiteListQueryHook(),
         FreezeGateHooks.buildS45AurogonFilterHook(),
         BroadcastAndDozeHooks.buildS9BroadcastSkipPolicyHook(),
+        BroadcastAndDozeHooks.buildS9StaticBroadcastSkipHook(),
         BroadcastAndDozeHooks.buildS10BroadcastQueueDeliverHook(),
         FreezeGateHooks.buildS24AllowBroadcastHook(),
         FreezeGateHooks.buildS25DeferBroadcastHook(),
@@ -174,6 +181,12 @@ object SystemHooks {
         BroadcastAndDozeHooks.buildS46DeviceIdleWhitelistAppIdsHook(),
         OomRetentionController.buildS47OomAdjusterHook(classLoader),
         PostFreezeCompactor.buildS48CachedAppOptimizerInitHook(),
+        BackgroundServiceWakeGate.buildS49StartServiceHook(),
+        BackgroundServiceWakeGate.buildS50BindServiceHook(),
+        FrozenAlarmDeferral.buildS51AlarmDeliverHook(),
+        FrozenAlarmDeferral.buildS52AlarmSetImplHook(),
+        FrozenJobAndSyncDeferral.buildS53JobReadyHook(),
+        FrozenJobAndSyncDeferral.buildS54JobCompletedHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -189,6 +202,10 @@ object SystemHooks {
             classLoader
         )
         registerPrefReloadCallback()
+        BroadcastAndDozeHooks.onStandbyExitedListener = { reason ->
+            FrozenAlarmDeferral.onStandbyExited(reason)
+            FrozenJobAndSyncDeferral.onStandbyExited(reason)
+        }
 
         // 1. 安装 S1..S4, S15, S16..S18
         ModernHookInstaller.installAll(
@@ -244,9 +261,14 @@ object SystemHooks {
         try { FreezeRejectionTracker.clear() } catch (_: Throwable) {}
         try { OomRetentionController.onHotReloading() } catch (_: Throwable) {}
         try { PostFreezeCompactor.onHotReloading() } catch (_: Throwable) {}
+        // 延后中的 Alarm / Job 必须先于后台线程回收同步交回系统，否则随旧代 ClassLoader 一起丢失
+        try { FrozenAlarmDeferral.onHotReloading() } catch (_: Throwable) {}
+        try { FrozenJobAndSyncDeferral.onHotReloading() } catch (_: Throwable) {}
+        try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         try { SystemState.onHotReloading() } catch (_: Throwable) {}
+        BroadcastAndDozeHooks.onStandbyExitedListener = null
         PrefReader.onSystemGroupReloaded = null
     }
 

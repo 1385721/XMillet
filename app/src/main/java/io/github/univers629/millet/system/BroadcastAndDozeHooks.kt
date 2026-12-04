@@ -590,7 +590,7 @@ object BroadcastAndDozeHooks {
         mode = HookMode.BEFORE,
         successLog = "获取Doze闹钟判定成功",
         deoptimizeCallers = listOf(
-            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "stepIdleStateLocked"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "becomeInactiveIfAppropriateLocked"),
         ),
         before = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
@@ -692,10 +692,11 @@ object BroadcastAndDozeHooks {
         successLog = "消息应用深睡网络白名单 AppId 投射点注册成功",
         deoptimizeCallers = listOf(
             DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "onStart"),
-            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "readConfigFileLocked"),
-            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "addPowerSaveWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "addPowerSaveWhitelistAppsInternal"),
             DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "removePowerSaveWhitelistAppInternal"),
-            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "resetSystemPowerSaveWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "removeSystemPowerWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "resetSystemPowerWhitelistInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "restoreSystemPowerWhitelistAppInternal"),
         ),
         after = { param ->
             val projected = projectedMessageDozeAppIds

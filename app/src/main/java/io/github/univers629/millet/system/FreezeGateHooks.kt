@@ -1100,10 +1100,10 @@ object FreezeGateHooks {
         paramTypes = listOf(Int::class.javaPrimitiveType!!),
         mode = HookMode.BEFORE,
         deoptimizeCallers = listOf(
-            DeoptimizeTarget(CLASS_AUROGON_MODE, "checkAppStatusForFreeze"),
             DeoptimizeTarget(CLASS_AUROGON_MODE, "updateTargetList"),
-            DeoptimizeTarget(CLASS_AUROGON_MODE, "triggerImmobulusMode"),
-            DeoptimizeTarget(CLASS_AUROGON_MODE, "addImmobulusApp"),
+            DeoptimizeTarget(CLASS_AUROGON_FILTER_MANAGER, "filter"),
+            DeoptimizeTarget(CLASS_GREEZE_SERVICE, "initAurogonAppInfo"),
+            DeoptimizeTarget(CLASS_GREEZE_SERVICE, "notifyProcessStarted"),
         ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec

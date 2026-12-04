@@ -1177,9 +1177,12 @@ object PowerKeeperHooks {
         gate = { RomCapabilities.hasMethod(CLASS_APP_CLUSTER_CONTROLLER, "isControlApp", classLoader) },
         mode = HookMode.BEFORE,
         deoptimizeCallers = listOf(
-            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidStateChanged"),
-            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateAppState"),
-            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "handleMessage"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "checkRunningProcess"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidActive"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidGone"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "setUidPolicy"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateForegroundActivityChanged"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateForegroundServiceChanged"),
         ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec

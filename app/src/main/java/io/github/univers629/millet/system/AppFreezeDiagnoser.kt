@@ -153,7 +153,11 @@ object AppFreezeDiagnoser {
 
         // 5. 官方云墓碑白名单 / 系统免冻白名单（只读反射，不存在时静默跳过）
         if (pkg.isNotEmpty()) {
-            val cloudWhite = probeListAppsBoolean("isInCloudWhiteList", pkg)
+            val cloudWhite = probeListAppsStaticSetContains(
+                fieldNames = LIST_APPS_CLOUD_FIELDS,
+                fallbackGetter = null,
+                pkg = pkg,
+            )
             if (cloudWhite == true) {
                 items.add(
                     AppFreezeDiagnosisItem(
@@ -169,14 +173,18 @@ object AppFreezeDiagnoser {
                     )
                 )
             }
-            val officialWhite = probeListAppsBoolean("isInWhiteList", pkg)
+            val officialWhite = probeListAppsStaticSetContains(
+                fieldNames = LIST_APPS_DATA_WHITE_FIELDS,
+                fallbackGetter = "getUseDataWhiteList",
+                pkg = pkg,
+            )
             if (officialWhite == true && gateReason != GateReason.WHITE_LIST) {
                 items.add(
                     AppFreezeDiagnosisItem(
                         code = "official_system_white",
                         severity = DiagnosisSeverity.BLOCKER,
                         title = "命中系统原生免冻白名单",
-                        detail = "系统 ListAppsManager#isInWhiteList 返回 true，官方冻结策略会跳过该应用。",
+                        detail = "系统 ListAppsManager 静态免冻白名单包含该应用，官方冻结策略会跳过冻结。",
                     )
                 )
             }
@@ -205,7 +213,7 @@ object AppFreezeDiagnoser {
                 )
             )
         }
-        if (probeGreezeServiceUtilBoolean("isUidAudioActive", uid) == true) {
+        if (probeGreezeAudioActive(uid) == true) {
             items.add(
                 AppFreezeDiagnosisItem(
                     code = "active_audio",
@@ -361,6 +369,25 @@ object AppFreezeDiagnoser {
         }.getOrNull()
     }
 
+    private val LIST_APPS_CLOUD_FIELDS = listOf("USE_CLOUD_WHITE_LIST", "mCloudWhiteList")
+    private val LIST_APPS_DATA_WHITE_FIELDS = listOf("USE_DATA_WHITE_LIST", "mUseDataWhiteList")
+
+    /**
+     * 音频活跃探测：OS3/OS4 优先调用 `GreezeServiceUtils.isUidAudioActive(uid)`，
+     * MIUI 14 / OS1 / OS2 回退至全版本通用的 `GreezeServiceUtils.getAudioUid()` 集合。
+     */
+    private fun probeGreezeAudioActive(uid: Int): Boolean? {
+        probeGreezeServiceUtilBoolean("isUidAudioActive", uid)?.let { return it }
+        val loader = SystemState.greezeService?.javaClass?.classLoader ?: return null
+        val clazz = XReflect.findClassIfExists(CLASS_GREEZE_SERVICE_UTILS, loader) ?: return null
+        return runCatching {
+            val method = clazz.getDeclaredMethod("getAudioUid")
+            method.isAccessible = true
+            val uids = method.invoke(null) as? Collection<*> ?: return@runCatching null
+            uid in uids
+        }.getOrNull()
+    }
+
     private fun probeGreezeServiceUtilBoolean(methodName: String, uid: Int): Boolean? {
         val loader = SystemState.greezeService?.javaClass?.classLoader ?: return null
         val clazz = XReflect.findClassIfExists(CLASS_GREEZE_SERVICE_UTILS, loader) ?: return null
@@ -378,18 +405,32 @@ object AppFreezeDiagnoser {
         }.getOrNull()
     }
 
-    private fun probeListAppsBoolean(methodName: String, pkg: String): Boolean? {
+    /**
+     * 读取 OS3/OS4 `ListAppsManager` 的静态白名单集合（OS3 为 `mCloudWhiteList` / `mUseDataWhiteList`，
+     * OS4 为 `USE_CLOUD_WHITE_LIST` / `USE_DATA_WHITE_LIST`），避免依赖不存在的单例字段。
+     */
+    private fun probeListAppsStaticSetContains(
+        fieldNames: List<String>,
+        fallbackGetter: String?,
+        pkg: String,
+    ): Boolean? {
         val greeze = SystemState.greezeService ?: return null
         val loader = greeze.javaClass.classLoader ?: return null
         val clazz = XReflect.findClassIfExists(CLASS_LIST_APPS_MANAGER, loader) ?: return null
-        return runCatching {
-            val instance = XReflect.findFieldOrNull(clazz, "sInstance")?.get(null)
-                ?: runCatching {
-                    clazz.getDeclaredMethod("getInstance").apply { isAccessible = true }.invoke(null)
-                }.getOrNull()
-                ?: return@runCatching null
-            XReflect.callMethod(instance, methodName, pkg) as? Boolean
-        }.getOrNull()
+        for (fieldName in fieldNames) {
+            val field = XReflect.findFieldOrNull(clazz, fieldName) ?: continue
+            val set = runCatching { field.get(null) as? Collection<*> }.getOrNull() ?: continue
+            return pkg in set
+        }
+        if (fallbackGetter != null) {
+            val set = runCatching {
+                val method = clazz.getDeclaredMethod(fallbackGetter)
+                method.isAccessible = true
+                method.invoke(null) as? Collection<*>
+            }.getOrNull()
+            if (set != null) return pkg in set
+        }
+        return null
     }
 
     private fun isDeviceCharging(): Boolean {

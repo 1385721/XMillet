@@ -104,20 +104,28 @@ object ForceFreezeBridge {
                 Logger.info("强制冻结 $policyTarget 未解析到目标用户UID")
                 continue
             }
-            if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, uid) ||
+            val uidPackages = SystemState.getPackagesForUidBlocking(uid).ifEmpty { listOf(pkg) }
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, uidPackages, uid) ||
                 SystemState.isSystemAppUid(uid) ||
                 SystemState.isUidFrozen(uid)
             ) {
                 skipped++
                 continue
             }
-            val protection = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, pkg, uid)
+            var protection = ServiceRoleProtection.NONE
+            for (candidate in uidPackages) {
+                val role = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, candidate, uid)
+                if (role.blocksFreeze) {
+                    protection = role
+                    break
+                }
+            }
             if (protection.blocksFreeze) {
                 if (protection == ServiceRoleProtection.UNKNOWN) complete = false
                 skipped++
                 continue
             }
-            if (SystemState.isPackageCurrentlyForeground(pkg)) {
+            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
                 complete = false
                 skipped++
                 continue
@@ -166,27 +174,30 @@ object ForceFreezeBridge {
                         skipDetails.add("$uid:alreadyFrozen")
                         continue
                     }
-                    val pkg = SystemState.getPackageNameForUid(uid) ?: run {
+                    val uidPackages = SystemState.getPackagesForUidBlocking(uid)
+                    val pkg = uidPackages.firstOrNull() ?: run {
                         skipped++
                         skipDetails.add("$uid:pkgNull")
                         continue
                     }
-                    if (AppUidUtils.containsPolicyTarget(latestPrefs.whiteAppSet, pkg, uid) ||
-                        ActiveImeTracker.isProtectedSystemServiceApp(SystemState.systemContext, pkg, latestPrefs, uid) ||
-                        SystemState.isPackageCurrentlyForeground(pkg)
+                    if (AppUidUtils.containsAnyPolicyTarget(latestPrefs.whiteAppSet, uidPackages, uid) ||
+                        uidPackages.any {
+                            ActiveImeTracker.isProtectedSystemServiceApp(SystemState.systemContext, it, latestPrefs, uid) ||
+                                SystemState.isPackageCurrentlyForeground(it)
+                        }
                     ) {
                         skipped++
                         skipDetails.add("$uid($pkg):exempt")
                         continue
                     }
-                    val inForce = AppUidUtils.containsPolicyTarget(latestPrefs.forceFreezeSet, pkg, uid)
+                    val inForce = AppUidUtils.containsAnyPolicyTarget(latestPrefs.forceFreezeSet, uidPackages, uid)
                     if (SystemState.isSystemAppUid(uid)) {
                         skipped++
                         skipDetails.add("$uid($pkg):system")
                         continue
                     }
                     if (!inForce &&
-                        AppUidUtils.containsPolicyTarget(latestPrefs.notFreezeWhenHasFgsSet, pkg, uid) &&
+                        AppUidUtils.containsAnyPolicyTarget(latestPrefs.notFreezeWhenHasFgsSet, uidPackages, uid) &&
                         SystemState.checkAppFgService(uid)
                     ) {
                         skipped++

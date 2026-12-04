@@ -246,4 +246,53 @@ class FreezeDiagnosticsAndHotReloadTest {
             )
         )
     }
+
+    @Test
+    fun sharedUid_whitelistAndAurogonFilterMatchSiblingPackages() {
+        val uid = 10376
+        val siblings = listOf("com.termux.gui", "com.termux.styling", "com.termux")
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.termux"),
+            forceFreezeSet = setOf("com.termux.gui"),
+        )
+        try {
+            UidPackageCache.clear()
+            UidPackageCache.putAllForTest(uid, siblings)
+            assertEquals("com.termux.gui", UidPackageCache.lookup(uid))
+            assertEquals(siblings, UidPackageCache.lookupAll(uid))
+
+            assertTrue(AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, siblings, uid))
+            assertFalse(AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, siblings, 99910376))
+
+            val ctx = AppGateContext(
+                uid = uid,
+                packageName = "com.termux.gui",
+                packageNames = siblings,
+                isUidFrozen = { true },
+            )
+            assertEquals(GateReason.WHITE_LIST, GateDecision.decideFreeze(ctx, prefs, checkFgs = true))
+            assertEquals(
+                ThawGateVerdict.Allow(ThawAllowReason.WHITE_LIST),
+                GateDecision.decideThaw(ctx, "screen on", prefs),
+            )
+            assertTrue(
+                io.github.univers629.millet.system.FreezeGateHooks.shouldInterceptAurogonFilter(
+                    uid = uid,
+                    packages = siblings,
+                    policy = io.github.univers629.millet.system.FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                    prefs = prefs,
+                )
+            )
+            assertFalse(
+                io.github.univers629.millet.system.FreezeGateHooks.shouldClearNoRestrictBitInAurogonFilter(
+                    uid = uid,
+                    packages = siblings,
+                    policy = io.github.univers629.millet.system.FreezeGateHooks.POLICY_CANNOT_FREEZE,
+                    prefs = prefs,
+                )
+            )
+        } finally {
+            UidPackageCache.clear()
+        }
+    }
 }

@@ -232,8 +232,8 @@ object SystemState {
         val targets = ArrayList<Int>()
         for (uid in frozenUids) {
             if (!AppUidUtils.isManagedAppUid(uid)) continue
-            val pkg = getPackageNameForUid(uid) ?: continue
-            if (AppUidUtils.containsPolicyTarget(whiteAppSet, pkg, uid)) {
+            val pkgs = getPackagesForUidBlocking(uid)
+            if (AppUidUtils.containsAnyPolicyTarget(whiteAppSet, pkgs, uid)) {
                 targets.add(uid)
             }
         }
@@ -647,6 +647,39 @@ object SystemState {
         UidPackageCache.lookup(uid)?.let { return it }
         UidPackageCache.requestResolve(uid, systemContext)
         return null
+    }
+
+    /**
+     * 根据 UID 反查其全部共享包名（无锁仅读缓存；未命中时投递后台解析并返回空列表）。
+     */
+    fun getPackagesForUid(uid: Int): List<String> {
+        if (uid <= 0) return emptyList()
+        UidPackageCache.lookupAll(uid)?.let { return it }
+        UidPackageCache.requestResolve(uid, systemContext)
+        return emptyList()
+    }
+
+    /**
+     * 合并宿主传入的已知包名与缓存中该 UID 的全部共享包名（无锁，热路径零 PMS 调用）。
+     */
+    fun resolvePackagesForUid(uid: Int, knownPackage: String? = null): List<String> {
+        val cached = getPackagesForUid(uid)
+        if (knownPackage.isNullOrBlank()) return cached
+        if (cached.isEmpty()) return listOf(knownPackage)
+        if (knownPackage in cached) return cached
+        return buildList(cached.size + 1) {
+            add(knownPackage)
+            addAll(cached)
+        }
+    }
+
+    /**
+     * 同步获取该 UID 的全部共享包名（仅允许在未持有平台锁的配置同步/IPC/解冻路径调用）。
+     */
+    fun getPackagesForUidBlocking(uid: Int): List<String> {
+        if (uid <= 0) return emptyList()
+        UidPackageCache.lookupAll(uid)?.takeIf { it.isNotEmpty() }?.let { return it }
+        return UidPackageCache.resolveAllBlocking(systemContext, uid)
     }
 
     /** 统计仅归属到完整 UID 的唯一包名；共享 UID、查询失败或未知归属返回 null。 */
@@ -1237,20 +1270,57 @@ object SystemState {
     @Volatile
     private var primaryUserWhiteSnapshotInitialized: Boolean = false
 
-    /** 刷新主用户免冻白名单包名快照；配置变更与启动期调用。 */
-    fun refreshPrimaryUserWhitePackageSnapshot(): Set<String> {
+    /** 刷新主用户免冻白名单包名快照；非热路径上同步展开同 UID 共享兄弟包并预热 [UidPackageCache]。 */
+    fun refreshPrimaryUserWhitePackageSnapshot(expandSharedUid: Boolean = true): Set<String> {
         val primaryWhite = AppUidUtils.policyPackagesForUser(
             PrefReader.systemPrefs.whiteAppSet,
             AppUidUtils.PRIMARY_USER_ID
         )
-        primaryUserWhitePackageSnapshot = primaryWhite
+        val expanded = if (expandSharedUid) {
+            expandPrimaryUserSharedUidPackages(primaryWhite)
+        } else {
+            primaryWhite
+        }
+        primaryUserWhitePackageSnapshot = expanded
         primaryUserWhiteSnapshotInitialized = true
-        return primaryWhite
+        return expanded
     }
 
-    /** 包名是否属于主用户显式配置的免冻白名单（不含消息应用）。 */
+    /**
+     * 对主用户免冻白名单展开共享 UID 的兄弟包（例如 `com.termux` 共享 UID 的 `com.termux.gui` /
+     * `com.termux.styling`），并同步预热 [UidPackageCache]，避免宿主按 `getPackagesForUid(uid)[0]`
+     * 命中兄弟包名而漏过免冻白名单。
+     */
+    private fun expandPrimaryUserSharedUidPackages(primaryWhite: Set<String>): Set<String> {
+        if (primaryWhite.isEmpty()) return emptySet()
+        val ctx = systemContext ?: return primaryWhite
+        val result = LinkedHashSet<String>(primaryWhite)
+        val token = android.os.Binder.clearCallingIdentity()
+        try {
+            val pm = ctx.packageManager
+            for (pkg in primaryWhite) {
+                val uid = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(pkg, 0).uid
+                }.getOrNull() ?: continue
+                if (!AppUidUtils.isManagedAppUid(uid, includeDualApp = false)) continue
+                val siblings = UidPackageCache.resolveAllBlocking(ctx, uid)
+                for (sibling in siblings) {
+                    if (sibling.isNotEmpty()) result.add(sibling)
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            android.os.Binder.restoreCallingIdentity(token)
+        }
+        return result
+    }
+
+    /** 包名是否属于主用户显式配置的免冻白名单（含共享 UID 兄弟包，不含消息应用；热路径零 PMS 调用）。 */
     fun isPrimaryUserWhitePackage(packageName: String): Boolean {
-        if (!primaryUserWhiteSnapshotInitialized) refreshPrimaryUserWhitePackageSnapshot()
+        if (!primaryUserWhiteSnapshotInitialized) {
+            refreshPrimaryUserWhitePackageSnapshot(expandSharedUid = false)
+        }
         return packageName in primaryUserWhitePackageSnapshot
     }
 

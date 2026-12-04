@@ -702,8 +702,9 @@ object PowerKeeperHooks {
             val uid = if (msg.arg1 != 0) msg.arg1 else (data?.getInt("uid") ?: 0)
             val prefs = PrefReader.powerKeeperPrefs
 
-            val pkg = PowerKeeperState.getPackageNameForUid(uid)
-            if (pkg != null && AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, pkg, uid) &&
+            val pkgs = PowerKeeperState.resolvePackagesForUid(uid)
+            val pkg = pkgs.firstOrNull()
+            if (pkgs.isNotEmpty() && AppUidUtils.containsAnyPolicyTarget(prefs.forbidSyncBinderSet, pkgs, uid) &&
                 !isFreezeOrKillExemptPkg(pkg, prefs, uid)
             ) {
                 try {
@@ -863,12 +864,22 @@ object PowerKeeperHooks {
     )
 
     private fun isFreezeOrKillExemptPkg(pkg: String?, prefs: io.github.univers629.millet.core.PrefsSnapshot, uid: Int): Boolean {
-        if (pkg == null) return false
+        val allPackages = PowerKeeperState.resolvePackagesForUid(uid, pkg)
+        if (allPackages.isEmpty()) return false
         val ctx = AppGateContext(
             uid = uid,
-            packageName = pkg,
+            packageName = pkg ?: allPackages.firstOrNull(),
+            packageNames = allPackages,
             serviceRoleProvider = {
-                ActiveImeTracker.resolveServiceRoleProtection(PowerKeeperState.applicationContext, pkg, uid)
+                var resolved = io.github.univers629.millet.core.ServiceRoleProtection.NONE
+                for (candidate in allPackages) {
+                    val role = ActiveImeTracker.resolveServiceRoleProtection(PowerKeeperState.applicationContext, candidate, uid)
+                    if (role.blocksFreeze) {
+                        resolved = role
+                        break
+                    }
+                }
+                resolved
             },
         )
         return GateDecision.isFreezeOrKillExempt(ctx, prefs)

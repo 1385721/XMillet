@@ -55,6 +55,11 @@ object AnrAndProcessHooks {
             if (!state.isSystemApp || state.packageName in forceFreezeSet) {
                 SystemState.cacheProcessRecord(state)
             }
+            if (!state.isSystemApp && state.uid >= 10000 &&
+                io.github.univers629.millet.core.UidPackageCache.lookupAll(state.uid) == null
+            ) {
+                io.github.univers629.millet.core.UidPackageCache.requestResolve(state.uid, SystemState.systemContext)
+            }
         }
     )
 

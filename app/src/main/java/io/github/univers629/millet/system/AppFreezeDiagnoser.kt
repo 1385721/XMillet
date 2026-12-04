@@ -28,7 +28,16 @@ object AppFreezeDiagnoser {
     private const val CLASS_LIST_APPS_MANAGER = "com.miui.server.greeze.power.ListAppsManager"
 
     fun diagnose(uid: Int, packageName: String): AppFreezeDiagnosisReport {
-        val pkg = packageName.trim().ifEmpty { SystemState.getPackageNameForUid(uid).orEmpty() }
+        val blockingPackages = SystemState.getPackagesForUidBlocking(uid)
+        val pkg = packageName.trim().ifEmpty { blockingPackages.firstOrNull() ?: SystemState.getPackageNameForUid(uid).orEmpty() }
+        val allPackages = when {
+            blockingPackages.isEmpty() -> if (pkg.isEmpty()) emptyList() else listOf(pkg)
+            pkg.isEmpty() || pkg in blockingPackages -> blockingPackages
+            else -> buildList(blockingPackages.size + 1) {
+                add(pkg)
+                addAll(blockingPackages)
+            }
+        }
         val greezeReady = SystemState.isGreezeReady && SystemState.greezeService != null
         val uidFrozen = greezeReady && SystemState.isUidFrozen(uid)
         val prefs = PrefReader.systemPrefs
@@ -86,24 +95,32 @@ object AppFreezeDiagnoser {
         // 绝不复用钩子热路径的「缓存过期按可能在前台/未知角色保守阻断」兜底，防止诊断结果抖动。
         val liveForeground = SystemState.isUidGreezeForegroundForThaw(uid) ||
             probeIsAppShowOnWindows(uid) == true ||
-            ForegroundState.isForeground(pkg) == true
+            allPackages.any { ForegroundState.isForeground(it) == true }
         val gateCtx = AppGateContext(
             uid = uid,
             packageName = pkg,
+            packageNames = allPackages,
             isGreezeReady = true,
             isUidFrozen = { uidFrozen },
             isCurrentlyForeground = { liveForeground },
             serviceRoleProvider = {
-                if (pkg.isEmpty()) ServiceRoleProtection.NONE
-                else ActiveImeTracker.resolveServiceRoleProtectionSync(SystemState.systemContext, pkg, uid)
+                var resolved = ServiceRoleProtection.NONE
+                for (candidate in allPackages) {
+                    val role = ActiveImeTracker.resolveServiceRoleProtectionSync(SystemState.systemContext, candidate, uid)
+                    if (role.blocksFreeze) {
+                        resolved = role
+                        break
+                    }
+                }
+                resolved
             },
             hasForegroundService = { SystemState.checkAppFgService(uid) },
-            isActiveLiveWallpaper = { SystemState.isActiveLiveWallpaper(uid, pkg) },
+            isActiveLiveWallpaper = { allPackages.any { SystemState.isActiveLiveWallpaper(uid, it) } },
             isActiveAutofillService = {
-                pkg.isNotEmpty() && ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, pkg, uid)
+                allPackages.any { ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, it, uid) }
             },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
-            isWidgetApp = { SystemState.isWidgetApp(uid, pkg) },
+            isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
         )
         val gateReason = GateDecision.decideFreeze(gateCtx, prefs, checkFgs = true)
         if (gateReason.blocksFreeze && gateReason != GateReason.UNKNOWN_SERVICE_ROLES) {
@@ -126,8 +143,8 @@ object AppFreezeDiagnoser {
         }
 
         // 4. 系统省电「无限制 (MILLET_NO_RESTRICT_APP)」
-        val inForceFreeze = pkg.isNotEmpty() && AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, uid)
-        val inNoRestrict = pkg.isNotEmpty() && SystemBinderService.isPackageInNoRestrictSnapshot(pkg)
+        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, allPackages, uid)
+        val inNoRestrict = allPackages.any { SystemBinderService.isPackageInNoRestrictSnapshot(it) }
         if (inNoRestrict) {
             if (inForceFreeze) {
                 items.add(

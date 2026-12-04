@@ -650,6 +650,24 @@ object PowerKeeperState {
         return null
     }
 
+    fun resolvePackagesForUid(uid: Int, knownPackage: String? = null): List<String> {
+        val cached = if (uid > 0) {
+            UidPackageCache.lookupAll(uid) ?: run {
+                UidPackageCache.requestResolve(uid, applicationContext)
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        if (knownPackage.isNullOrBlank()) return cached
+        if (cached.isEmpty()) return listOf(knownPackage)
+        if (knownPackage in cached) return cached
+        return buildList(cached.size + 1) {
+            add(knownPackage)
+            addAll(cached)
+        }
+    }
+
     fun syncDualAppSupport(enabled: Boolean) {
         val loader = appClassLoader
             ?: milletPolicyInstance?.javaClass?.classLoader

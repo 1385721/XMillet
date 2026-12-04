@@ -325,7 +325,9 @@ object PowerKeeperHooks {
             if (PowerKeeperState.applicationContext == null) {
                 PowerKeeperState.applicationContext = svcCtx
             }
-            PowerKeeperBinderClient.ensurePowerKeeperBoundAsync(svcCtx)
+            val intent = param.args.getOrNull(0) as? Intent
+            val forceRebind = intent?.action == MilletIpcContract.ACTION_REBIND_POWER_KEEPER
+            PowerKeeperBinderClient.ensurePowerKeeperBoundAsync(svcCtx, force = forceRebind)
         }
     )
 

@@ -363,9 +363,12 @@ class SystemBinderService : Binder() {
                     Logger.error("重新启用 $pkg 失败: ${it.message}", it)
                 }
             }
-            // startService 对已运行的常驻服务是幂等的，无论是否刚改写启用状态均补一次启动请求。
+            // startService 对已运行的常驻服务是幂等的，附带自定义动作以在 P38 中强制补连回调且避免重复触发 onBootCompleted。
             runCatching {
-                ctx.startService(Intent().setClassName(pkg, MilletIpcContract.POWER_KEEPER_BACKGROUND_SERVICE))
+                ctx.startService(
+                    Intent(MilletIpcContract.ACTION_REBIND_POWER_KEEPER)
+                        .setClassName(pkg, MilletIpcContract.POWER_KEEPER_BACKGROUND_SERVICE)
+                )
             }.onSuccess {
                 bits = bits or MilletIpcContract.ENSURE_PK_BIT_STARTED
                 Logger.alwaysWarn("已向 $pkg 发起 PowerKeeperBackgroundService 启动请求")

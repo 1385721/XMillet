@@ -63,6 +63,9 @@ object MilletIpcContract {
     /** 电量与性能的后台常驻服务组件（system_server 侧拉起时使用） */
     const val POWER_KEEPER_BACKGROUND_SERVICE = "com.miui.powerkeeper.PowerKeeperBackgroundService"
 
+    /** system_server 通过 startService 唤醒电量与性能并要求强制补连双向 Binder 的自定义动作 */
+    const val ACTION_REBIND_POWER_KEEPER = "io.github.univers629.millet.ACTION_REBIND_POWER_KEEPER"
+
     const val MAX_UID_PACKAGES_QUERY = 512
     const val MAX_CLEANUP_BATTERY_REVERTS = 512
 

@@ -1,7 +1,9 @@
 package io.github.univers629.millet
 
+import android.app.Application
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookInstallRegistry
 import io.github.univers629.millet.core.HotReloadFingerprintPolicy
 import io.github.univers629.millet.core.Logger
@@ -32,6 +34,10 @@ import java.util.zip.ZipFile
  */
 class ModernHookEntry : XposedModule() {
 
+    override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        loadedProcessName = param.processName
+    }
+
     override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
         val classLoader = param.classLoader
         role = ROLE_SYSTEM_SERVER
@@ -42,6 +48,16 @@ class ModernHookEntry : XposedModule() {
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         val pkgName = param.packageName
         if (pkgName == SCOPE_POWERKEEPER) {
+            val processName = loadedProcessName ?: resolveCurrentProcessName()
+            if (!HookDecisions.shouldBootstrapPowerKeeper(pkgName, processName, param.isFirstPackage)) {
+                if (role == null) {
+                    Logger.alwaysWarn(
+                        "跳过非主电量与性能进程 (process=${processName ?: "unknown"}, isFirst=${param.isFirstPackage})，已 detach"
+                    )
+                    try { detach() } catch (_: Throwable) {}
+                }
+                return
+            }
             role = ROLE_POWERKEEPER
             roleClassLoader = param.classLoader
             bootstrapPowerKeeper(param.classLoader)
@@ -120,6 +136,7 @@ class ModernHookEntry : XposedModule() {
     }
 
     override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
+        loadedProcessName = param.processName
         val saved = param.savedInstanceState as? Array<*>
         val savedRole = saved?.getOrNull(0) as? String
         val savedLoader = saved?.getOrNull(1) as? ClassLoader
@@ -314,5 +331,11 @@ class ModernHookEntry : XposedModule() {
 
         @Volatile
         private var roleClassLoader: ClassLoader? = null
+
+        @Volatile
+        private var loadedProcessName: String? = null
+
+        private fun resolveCurrentProcessName(): String? =
+            runCatching { Application.getProcessName() }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 }

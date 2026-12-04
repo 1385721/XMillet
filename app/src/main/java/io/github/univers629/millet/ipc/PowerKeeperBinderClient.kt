@@ -1,6 +1,7 @@
 package io.github.univers629.millet.ipc
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -210,6 +211,11 @@ object PowerKeeperBinderClient {
      * 否则 `pkConnected` 会一直停在 false，「电量与性能」检测项永远过不去。
      */
     fun bindFromPowerKeeper(context: Context): Boolean {
+        val processName = runCatching { Application.getProcessName() }.getOrNull()
+        if (!processName.isNullOrBlank() && processName != MilletIpcContract.PACKAGE_POWER_KEEPER) {
+            Logger.alwaysWarn("忽略非主电量与性能进程的绑定请求: process=$processName")
+            return false
+        }
         if (bindFromPowerKeeperOnce(context)) {
             bindRetryAttempt = 0
             return true
@@ -249,18 +255,24 @@ object PowerKeeperBinderClient {
 
     /**
      * 当 `com.miui.powerkeeper` 进程存活但尚未完成握手（如开机重试耗尽或服务被重新拉起）时，
-     * 按节流窗口在 IO 线程补发一次 `bindFromPowerKeeper`。已建立有效链路时零 IPC 直接返回。
+     * 按节流窗口在 IO 线程补发一次 `bindFromPowerKeeper`。
+     *
+     * [force] 为 true 时忽略本地已注册标记并丢弃旧 Binder 缓存，用于响应 `system_server` 的显式补连唤醒。
      */
-    fun ensurePowerKeeperBoundAsync(context: Context) {
-        if (powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+    fun ensurePowerKeeperBoundAsync(context: Context, force: Boolean = false) {
+        if (!force && powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
         val now = SystemClock.elapsedRealtime()
         synchronized(bindRetryLock) {
-            if (powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+            if (!force && powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
             if (lastPowerKeeperEnsureElapsedMs > 0L && now - lastPowerKeeperEnsureElapsedMs < PK_RECONNECT_THROTTLE_MS) {
                 return
             }
             lastPowerKeeperEnsureElapsedMs = now
             bindRetryAttempt = 0
+            if (force) {
+                powerKeeperRegistered = false
+                remoteSystemBinder = null
+            }
         }
         val appCtx = context.applicationContext ?: context
         Logger.postIoTask {

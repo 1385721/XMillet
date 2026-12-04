@@ -207,4 +207,43 @@ class FreezeDiagnosticsAndHotReloadTest {
         assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, "", forceReload = false))
         assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload("", fp, forceReload = false))
     }
+
+    @Test
+    fun powerKeeperBootstrap_onlyMatchesMainProcessFirstPackage() {
+        assertTrue(
+            HookDecisions.shouldBootstrapPowerKeeper(
+                packageName = "com.miui.powerkeeper",
+                processName = "com.miui.powerkeeper",
+                isFirstPackage = true,
+            )
+        )
+        assertTrue(
+            HookDecisions.shouldBootstrapPowerKeeper(
+                packageName = "com.miui.powerkeeper",
+                processName = null,
+                isFirstPackage = true,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBootstrapPowerKeeper(
+                packageName = "com.miui.powerkeeper",
+                processName = "com.miui.powerkeeper:ui",
+                isFirstPackage = true,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBootstrapPowerKeeper(
+                packageName = "com.miui.powerkeeper",
+                processName = "com.android.settings",
+                isFirstPackage = false,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBootstrapPowerKeeper(
+                packageName = "com.miui.powerkeeper",
+                processName = "com.miui.powerkeeper",
+                isFirstPackage = false,
+            )
+        )
+    }
 }

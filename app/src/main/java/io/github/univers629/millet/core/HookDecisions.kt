@@ -249,4 +249,20 @@ object HookDecisions {
      */
     fun clampScreenOffFreezeDelayMs(delayMs: Int, fastScreenOffFreeze: Boolean = true): Int =
         if (fastScreenOffFreeze && delayMs > FAST_SCREEN_OFF_FREEZE_MS) FAST_SCREEN_OFF_FREEZE_MS else delayMs
+
+    /**
+     * 判断当前包加载事件是否属于 `com.miui.powerkeeper` 主后台进程。
+     *
+     * MIUI 14 至 HyperOS 4 的电量与性能均存在短生命周期 `:ui` 子进程（承载省电策略设置页等），
+     * 若在 `:ui` 子进程或其它 `android.uid.system` 进程二次加载包时安装 Hook 并注册 `PowerKeeper`
+     * 回调，子进程被系统回收后会触发 `DeathRecipient` 清空 `system_server` 侧的电量连接与账本。
+     */
+    fun shouldBootstrapPowerKeeper(
+        packageName: String,
+        processName: String?,
+        isFirstPackage: Boolean,
+    ): Boolean {
+        if (packageName != "com.miui.powerkeeper" || !isFirstPackage) return false
+        return processName.isNullOrBlank() || processName == "com.miui.powerkeeper"
+    }
 }

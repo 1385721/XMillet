@@ -298,7 +298,15 @@ class AppProfileViewModel(
                             "恢复系统省电策略失败：需要模块在线或 Root 授权"
                         }
                     )
+                } else if (checked) {
+                    runtimeRepo.refreshRuntimeAndProcesses(visible = false)
+                    scanProcesses()
                 }
+            }
+        } else if (checked) {
+            viewModelScope.launch {
+                runtimeRepo.refreshRuntimeAndProcesses(visible = false)
+                scanProcesses()
             }
         }
     }

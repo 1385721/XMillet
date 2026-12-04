@@ -49,8 +49,8 @@ android {
         applicationId = "io.github.univers629.millet"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1450
-        versionName = "1.4.5"
+        versionCode = 1460
+        versionName = "1.4.6"
         buildConfigField("String", "HOOK_FINGERPRINT", "\"$hookFingerprint\"")
 
         ndk {

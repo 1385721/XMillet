@@ -86,9 +86,12 @@ object SystemHooks {
 
                 PrefGroup.APP_SETS -> {
                     if (changedKey == PrefsKeys.WHITE_APP_SET || changedKey == "*") {
-                        // 白名单变更时同步刷新 S44 快照并对 ListAppsManager.USE_DATA_WHITE_LIST 做差分增删
+                        // 白名单变更时同步刷新 S44 快照并对 ListAppsManager.USE_DATA_WHITE_LIST 做差分增删，
+                        // 同时立即解冻此前已处于冻结态的新增白名单 UID。
                         runCatching { SystemState.syncUserWhiteListToListAppsManager() }
                             .onFailure { Logger.error("热同步 ListAppsManager 免冻白名单失败", it) }
+                        runCatching { SystemState.thawWhitelistedFrozenUids(snapshot.whiteAppSet) }
+                            .onFailure { Logger.error("解冻免冻白名单应用失败", it) }
                     }
                     when (changedKey) {
                         PrefsKeys.MESSAGE_APP_SET,

@@ -219,6 +219,46 @@ object SystemState {
     }
 
     /**
+     * 解冻当前仍处于冻结态的免冻白名单 UID（覆盖主用户与双开实例）。
+     *
+     * 若应用处于冻结态时被加入「免冻结白名单」，仅更新名单只会拦截后续冻结，
+     * 已停留在 cgroup freezer 中的进程（含同 cgroup 子进程）不会自动解冻；在此主动补解冻。
+     */
+    fun thawWhitelistedFrozenUids(whiteAppSet: Set<String>): Int {
+        if (!isGreezeReady || whiteAppSet.isEmpty()) return 0
+        val service = greezeService ?: return 0
+        val frozenUids = getFrozenUidsArray()
+        if (frozenUids.isEmpty()) return 0
+        val targets = ArrayList<Int>()
+        for (uid in frozenUids) {
+            if (!AppUidUtils.isManagedAppUid(uid)) continue
+            val pkg = getPackageNameForUid(uid) ?: continue
+            if (AppUidUtils.containsPolicyTarget(whiteAppSet, pkg, uid)) {
+                targets.add(uid)
+            }
+        }
+        if (targets.isEmpty()) return 0
+        val thawed = FreezeStatsRecorder.withModuleBatch(targets) { accepted ->
+            var count = 0
+            for (uid in targets) {
+                try {
+                    val result = XReflect.callMethod(service, "thawUid", uid, 1000, "XMillet white list")
+                    if (result == true) {
+                        accepted.add(uid)
+                        count++
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            count
+        }
+        if (thawed > 0) {
+            Logger.alwaysInfo("免冻白名单变更已主动解冻 $thawed 个冻结中 UID: $targets")
+        }
+        return thawed
+    }
+
+    /**
      * 获取当前所有已冻结的 uid 列表，并格式化为 `应用名@uid` 集合。
      * 真机声明：`com.miui.server.greeze.GreezeManagerService#getFrozenUids(int) : int[]`
      */

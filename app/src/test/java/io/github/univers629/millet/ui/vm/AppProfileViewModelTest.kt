@@ -1,7 +1,10 @@
 package io.github.univers629.millet.ui.vm
 
 import android.content.SharedPreferences
+import io.github.univers629.millet.core.AppFreezeDiagnosisItem
+import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.CloudListCodec
+import io.github.univers629.millet.core.DiagnosisSeverity
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.RootHelper
@@ -68,8 +71,11 @@ class AppProfileViewModelTest {
         var setBatteryCalls = 0
         var batteryWriteResult = true
         var ignoringBatteryOpt = false
+        var scannedProcesses: List<RootHelper.ProcessRawEntry> = emptyList()
+        var diagnoseCalls = 0
+        var diagnoseResult: AppFreezeDiagnosisReport? = null
 
-        override suspend fun scanAppProcesses(uid: Int): List<RootHelper.ProcessRawEntry> = emptyList()
+        override suspend fun scanAppProcesses(uid: Int): List<RootHelper.ProcessRawEntry> = scannedProcesses
         override suspend fun readSystemBatteryPolicy(packageName: String) = false to "智能推荐"
         override suspend fun isIgnoringBatteryOptimizations(packageName: String): Boolean = ignoringBatteryOpt
         override suspend fun setIgnoringBatteryOptimization(packageName: String): Boolean {
@@ -77,6 +83,10 @@ class AppProfileViewModelTest {
             return batteryWriteResult
         }
         override suspend fun restoreBatteryOptimization(packageName: String): Boolean = true
+        override suspend fun diagnoseAppFreeze(uid: Int, packageName: String): AppFreezeDiagnosisReport? {
+            diagnoseCalls++
+            return diagnoseResult
+        }
         override fun buildFallbackAppModel(packageName: String, uid: Int) = InstalledAppUiModel(
             appName = packageName,
             packageName = packageName,
@@ -262,6 +272,107 @@ class AppProfileViewModelTest {
         assertEquals("已忽略电池优化（AOSP 白名单）", vm.uiState.value.systemPolicyLabel)
 
         collector.cancel()
+        repoScope.cancel()
+    }
+
+    @Test
+    fun freezeStatusAndAsyncDiagnosisWorkForFrozenAndRunningApps() = runTest(mainRule.dispatcher) {
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = FakePackageSource(),
+            environmentSource = FakeRuntimeSource(),
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+        )
+
+        // 1. 全部进程已冻结 -> isAppFrozen == true
+        val frozenBridge = FakeBridge().apply {
+            scannedProcesses = listOf(
+                RootHelper.ProcessRawEntry(
+                    uid = 10301,
+                    pid = 1001,
+                    rssKb = 4096L,
+                    vszKb = 8192L,
+                    wchan = "do_freezer_trap",
+                    elapsedStr = "2分钟",
+                    processName = "com.example.frozen",
+                    packageName = "com.example.frozen",
+                    status = "S",
+                    freezerType = RootHelper.FreezerType.V2,
+                    freezeState = RootHelper.FreezeState.FROZEN,
+                )
+            )
+        }
+        val frozenVm = AppProfileViewModel(
+            packageName = "com.example.frozen",
+            uid = 10301,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            bridge = frozenBridge,
+            scanDelayMs = 0L,
+        )
+        val c1 = launch { frozenVm.uiState.collect() }
+        testScheduler.advanceUntilIdle()
+        assertTrue(frozenVm.uiState.value.isAppFrozen)
+        assertEquals(0, frozenBridge.diagnoseCalls)
+        c1.cancel()
+
+        // 2. 运行中应用 -> isAppFrozen == false，调用 diagnoseFreeze 异步拿到报告
+        val runningBridge = FakeBridge().apply {
+            scannedProcesses = listOf(
+                RootHelper.ProcessRawEntry(
+                    uid = 10302,
+                    pid = 2001,
+                    rssKb = 8192L,
+                    vszKb = 16384L,
+                    wchan = "ep_poll",
+                    elapsedStr = "1分钟",
+                    processName = "com.example.running",
+                    packageName = "com.example.running",
+                    status = "S",
+                    freezerType = RootHelper.FreezerType.UNKNOWN,
+                    freezeState = RootHelper.FreezeState.RUNNING,
+                )
+            )
+            diagnoseResult = AppFreezeDiagnosisReport(
+                uid = 10302,
+                packageName = "com.example.running",
+                greezeReady = true,
+                uidInGreezeFrozen = false,
+                items = listOf(
+                    AppFreezeDiagnosisItem(
+                        code = "no_restrict_app",
+                        severity = DiagnosisSeverity.BLOCKER,
+                        title = "系统省电策略为「无限制」",
+                        detail = "系统跳过冻结",
+                    )
+                ),
+            )
+        }
+        val runningVm = AppProfileViewModel(
+            packageName = "com.example.running",
+            uid = 10302,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            bridge = runningBridge,
+            scanDelayMs = 0L,
+        )
+        val c2 = launch { runningVm.uiState.collect() }
+        testScheduler.advanceUntilIdle()
+        assertFalse(runningVm.uiState.value.isAppFrozen)
+        assertEquals(0, runningBridge.diagnoseCalls)
+
+        runningVm.diagnoseFreeze()
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, runningBridge.diagnoseCalls)
+        assertFalse(runningVm.uiState.value.isDiagnosingFreeze)
+        assertEquals(1, runningVm.uiState.value.freezeDiagnosisReport?.items?.size)
+        assertEquals(null, runningVm.uiState.value.freezeDiagnosisError)
+
+        c2.cancel()
         repoScope.cancel()
     }
 }

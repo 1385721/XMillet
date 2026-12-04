@@ -46,6 +46,7 @@ object MilletIpcContract {
     const val TX_QUERY_UID_PACKAGES = 20     // 批量查询完整 UID 的成员包名，只读
     const val TX_CLEANUP_RESIDUE = 21        // 卸载前清理残留（释放 Doze、回收旧键、按需还原省电策略、删除 /data/system/XMillet）
     const val TX_ENSURE_POWER_KEEPER = 22    // 启用并拉起电量与性能 -> 位掩码 int（见 ENSURE_PK_BIT_*）
+    const val TX_DIAGNOSE_APP_FREEZE = 23    // 按需诊断单应用「为什么未冻结」(uid, packageName) -> String (AppFreezeDiagnosisCodec v1)
 
     /** `TX_ENSURE_POWER_KEEPER` 返回位掩码：本次改写了组件启用状态。 */
     const val ENSURE_PK_BIT_ENABLED = 1

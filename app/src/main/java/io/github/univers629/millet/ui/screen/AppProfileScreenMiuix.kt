@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,12 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.core.FreezeModeLabels
 import io.github.univers629.millet.core.RootHelper
+import io.github.univers629.millet.ui.component.AppFreezeDiagnosisSheetMiuix
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
+import io.github.univers629.millet.ui.component.XMilletIcons
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
@@ -130,6 +133,7 @@ fun AppProfileRoute(
         uiState = uiState,
         onBack = onBack,
         onRefreshProcesses = vm::refreshProcesses,
+        onDiagnoseFreeze = vm::diagnoseFreeze,
         onSetWhiteList = vm::setWhiteList,
         onSetMessageApp = vm::setMessageApp,
         onSetNotFreezeWhenHasFgs = vm::setNotFreezeWhenHasFgs,
@@ -145,6 +149,7 @@ fun AppProfileContent(
     uiState: AppProfileUiState,
     onBack: () -> Unit,
     onRefreshProcesses: () -> Unit,
+    onDiagnoseFreeze: () -> Unit = {},
     onSetWhiteList: (Boolean) -> Unit,
     onSetMessageApp: (Boolean) -> Unit,
     onSetNotFreezeWhenHasFgs: (Boolean) -> Unit,
@@ -176,7 +181,10 @@ fun AppProfileContent(
     val inIgnoreNetworkWake = uiState.inIgnoreNetworkWake
     val systemUnrestricted = uiState.systemUnrestricted
     val systemPolicyLabel = uiState.systemPolicyLabel
+    val isAppFrozen = uiState.isAppFrozen
+    val hasRunningProcess = appProcesses.any { it.freezeState == RootHelper.FreezeState.RUNNING }
     val refreshProcesses = onRefreshProcesses
+    var showFreezeSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -200,6 +208,16 @@ fun AppProfileContent(
                         }
                     },
                     actions = {
+                        BarIconButton(
+                            icon = XMilletIcons.Snowflake,
+                            contentDescription = if (isAppFrozen) "已冻结状态" else "未冻结诊断",
+                            tint = when {
+                                isAppFrozen -> colorScheme.primary
+                                hasRunningProcess -> Color(0xFFFF9500)
+                                else -> colorScheme.onBackground.copy(alpha = 0.65f)
+                            },
+                            onClick = { showFreezeSheet = true },
+                        )
                         val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
                             icon = MiuixIcons.Symbol.MoreCircle,
@@ -784,6 +802,21 @@ fun AppProfileContent(
                     )
                 }
             }
+
+            AppFreezeDiagnosisSheetMiuix(
+                show = showFreezeSheet,
+                appName = app.appName,
+                packageName = app.packageName,
+                uid = app.uid,
+                isFrozen = isAppFrozen,
+                appProcesses = appProcesses,
+                hasScannedProcesses = hasScannedProcesses,
+                isDiagnosing = uiState.isDiagnosingFreeze,
+                diagnosisReport = uiState.freezeDiagnosisReport,
+                diagnosisError = uiState.freezeDiagnosisError,
+                onRunDiagnosis = onDiagnoseFreeze,
+                onDismiss = { showFreezeSheet = false },
+            )
         }
     }
 }

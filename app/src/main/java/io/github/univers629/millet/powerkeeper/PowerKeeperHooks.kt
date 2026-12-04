@@ -13,6 +13,7 @@ import io.github.univers629.millet.core.GateDecision
 import io.github.univers629.millet.core.ModernHookInstaller
 import io.github.univers629.millet.core.XReflect
 import io.github.univers629.millet.core.HookInstallRegistry
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
@@ -1172,6 +1173,11 @@ object PowerKeeperHooks {
         paramTypes = listOf(Int::class.javaPrimitiveType!!),
         gate = { RomCapabilities.hasMethod(CLASS_APP_CLUSTER_CONTROLLER, "isControlApp", classLoader) },
         mode = HookMode.BEFORE,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidStateChanged"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateAppState"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "handleMessage"),
+        ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val prefs = PrefReader.powerKeeperPrefs

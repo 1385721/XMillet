@@ -3,10 +3,12 @@ package io.github.univers629.millet
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import io.github.univers629.millet.core.HookInstallRegistry
+import io.github.univers629.millet.core.HotReloadFingerprintPolicy
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.ModernBridge
 import io.github.univers629.millet.core.ModernHookInstaller
 import io.github.univers629.millet.core.PrefReader
+import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.ipc.MilletIpcContract
 import io.github.univers629.millet.ipc.SystemBinderService
 import io.github.univers629.millet.powerkeeper.PowerKeeperHooks
@@ -16,6 +18,7 @@ import io.github.univers629.millet.system.FreezeStatsRecorder
 import io.github.univers629.millet.system.ModuleCleanupManager
 import io.github.univers629.millet.system.SystemHooks
 import io.github.univers629.millet.system.SystemState
+import java.util.zip.ZipFile
 
 /**
  * 现代化 Modern LSPosed / LibXposed (API 102) 模块主入口。
@@ -76,6 +79,15 @@ class ModernHookEntry : XposedModule() {
         val savedLoader = roleClassLoader
         if (savedRole == null || savedLoader == null) {
             Logger.alwaysWarn("XMillet 热重载：缺少上一代装机上下文，放弃本次热重载，请重启设备")
+            return false
+        }
+        val forceReload = param.extras?.getBoolean(HotReloadFingerprintPolicy.EXTRA_FORCE_HOT_RELOAD, false) == true
+        val incomingFingerprint = readIncomingHookFingerprint(savedRole)
+        if (!HotReloadFingerprintPolicy.shouldProceedHotReload(BuildConfig.HOOK_FINGERPRINT, incomingFingerprint, forceReload)) {
+            Logger.alwaysWarn(
+                "XMillet 热重载：Hook 源码指纹未变化（${BuildConfig.HOOK_FINGERPRINT.take(12)}），" +
+                    "跳过自动热重载（$savedRole）；如需强制重装可在诊断页手动点击「热重载」"
+            )
             return false
         }
         // powerkeeper / App 的注册信息与 PowerKeeper 宿主实例句柄一起带过去（均为宿主或框架对象，不携带模块类实例）：
@@ -254,6 +266,32 @@ class ModernHookEntry : XposedModule() {
         } catch (t: Throwable) {
             Logger.error("配置自检失败[$scene]: ${t.message}", t)
         }
+    }
+
+    /**
+     * 从当前最新安装的模块 APK 中读取 `assets/hook_fingerprint.txt`。
+     *
+     * `onHotReloading` 运行在旧代代码中，`moduleApplicationInfo.sourceDir` 仍缓存着旧代加载时的
+     * APK 路径（覆盖安装后旧路径已被 PackageManager 清理）；因此优先通过宿主 Context 的
+     * `PackageManager` 实时查询最新 APK 路径，仅在取不到时回退缓存路径。
+     */
+    private fun readIncomingHookFingerprint(savedRole: String): String? {
+        val hostContext = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> SystemState.systemContext
+            ROLE_POWERKEEPER -> PowerKeeperState.applicationContext ?: PowerKeeperState.reacquireApplicationContext()
+            else -> null
+        }
+        val liveSourceDir = runCatching {
+            hostContext?.packageManager?.getApplicationInfo(PrefsKeys.MODULE_PACKAGE, 0)?.sourceDir
+        }.getOrNull()
+        val sourceDir = liveSourceDir ?: runCatching { moduleApplicationInfo.sourceDir }.getOrNull() ?: return null
+        return runCatching {
+            ZipFile(sourceDir).use { apk ->
+                val entry = apk.getEntry(HotReloadFingerprintPolicy.HOOK_FINGERPRINT_ASSET) ?: return@use null
+                apk.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+                    .takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
     }
 
     companion object {

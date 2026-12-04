@@ -8,6 +8,8 @@ import android.provider.Settings
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.CloudConfigReader
 import io.github.univers629.millet.core.CloudListCodec
+import io.github.univers629.millet.core.ConflictEnvironmentDetector
+import io.github.univers629.millet.core.ConflictReport
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
@@ -64,6 +66,7 @@ interface RuntimeEnvironmentSource {
     suspend fun readBatteryUnrestrictedPackages(): Set<String>
     suspend fun thawAllFrozenUids(): Int
     suspend fun queryKernelFreezerReport(): PowerKeeperBinderClient.KernelFreezerReport? = null
+    suspend fun scanConflictEnvironment(): ConflictReport = ConflictReport.EMPTY
     suspend fun refreshFrameworkState() = Unit
     suspend fun isPowerKeeperSilentWakeEligible(): Boolean = false
     suspend fun wakePowerKeeperIfEnabled(): Int? = null
@@ -256,6 +259,11 @@ internal class AndroidRuntimeEnvironmentSource(
             PowerKeeperBinderClient.queryKernelFreezerReport()
         }
 
+    override suspend fun scanConflictEnvironment(): ConflictReport =
+        withContext(ioDispatcher) {
+            ConflictEnvironmentDetector.scan(appContext)
+        }
+
     override suspend fun refreshFrameworkState() {
         withContext(ioDispatcher) {
             XposedPrefsBridge.refreshFrameworkState()
@@ -323,6 +331,11 @@ class RuntimeAndAppsRepository(
     private val _kernelReportFlow = MutableStateFlow<PowerKeeperBinderClient.KernelFreezerReport?>(null)
     val kernelReportFlow: StateFlow<PowerKeeperBinderClient.KernelFreezerReport?> =
         _kernelReportFlow.asStateFlow()
+
+    private val _conflictReportFlow = MutableStateFlow(ConflictReport.EMPTY)
+    val conflictReportFlow: StateFlow<ConflictReport> = _conflictReportFlow.asStateFlow()
+
+    private var hasScannedConflicts = false
 
     private val _isKernelProbingFlow = MutableStateFlow(false)
     val isKernelProbingFlow: StateFlow<Boolean> = _isKernelProbingFlow.asStateFlow()
@@ -541,6 +554,22 @@ class RuntimeAndAppsRepository(
         if (!_runtimeStatusFlow.value.binderAlive) {
             _kernelReportFlow.value = null
             lastKernelProbeAtMs = 0L
+            if (force || !hasScannedConflicts) {
+                kernelProbeMutex.withLock {
+                    if (force || !hasScannedConflicts) {
+                        _isKernelProbingFlow.value = true
+                        try {
+                            runCatching { environmentSource.scanConflictEnvironment() }
+                                .onSuccess {
+                                    _conflictReportFlow.value = it
+                                    hasScannedConflicts = true
+                                }
+                        } finally {
+                            _isKernelProbingFlow.value = false
+                        }
+                    }
+                }
+            }
             return
         }
         if (!force && (kernelProbeMutex.isLocked || shouldSkipBackgroundKernelProbe())) return
@@ -558,6 +587,15 @@ class RuntimeAndAppsRepository(
                 } catch (c: CancellationException) {
                     throw c
                 } catch (_: Throwable) {
+                }
+                if (force || !hasScannedConflicts) {
+                    try {
+                        _conflictReportFlow.value = environmentSource.scanConflictEnvironment()
+                        hasScannedConflicts = true
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                    }
                 }
                 val report = try {
                     environmentSource.queryKernelFreezerReport()

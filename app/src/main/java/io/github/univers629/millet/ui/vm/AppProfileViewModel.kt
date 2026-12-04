@@ -6,6 +6,7 @@ import android.os.PowerManager
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BatteryPolicyHelper
 import io.github.univers629.millet.core.HookDecisions
@@ -58,6 +59,7 @@ interface AppProfileSystemBridge {
     suspend fun isIgnoringBatteryOptimizations(packageName: String): Boolean = false
     suspend fun setIgnoringBatteryOptimization(packageName: String): Boolean
     suspend fun restoreBatteryOptimization(packageName: String): Boolean
+    suspend fun diagnoseAppFreeze(uid: Int, packageName: String): AppFreezeDiagnosisReport? = null
     fun buildFallbackAppModel(packageName: String, uid: Int): InstalledAppUiModel
 }
 
@@ -98,6 +100,11 @@ internal class AndroidAppProfileSystemBridge(
 
     override suspend fun restoreBatteryOptimization(packageName: String): Boolean =
         SystemBatteryOptimizationHelper.restoreAppBatteryOptimizationToDefault(appContext, packageName)
+
+    override suspend fun diagnoseAppFreeze(uid: Int, packageName: String): AppFreezeDiagnosisReport? =
+        withContext(ioDispatcher) {
+            PowerKeeperBinderClient.diagnoseAppFreeze(uid, packageName)
+        }
 
     override fun buildFallbackAppModel(packageName: String, uid: Int): InstalledAppUiModel {
         val pm = appContext.packageManager
@@ -140,6 +147,10 @@ data class AppProfileUiState(
     val hasScannedProcesses: Boolean = false,
     val systemUnrestricted: Boolean = false,
     val systemPolicyLabel: String = "读取中…",
+    val isAppFrozen: Boolean = false,
+    val isDiagnosingFreeze: Boolean = false,
+    val freezeDiagnosisReport: AppFreezeDiagnosisReport? = null,
+    val freezeDiagnosisError: String? = null,
 )
 
 private data class LocalProfileState(
@@ -151,6 +162,9 @@ private data class LocalProfileState(
     val systemUnrestricted: Boolean = false,
     val systemIgnoringBatteryOpt: Boolean = false,
     val systemPolicyLabel: String = "读取中…",
+    val isDiagnosingFreeze: Boolean = false,
+    val freezeDiagnosisReport: AppFreezeDiagnosisReport? = null,
+    val freezeDiagnosisError: String? = null,
 )
 
 /**
@@ -184,15 +198,24 @@ class AppProfileViewModel(
 
     val uiState: StateFlow<AppProfileUiState> = combine(
         runtimeRepo.installedAppsFlow,
+        runtimeRepo.runningProcessesFlow,
         policyRepo.prefsFlow,
         localState,
-    ) { apps, prefs, local ->
+    ) { apps, runningProcs, prefs, local ->
         val resolved = apps.find { it.packageName == packageName && it.uid == uid } ?: fallbackApp
-        buildUiState(resolved, prefs, local)
+        val repoFrozen = runningProcs.any { it.packageName == packageName && it.uid == uid && it.isFrozen }
+        buildUiState(resolved, prefs, local, repoFrozen)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = buildUiState(fallbackApp, policyRepo.prefsFlow.value, localState.value),
+        initialValue = buildUiState(
+            fallbackApp,
+            policyRepo.prefsFlow.value,
+            localState.value,
+            runtimeRepo.runningProcessesFlow.value.any {
+                it.packageName == packageName && it.uid == uid && it.isFrozen
+            },
+        ),
     )
 
     init {
@@ -208,6 +231,50 @@ class AppProfileViewModel(
     fun refreshProcesses() {
         viewModelScope.launch {
             scanProcesses()
+        }
+    }
+
+    /**
+     * 仅针对运行中或未确认状态的应用，异步向 `system_server` 请求未冻结诊断。
+     */
+    fun diagnoseFreeze() {
+        if (localState.value.isDiagnosingFreeze) return
+        viewModelScope.launch {
+            localState.update {
+                it.copy(
+                    isDiagnosingFreeze = true,
+                    freezeDiagnosisError = null,
+                )
+            }
+            try {
+                val report = bridge.diagnoseAppFreeze(uid, packageName)
+                if (report == null) {
+                    localState.update {
+                        it.copy(
+                            freezeDiagnosisReport = null,
+                            freezeDiagnosisError = "无法连接到系统服务诊断接口：请确认模块已激活且 system_server 已重载到最新版本。",
+                        )
+                    }
+                } else {
+                    localState.update {
+                        it.copy(
+                            freezeDiagnosisReport = report,
+                            freezeDiagnosisError = null,
+                        )
+                    }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                localState.update {
+                    it.copy(
+                        freezeDiagnosisReport = null,
+                        freezeDiagnosisError = "诊断异常：${t.message ?: t.javaClass.simpleName}",
+                    )
+                }
+            } finally {
+                localState.update { it.copy(isDiagnosingFreeze = false) }
+            }
         }
     }
 
@@ -317,6 +384,7 @@ class AppProfileViewModel(
         app: InstalledAppUiModel,
         prefs: PrefsSnapshot,
         local: LocalProfileState,
+        repoFrozen: Boolean = false,
     ): AppProfileUiState {
         val isMessageDozeActive = packageName in HookDecisions.resolveMessageDozePackages(prefs)
         val resolvedPolicyLabel = if (
@@ -329,6 +397,12 @@ class AppProfileViewModel(
             )
         } else {
             local.systemPolicyLabel
+        }
+        val isAppFrozen = when {
+            local.appProcesses.isNotEmpty() ->
+                local.appProcesses.all { it.freezeState == RootHelper.FreezeState.FROZEN }
+            !local.hasScannedProcesses -> repoFrozen
+            else -> false
         }
         return AppProfileUiState(
             app = app,
@@ -346,6 +420,10 @@ class AppProfileViewModel(
             hasScannedProcesses = local.hasScannedProcesses,
             systemUnrestricted = local.systemUnrestricted,
             systemPolicyLabel = resolvedPolicyLabel,
+            isAppFrozen = isAppFrozen,
+            isDiagnosingFreeze = local.isDiagnosingFreeze,
+            freezeDiagnosisReport = local.freezeDiagnosisReport,
+            freezeDiagnosisError = local.freezeDiagnosisError,
         )
     }
 

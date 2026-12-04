@@ -5,6 +5,7 @@ import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppGateContext
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BroadcastGateVerdict
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.FreezeReasonClassifier
 import io.github.univers629.millet.core.GateDecision
 import io.github.univers629.millet.core.GateReason
@@ -1098,6 +1099,12 @@ object FreezeGateHooks {
         methodName = "isUidValid",
         paramTypes = listOf(Int::class.javaPrimitiveType!!),
         mode = HookMode.BEFORE,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_AUROGON_MODE, "checkAppStatusForFreeze"),
+            DeoptimizeTarget(CLASS_AUROGON_MODE, "updateTargetList"),
+            DeoptimizeTarget(CLASS_AUROGON_MODE, "triggerImmobulusMode"),
+            DeoptimizeTarget(CLASS_AUROGON_MODE, "addImmobulusApp"),
+        ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             if (!io.github.univers629.millet.core.AppUidUtils.isDualAppUid(uid)) return@HookSpec
@@ -1226,7 +1233,19 @@ object FreezeGateHooks {
             val freezeAble = policyFreezeAble
                 ?: resolvePolicyConst(declaring, "FREEZE_ABLE")?.also { policyFreezeAble = it }
                 ?: return@HookSpec
-            if ((param.result as? Int) != freezeAble) return@HookSpec
+            val resultCode = param.result as? Int
+            if (resultCode != freezeAble) {
+                val rawReason = try {
+                    (XReflect.findFieldOrNull(declaring, "mLastReason")?.get(param.thisObject) as? String)
+                        ?.trim()?.takeIf { it.isNotEmpty() }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (rawReason != null) {
+                    FreezeRejectionTracker.record(uid, rawReason, "PolicyMaker")
+                }
+                return@HookSpec
+            }
             val cannotFreeze = policyCannotFreeze
                 ?: resolvePolicyConst(declaring, "CANNOT_FREEZE")?.also { policyCannotFreeze = it }
                 ?: return@HookSpec
@@ -1236,6 +1255,7 @@ object FreezeGateHooks {
             val gateReason = GateDecision.decideFreeze(buildSystemGateContext(uid, pkg), prefs, checkFgs = false)
             if (!gateReason.blocksFreeze) return@HookSpec
             param.result = cannotFreeze
+            FreezeRejectionTracker.record(uid, gateReason.label, "ModuleGate")
             if (gateReason.recordsProtectStat && prefs.freezeStats) {
                 FreezeStatsRecorder.recordProtect(uid, "isAllowFreeze", pkg)
             }
@@ -1321,6 +1341,10 @@ object FreezeGateHooks {
         methodName = "isInWhiteList",
         paramTypes = listOf(String::class.java),
         mode = HookMode.AFTER,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_POLICY_MAKER, "preCheckSystemApp"),
+            DeoptimizeTarget(CLASS_POLICY_MAKER, "checkFilterWhitelist"),
+        ),
         after = { param ->
             val pkg = param.args.getOrNull(0) as? String ?: return@HookSpec
             if (param.result == true) return@HookSpec
@@ -1402,15 +1426,29 @@ object FreezeGateHooks {
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
             if (param.throwable != null) return@HookSpec
-            if (param.result != true) return@HookSpec
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
             val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
+            if (param.result != true) {
+                if (policy == POLICY_CANNOT_FREEZE && AppUidUtils.isManagedAppUid(uid)) {
+                    val mask = try {
+                        XReflect.getIntFieldOr(param.thisObject, "mContinueReason")
+                    } catch (_: Throwable) {
+                        0
+                    }
+                    val reasonName = io.github.univers629.millet.core.AppFreezeDiagnosisCodec.filterMaskToReasonName(mask)
+                    if (reasonName.isNotEmpty()) {
+                        FreezeRejectionTracker.record(uid, reasonName, "AurogonFilter")
+                    }
+                }
+                return@HookSpec
+            }
             val prefs = PrefReader.systemPrefs
             if (!shouldInterceptAurogonFilter(uid, pkg, policy, prefs)) return@HookSpec
             param.result = false
             try { XReflect.setObjectField(param.thisObject, "mContinueReason", MSG_FILTER_NO_RESTRICT_CASE) } catch (_: Throwable) {}
             if (policy == POLICY_CANNOT_FREEZE) {
+                FreezeRejectionTracker.record(uid, "whiteapp", "ModuleGate")
                 if (prefs.freezeStats) {
                     FreezeStatsRecorder.recordProtect(uid, "filter", pkg)
                 }

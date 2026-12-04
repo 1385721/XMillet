@@ -9,6 +9,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
+import io.github.univers629.millet.core.AppFreezeDiagnosisCodec
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.DozeDiagnostics
 import io.github.univers629.millet.core.FreezeStatsCodec
@@ -20,6 +21,7 @@ import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.RomCapabilities
 import io.github.univers629.millet.core.StatsWindow
+import io.github.univers629.millet.system.AppFreezeDiagnoser
 import io.github.univers629.millet.system.BatteryPolicyApplier
 import io.github.univers629.millet.system.BroadcastAndDozeHooks
 import io.github.univers629.millet.system.FreezeStatsRecorder
@@ -303,6 +305,16 @@ class SystemBinderService : Binder() {
                     reply?.writeInt(report.removedNoRestrictCount)
                     reply?.writeInt(report.deletedFilesCount)
                     reply?.writeInt(if (report.dozeReleased) 1 else 0)
+                    true
+                }
+
+                MilletIpcContract.TX_DIAGNOSE_APP_FREEZE -> {
+                    data.enforceInterface(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+                    val uid = data.readInt()
+                    val pkg = data.readString().orEmpty()
+                    val report = AppFreezeDiagnoser.diagnose(uid, pkg)
+                    reply?.writeNoException()
+                    reply?.writeString(AppFreezeDiagnosisCodec.encode(report))
                     true
                 }
 

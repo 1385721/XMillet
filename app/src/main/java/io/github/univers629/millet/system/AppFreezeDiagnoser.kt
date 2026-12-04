@@ -1,0 +1,402 @@
+package io.github.univers629.millet.system
+
+import android.os.BatteryManager
+import android.os.SystemClock
+import io.github.univers629.millet.core.ActiveImeTracker
+import io.github.univers629.millet.core.AppFreezeDiagnosisCodec
+import io.github.univers629.millet.core.AppFreezeDiagnosisItem
+import io.github.univers629.millet.core.AppFreezeDiagnosisReport
+import io.github.univers629.millet.core.AppGateContext
+import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.DiagnosisSeverity
+import io.github.univers629.millet.core.GateDecision
+import io.github.univers629.millet.core.GateReason
+import io.github.univers629.millet.core.PrefReader
+import io.github.univers629.millet.core.ServiceRoleProtection
+import io.github.univers629.millet.core.XReflect
+import io.github.univers629.millet.ipc.SystemBinderService
+
+/**
+ * system_server 侧单应用「为什么未冻结」按需实时诊断器。
+ *
+ * 仅在用户在「应用策略配置」页点击未冻结应用的雪花诊断按钮时通过 `TX_DIAGNOSE_APP_FREEZE` 触发，
+ * 全程只读系统与模块内存状态，绝不主动冻结/解冻、绝不修改系统配置、绝不阻塞平台锁。
+ */
+object AppFreezeDiagnoser {
+
+    private const val CLASS_GREEZE_SERVICE_UTILS = "com.miui.server.greeze.GreezeServiceUtils"
+    private const val CLASS_LIST_APPS_MANAGER = "com.miui.server.greeze.power.ListAppsManager"
+
+    fun diagnose(uid: Int, packageName: String): AppFreezeDiagnosisReport {
+        val pkg = packageName.trim().ifEmpty { SystemState.getPackageNameForUid(uid).orEmpty() }
+        val greezeReady = SystemState.isGreezeReady && SystemState.greezeService != null
+        val uidFrozen = greezeReady && SystemState.isUidFrozen(uid)
+        val prefs = PrefReader.systemPrefs
+        val items = ArrayList<AppFreezeDiagnosisItem>()
+
+        // 0. 底层服务状态
+        if (!greezeReady) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "greeze_unready",
+                    severity = DiagnosisSeverity.BLOCKER,
+                    title = "官方 Greeze 服务尚未就绪",
+                    detail = "system_server 侧尚未捕获到 GreezeManagerService，请先在首页「运行环境与服务检测」排查冲突模块或服务状态。",
+                    suggestion = "返回首页点击右上角雪花图标检查官方 Millet 后端状态",
+                )
+            )
+            return AppFreezeDiagnosisReport(
+                uid = uid,
+                packageName = pkg,
+                greezeReady = false,
+                uidInGreezeFrozen = false,
+                items = items,
+            )
+        }
+
+        // 1. 若 Greeze 记账已冻结，但进程快照仍显示运行中/未确认（如部分子进程未冻或快照滞后）
+        if (uidFrozen) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "greeze_frozen_mismatch",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "Greeze 官方记账已标记为冻结",
+                    detail = "官方 Greeze 已将该 UID 记为冻结态，但进程快照中可能存在部分未冻结子进程、瞬时解冻或快照未刷新。",
+                    suggestion = "可点击页面内「刷新进程状态」按钮重新核对各进程冻结态",
+                )
+            )
+        }
+
+        // 2. 双开应用未开启双开冻结开关
+        val isDualApp = AppUidUtils.isDualAppUid(uid)
+        if (isDualApp && !prefs.freezeDualApp) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "dual_app_disabled",
+                    severity = DiagnosisSeverity.BLOCKER,
+                    title = "未开启「双开应用冻结」总开关",
+                    detail = "当前目标为双开空间实例（user 999），XMillet 的双开冻结开关处于关闭状态，官方默认不冻结双开 UID。",
+                    suggestion = "前往 XMillet「设置」中开启「冻结双开应用」",
+                )
+            )
+        }
+
+        // 3. 模块自身冻结闸门（白名单 / 内置保护 / 默认输入法 / 无障碍 / 活跃前台服务保护）
+        // 诊断运行在 Binder 线程，不在平台锁内：使用同步角色读取与严格前景判断，
+        // 绝不复用钩子热路径的「缓存过期按可能在前台/未知角色保守阻断」兜底，防止诊断结果抖动。
+        val liveForeground = SystemState.isUidGreezeForegroundForThaw(uid) ||
+            probeIsAppShowOnWindows(uid) == true ||
+            ForegroundState.isForeground(pkg) == true
+        val gateCtx = AppGateContext(
+            uid = uid,
+            packageName = pkg,
+            isGreezeReady = true,
+            isUidFrozen = { uidFrozen },
+            isCurrentlyForeground = { liveForeground },
+            serviceRoleProvider = {
+                if (pkg.isEmpty()) ServiceRoleProtection.NONE
+                else ActiveImeTracker.resolveServiceRoleProtectionSync(SystemState.systemContext, pkg, uid)
+            },
+            hasForegroundService = { SystemState.checkAppFgService(uid) },
+            isActiveLiveWallpaper = { SystemState.isActiveLiveWallpaper(uid, pkg) },
+            isActiveAutofillService = {
+                pkg.isNotEmpty() && ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, pkg, uid)
+            },
+            isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
+            isWidgetApp = { SystemState.isWidgetApp(uid, pkg) },
+        )
+        val gateReason = GateDecision.decideFreeze(gateCtx, prefs, checkFgs = true)
+        if (gateReason.blocksFreeze && gateReason != GateReason.UNKNOWN_SERVICE_ROLES) {
+            val suggestion = when (gateReason) {
+                GateReason.WHITE_LIST -> "如需恢复冻结，请在当前页关闭「免冻白名单」开关"
+                GateReason.FOREGROUND_SERVICE -> "如需冻结带前台服务的应用，可关闭「活跃前台服务不冻结」或开启「强制冻结」"
+                GateReason.DEFAULT_IME, GateReason.ACCESSIBILITY_SERVICE, GateReason.BUILTIN_PROTECT ->
+                    "属于系统核心交互硬保护，为防卡死不建议冻结"
+                else -> null
+            }
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "module_gate_${gateReason.key}",
+                    severity = DiagnosisSeverity.BLOCKER,
+                    title = "模块冻结闸门保护：${gateReason.label}",
+                    detail = "XMillet 主动拦截了对该应用的冻结请求（原因：${gateReason.label}）。",
+                    suggestion = suggestion,
+                )
+            )
+        }
+
+        // 4. 系统省电「无限制 (MILLET_NO_RESTRICT_APP)」
+        val inForceFreeze = pkg.isNotEmpty() && AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, uid)
+        val inNoRestrict = pkg.isNotEmpty() && SystemBinderService.isPackageInNoRestrictSnapshot(pkg)
+        if (inNoRestrict) {
+            if (inForceFreeze) {
+                items.add(
+                    AppFreezeDiagnosisItem(
+                        code = "no_restrict_bypassed",
+                        severity = DiagnosisSeverity.INFO,
+                        title = "系统省电为「无限制」（已配置强制冻结绕过）",
+                        detail = "该应用在系统 MILLET_NO_RESTRICT_APP 名单内；因已开启强制冻结，模块会在过滤层与息屏时绕过该无限制豁免。",
+                    )
+                )
+            } else {
+                items.add(
+                    AppFreezeDiagnosisItem(
+                        code = "no_restrict_app",
+                        severity = DiagnosisSeverity.BLOCKER,
+                        title = "系统省电策略为「无限制」",
+                        detail = "应用位于系统 MILLET_NO_RESTRICT_APP 名单中，官方 Greeze 常规流程会跳过冻结。",
+                        suggestion = "点击页面下方前往系统省电策略改为「智能限制后台运行」，或在当前页开启「强制冻结」",
+                    )
+                )
+            }
+        }
+
+        // 5. 官方云墓碑白名单 / 系统免冻白名单（只读反射，不存在时静默跳过）
+        if (pkg.isNotEmpty()) {
+            val cloudWhite = probeListAppsBoolean("isInCloudWhiteList", pkg)
+            if (cloudWhite == true) {
+                items.add(
+                    AppFreezeDiagnosisItem(
+                        code = "official_cloud_white",
+                        severity = DiagnosisSeverity.BLOCKER,
+                        title = "命中官方云端墓碑白名单",
+                        detail = "系统 ListAppsManager 仍将该包记录在官方云控免冻名单中。",
+                        suggestion = if (prefs.blockCloudFrozenWhitelist) {
+                            "已在云白名单管理中关闭官方云墓碑白，若仍滞留可尝试重启或等待列表刷新"
+                        } else {
+                            "前往「云白名单管理」关闭「启用官方云墓碑白」即可接管"
+                        },
+                    )
+                )
+            }
+            val officialWhite = probeListAppsBoolean("isInWhiteList", pkg)
+            if (officialWhite == true && gateReason != GateReason.WHITE_LIST) {
+                items.add(
+                    AppFreezeDiagnosisItem(
+                        code = "official_system_white",
+                        severity = DiagnosisSeverity.BLOCKER,
+                        title = "命中系统原生免冻白名单",
+                        detail = "系统 ListAppsManager#isInWhiteList 返回 true，官方冻结策略会跳过该应用。",
+                    )
+                )
+            }
+        }
+
+        // 6. 实时运行态活跃信号（前台可见 / FGS / 音频 / 定位 / 特殊系统角色 / 充电）
+        if (liveForeground) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_foreground",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "当前处于前台或窗口可见",
+                    detail = "系统检测到该应用正在前台运行或存在可见窗口（含分屏/小窗），退到后台后才会进入冻结流程。",
+                )
+            )
+        }
+        val hasFgs = gateCtx.hasForegroundService()
+        if (hasFgs && gateReason != GateReason.FOREGROUND_SERVICE) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_fgs",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "存在活跃前台服务",
+                    detail = "Aurogon 检测到该 UID 当前持有活跃 Foreground Service，官方策略通常会暂缓或跳过冻结。",
+                    suggestion = if (!inForceFreeze) "若确认无需常驻，可尝试开启「强制冻结」" else null,
+                )
+            )
+        }
+        if (probeGreezeServiceUtilBoolean("isUidAudioActive", uid) == true) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_audio",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "正在占用音频播放 / 录制",
+                    detail = "官方音频感知接口报告该应用音频活跃，停止播放/录音后即可恢复冻结。",
+                )
+            )
+        }
+        if (probeGreezeServiceUtilBoolean("isUidGpsActive", uid) == true) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_gps",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "正在使用 GPS 定位",
+                    detail = "官方定位感知接口报告该应用正在定位，结束定位后即可恢复冻结。",
+                )
+            )
+        }
+        if (gateCtx.isActiveLiveWallpaper()) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "role_live_wallpaper",
+                    severity = DiagnosisSeverity.BLOCKER,
+                    title = "当前系统动态壁纸",
+                    detail = "该应用正提供当前桌面动态壁纸，系统不会冻结。",
+                )
+            )
+        }
+        if (gateCtx.isActiveAutofillService()) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "role_autofill",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "当前系统自动填充服务",
+                    detail = "该应用已设为系统自动填充服务，亮屏交互期间可能频繁被系统唤醒。",
+                )
+            )
+        }
+        if (gateCtx.isForegroundBinderBound()) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_fg_binder",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "与当前前台应用存在 Binder 绑定",
+                    detail = "当前前台进程正持有该 UID 的活跃跨进程绑定，解绑后才可冻结。",
+                )
+            )
+        }
+        if (isDeviceCharging() && !prefs.disableCharge) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "device_charging",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "设备当前正在充电",
+                    detail = "官方策略在充电期间会放宽冻结或触发插电解冻。",
+                    suggestion = "如需充电期也保持冻结，可在设置中开启「禁止插电解冻」",
+                )
+            )
+        }
+
+        // 7. 读取最近一次官方拒冻记录（优先模块被动缓存，其次官方 AurogonAppInfo.mCheckReason）
+        val tracked = FreezeRejectionTracker.get(uid)
+        val aurogonReason = probeAurogonCheckReason(uid)
+        val rawReason: String
+        val reasonSource: String
+        val reasonAgeMs: Long
+        if (tracked != null) {
+            rawReason = tracked.reason
+            reasonSource = tracked.source
+            reasonAgeMs = (SystemClock.elapsedRealtime() - tracked.elapsedRealtimeMs).coerceAtLeast(0L)
+        } else if (!aurogonReason.isNullOrBlank()) {
+            rawReason = aurogonReason
+            reasonSource = "AurogonAppInfo"
+            reasonAgeMs = -1L
+        } else {
+            rawReason = ""
+            reasonSource = ""
+            reasonAgeMs = -1L
+        }
+
+        if (rawReason.isNotBlank() && !rawReason.equals("freeze_able", ignoreCase = true)) {
+            val (title, detail, severity) = AppFreezeDiagnosisCodec.translateOfficialReason(rawReason)
+            val ageText = AppFreezeDiagnosisCodec.formatAge(reasonAgeMs)
+            val suffix = buildString {
+                if (reasonSource.isNotEmpty()) append("来源：$reasonSource")
+                if (ageText.isNotEmpty()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(ageText)
+                }
+            }
+            val fullDetail = if (suffix.isNotEmpty()) "$detail（$suffix）" else detail
+            // 若与上方已检出的完全同类硬原因不重复，则前置或追加展示官方一手原因
+            if (items.none { isEquivalentReason(it.code, rawReason) }) {
+                items.add(
+                    0,
+                    AppFreezeDiagnosisItem(
+                        code = "official_reason_${rawReason.lowercase()}",
+                        severity = severity,
+                        title = "官方最近一次拒冻：$title",
+                        detail = fullDetail,
+                    )
+                )
+            }
+        }
+
+        // 8. 无明确阻断项时的解释（刚切后台、处于亮屏/息屏延迟冷却期）
+        if (items.isEmpty()) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "waiting_schedule",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "未发现明确拒冻项，正等待系统调度",
+                    detail = "当前既未命中白名单/无限制，也未检测到音频、定位或前台占用。应用可能刚退到后台，正处于官方亮屏/息屏冷却窗口内；熄屏或等待片刻后将自动冻结。",
+                )
+            )
+        }
+
+        return AppFreezeDiagnosisReport(
+            uid = uid,
+            packageName = pkg,
+            greezeReady = true,
+            uidInGreezeFrozen = uidFrozen,
+            lastOfficialReasonRaw = rawReason,
+            lastOfficialReasonSource = reasonSource,
+            lastOfficialReasonAgeMs = reasonAgeMs,
+            items = items,
+        )
+    }
+
+    private fun isEquivalentReason(itemCode: String, rawOfficial: String): Boolean {
+        val norm = rawOfficial.trim().lowercase()
+        return when {
+            itemCode in setOf("no_restrict_app", "no_restrict_bypassed") && norm == "no_restrict_app" -> true
+            itemCode == "official_cloud_white" && norm == "cloudwhite" -> true
+            itemCode == "official_system_white" && norm == "whiteapp" -> true
+            itemCode == "active_audio" && norm in setOf("active audio", "audio_app") -> true
+            itemCode == "active_gps" && norm in setOf("active gps", "gps_app") -> true
+            itemCode == "active_foreground" && norm in setOf("visible_app", "top_app") -> true
+            itemCode == "active_fgs" && norm in setOf("fgservice", "foreground_service_app", "fgservice_sys", "sys_fgservice") -> true
+            else -> false
+        }
+    }
+
+    private fun probeAurogonCheckReason(uid: Int): String? {
+        val aurogon = SystemState.aurogonService ?: return null
+        return runCatching {
+            val appInfo = XReflect.callMethod(aurogon, "getAurogonAppInfo", uid) ?: return@runCatching null
+            (XReflect.findFieldOrNull(appInfo.javaClass, "mCheckReason")?.get(appInfo) as? String)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?: (runCatching { XReflect.callMethod(appInfo, "getCheckReason") as? String }.getOrNull())
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun probeGreezeServiceUtilBoolean(methodName: String, uid: Int): Boolean? {
+        val loader = SystemState.greezeService?.javaClass?.classLoader ?: return null
+        val clazz = XReflect.findClassIfExists(CLASS_GREEZE_SERVICE_UTILS, loader) ?: return null
+        return runCatching {
+            val m = clazz.getDeclaredMethod(methodName, Int::class.javaPrimitiveType)
+            m.isAccessible = true
+            m.invoke(null, uid) as? Boolean
+        }.getOrNull()
+    }
+
+    private fun probeIsAppShowOnWindows(uid: Int): Boolean? {
+        val greeze = SystemState.greezeService ?: return null
+        return runCatching {
+            XReflect.callMethod(greeze, "isAppShowOnWindows", uid) as? Boolean
+        }.getOrNull()
+    }
+
+    private fun probeListAppsBoolean(methodName: String, pkg: String): Boolean? {
+        val greeze = SystemState.greezeService ?: return null
+        val loader = greeze.javaClass.classLoader ?: return null
+        val clazz = XReflect.findClassIfExists(CLASS_LIST_APPS_MANAGER, loader) ?: return null
+        return runCatching {
+            val instance = XReflect.findFieldOrNull(clazz, "sInstance")?.get(null)
+                ?: runCatching {
+                    clazz.getDeclaredMethod("getInstance").apply { isAccessible = true }.invoke(null)
+                }.getOrNull()
+                ?: return@runCatching null
+            XReflect.callMethod(instance, methodName, pkg) as? Boolean
+        }.getOrNull()
+    }
+
+    private fun isDeviceCharging(): Boolean {
+        val ctx = SystemState.systemContext ?: return false
+        return runCatching {
+            val bm = ctx.getSystemService(BatteryManager::class.java)
+            bm?.isCharging == true
+        }.getOrDefault(false)
+    }
+}

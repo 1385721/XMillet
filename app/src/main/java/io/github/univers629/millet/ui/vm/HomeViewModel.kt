@@ -3,6 +3,7 @@ package io.github.univers629.millet.ui.vm
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.univers629.millet.core.ConflictReport
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.screen.RunningProcessUiModel
@@ -28,6 +29,7 @@ data class HomeUiState(
     val runningProcesses: List<RunningProcessUiModel> = emptyList(),
     val snapshotUnavailable: Boolean = false,
     val kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    val conflictReport: ConflictReport = ConflictReport.EMPTY,
     val isKernelProbing: Boolean = false,
 )
 
@@ -72,11 +74,13 @@ class HomeViewModel(
         baseStateFlow,
         runtimeRepo.isPowerKeeperSettlingFlow,
         runtimeRepo.kernelReportFlow,
+        runtimeRepo.conflictReportFlow,
         runtimeRepo.isKernelProbingFlow,
-    ) { base, pkSettling, kernelReport, probing ->
+    ) { base, pkSettling, kernelReport, conflictReport, probing ->
         base.copy(
             isPowerKeeperSettling = pkSettling,
             kernelReport = kernelReport,
+            conflictReport = conflictReport,
             isKernelProbing = probing,
         )
     }.stateIn(
@@ -89,6 +93,7 @@ class HomeViewModel(
             runningProcesses = runtimeRepo.runningProcessesFlow.value,
             snapshotUnavailable = runtimeRepo.processSnapshotUnavailableFlow.value,
             kernelReport = runtimeRepo.kernelReportFlow.value,
+            conflictReport = runtimeRepo.conflictReportFlow.value,
             isKernelProbing = runtimeRepo.isKernelProbingFlow.value,
         ),
     )

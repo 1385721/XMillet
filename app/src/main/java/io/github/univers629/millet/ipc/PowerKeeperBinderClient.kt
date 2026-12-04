@@ -12,6 +12,8 @@ import android.os.Looper
 import android.os.IBinder
 import android.os.Parcel
 import android.os.SystemClock
+import io.github.univers629.millet.core.AppFreezeDiagnosisCodec
+import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.core.FreezeStatsCodec
 import io.github.univers629.millet.core.FreezeStatsSnapshotData
@@ -802,6 +804,34 @@ object PowerKeeperBinderClient {
             )
         } catch (t: Throwable) {
             Logger.error("cleanupResidue failed", t)
+            null
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    /**
+     * 按需诊断指定应用当前「为什么未冻结」（事务码 23）。
+     *
+     * @return 诊断报告；系统服务未连接或旧版本模块不支持该事务码时返回 null
+     */
+    fun diagnoseAppFreeze(uid: Int, packageName: String): AppFreezeDiagnosisReport? {
+        val binder = remoteSystemBinder ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+            data.writeInt(uid)
+            data.writeString(packageName)
+            if (!binder.transact(MilletIpcContract.TX_DIAGNOSE_APP_FREEZE, data, reply, 0) || reply.dataAvail() < 4) {
+                return null
+            }
+            reply.readException()
+            if (reply.dataAvail() < 4) return null
+            AppFreezeDiagnosisCodec.decode(reply.readString())
+        } catch (t: Throwable) {
+            Logger.error("diagnoseAppFreeze($packageName:$uid) failed", t)
             null
         } finally {
             reply.recycle()

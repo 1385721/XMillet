@@ -2,6 +2,7 @@ package io.github.univers629.millet.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import io.github.libxposed.service.HookedTarget
@@ -336,9 +337,12 @@ object XposedPrefsBridge {
         val succeeded = AtomicInteger(0)
         val failures = ArrayList<String>()
 
+        val forceExtras = Bundle().apply {
+            putBoolean(HotReloadFingerprintPolicy.EXTRA_FORCE_HOT_RELOAD, true)
+        }
         for (target in staleTargets) {
             runCatching {
-                service.hotReloadModule(target, null) { proc, result ->
+                service.hotReloadModule(target, forceExtras) { proc, result ->
                     when (result.status) {
                         HotReloadResult.Status.SUCCEEDED -> succeeded.incrementAndGet()
                         else -> synchronized(failures) {

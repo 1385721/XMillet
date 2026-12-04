@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.univers629.millet.core.ConflictReport
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.core.SoftRebootHelper
 import io.github.univers629.millet.core.VersionGate
@@ -182,6 +183,7 @@ fun HomeRoute(
         configuredRuleCount = uiState.configuredRuleCount,
         runningProcesses = uiState.runningProcesses,
         kernelReport = uiState.kernelReport,
+        conflictReport = uiState.conflictReport,
         isKernelProbing = uiState.isKernelProbing,
         bottomInnerPadding = bottomInnerPadding,
         onRefresh = {
@@ -214,6 +216,7 @@ fun HomeScreenMiuix(
     runtimeChecked: Boolean = true,
     isPowerKeeperSettling: Boolean = false,
     kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
     isKernelProbing: Boolean = false,
     onProbeDiagnostics: (force: Boolean) -> Unit = {},
     onThawAll: () -> Unit = {},
@@ -259,11 +262,13 @@ fun HomeScreenMiuix(
         runtimeChecked,
         isPowerKeeperSettling,
         effectiveKernelReport,
+        conflictReport,
         frameworkState,
     ) {
         resolveHomeStatusPresentation(
             runtimeStatus = runtimeStatus,
             kernelReport = effectiveKernelReport,
+            conflictReport = conflictReport,
             frameworkState = frameworkState,
             runtimeChecked = runtimeChecked,
             powerKeeperSettling = isPowerKeeperSettling,
@@ -506,6 +511,7 @@ fun HomeScreenMiuix(
                 kernelEvidenceConfirmed = sheetKernelReport.confirmed,
                 kernelEvidenceSource = sheetKernelReport.evidence,
                 milletBackendState = sheetKernelReport.backend,
+                conflictReport = conflictReport,
                 isExternalProbing = isKernelProbing,
                 frameworkState = frameworkState,
                 onRequestScope = {
@@ -556,6 +562,7 @@ internal data class HomeStatusPresentation(
 internal fun resolveHomeStatusPresentation(
     runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
     kernelReport: PowerKeeperBinderClient.KernelFreezerReport? = null,
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
     frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
     romRecognized: Boolean = VersionGate.romTier != null,
     runtimeChecked: Boolean = true,
@@ -593,6 +600,7 @@ internal fun resolveHomeStatusPresentation(
         kernelEvidenceConfirmed = kernelReport?.confirmed == true,
         kernelEvidenceSource = kernelReport?.evidence ?: "UNCONFIRMED",
         milletBackendState = kernelReport?.backend ?: "UNCONFIRMED",
+        conflictReport = conflictReport,
     )
     val suppressTransientPkWarning = powerKeeperSettling && greezeReady && !pkConnected
     val effectiveDiagnostics = rawDiagnostics.mapNotNull { entry ->
@@ -613,6 +621,8 @@ internal fun resolveHomeStatusPresentation(
     if (failedEntries.isNotEmpty()) {
         val primaryFailure = failedEntries.first()
         val modeLabel = when {
+            primaryFailure.id == "conflict_env" ->
+                "检测到冲突模块或属性 · 点击查看检测"
             primaryFailure.id == "millet_backend" && kernelReport?.backend == "DISABLED" ->
                 "Millet 后端未启用 · 点击查看检测"
             primaryFailure.id == "millet_backend" && kernelReport?.backend == "MONITORS_UNREADY" ->
@@ -637,6 +647,8 @@ internal fun resolveHomeStatusPresentation(
             greezeReady && !pkConnected -> "Greeze 已就绪 • PowerKeeper 未连接"
             pkConnected && !greezeReady -> "PowerKeeper 已连接 • Greeze 待就绪"
             failedHookCount > 0 -> "$failedHookCount 个点位安装失败 · 点击查看检测"
+            warningEntries.any { it.id == "conflict_env" } ->
+                "检测到潜在冲突模块 · 点击查看检测"
             frameworkState.isServiceConnected && frameworkState.missingScopes.isNotEmpty() ->
                 "LSPosed 作用域缺失 ${frameworkState.missingScopes.size} 项 · 点击查看检测"
             frameworkState.isServiceConnected && frameworkState.staleTargets.isNotEmpty() ->

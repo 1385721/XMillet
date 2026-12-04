@@ -18,6 +18,7 @@ import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.ConditionalDozeLifecycle
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.DozeDiagnostics
 import io.github.univers629.millet.core.DozeLiveState
 import io.github.univers629.millet.core.XReflect
@@ -580,6 +581,9 @@ object BroadcastAndDozeHooks {
         paramTypes = emptyList(),
         mode = HookMode.BEFORE,
         successLog = "获取Doze闹钟判定成功",
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "stepIdleStateLocked"),
+        ),
         before = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
             val controller = SystemState.deviceIdleController ?: param.thisObject ?: return@HookSpec
@@ -678,6 +682,13 @@ object BroadcastAndDozeHooks {
         paramTypes = emptyList(),
         mode = HookMode.AFTER,
         successLog = "消息应用深睡网络白名单 AppId 投射点注册成功",
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "onStart"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "readConfigFileLocked"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "addPowerSaveWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "removePowerSaveWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "resetSystemPowerSaveWhitelistAppInternal"),
+        ),
         after = { param ->
             val projected = projectedMessageDozeAppIds
             if (projected.isEmpty()) return@HookSpec

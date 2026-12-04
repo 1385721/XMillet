@@ -22,6 +22,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.univers629.millet.core.ConflictReport
+import io.github.univers629.millet.core.ConflictSeverity
 import io.github.univers629.millet.core.HookInstallRegistry
 import io.github.univers629.millet.core.RomCapabilities
 import io.github.univers629.millet.core.RootHelper
@@ -201,7 +203,8 @@ fun generateHookDiagnostics(
     frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
     kernelEvidenceConfirmed: Boolean = false,
     kernelEvidenceSource: String = "UNCONFIRMED",
-    milletBackendState: String = "UNCONFIRMED"
+    milletBackendState: String = "UNCONFIRMED",
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
 ): List<HookDiagnosticEntry> {
     val entries = ArrayList<HookDiagnosticEntry>()
     val coverage = runtimeStatus.hookCoverage
@@ -297,6 +300,58 @@ fun generateHookDiagnostics(
             )
         )
     }
+
+    // 0.8 冲突模块与系统属性自动检测
+    val conflictLevel = when {
+        conflictReport.hasCritical -> HookDiagnosticLevel.FAILED
+        conflictReport.hasWarning -> HookDiagnosticLevel.WARNING
+        else -> HookDiagnosticLevel.PASSED
+    }
+    val criticalConflicts = conflictReport.items.filter { it.severity == ConflictSeverity.CRITICAL }
+    val warningConflicts = conflictReport.items.filter { it.severity == ConflictSeverity.WARNING }
+    entries.add(
+        HookDiagnosticEntry(
+            id = "conflict_env",
+            title = "冲突模块与属性检测",
+            targetClassOrMethod = "persist.sys.gz / powmillet / 第三方墓碑与 Root 模块",
+            level = conflictLevel,
+            summaryText = when {
+                criticalConflicts.isNotEmpty() -> "发现 ${criticalConflicts.size} 项严重冲突" +
+                    if (warningConflicts.isNotEmpty()) "，${warningConflicts.size} 项并发风险" else ""
+                warningConflicts.isNotEmpty() -> "发现 ${warningConflicts.size} 项潜在冲突模块"
+                else -> "未检测到冲突属性或竞品模块"
+            },
+            detailText = if (conflictReport.isClean) {
+                "官方 Greeze / Millet 系统属性正常，未发现已启用的竞品墓碑或冲突模块。" +
+                    if (conflictReport.scannedRootModules) "（已扫描属性、已安装应用与 Root 模块目录）"
+                    else "（已扫描属性与已安装应用；未授 Root 时跳过 /data/adb/modules 目录扫描）"
+            } else {
+                conflictReport.items.joinToString("\n") { item ->
+                    "[${item.category.label}] ${item.title}：${item.detail}"
+                }
+            },
+            suggestion = when {
+                criticalConflicts.isNotEmpty() -> criticalConflicts.first().suggestion
+                warningConflicts.isNotEmpty() -> warningConflicts.first().suggestion
+                else -> null
+            },
+            optional = conflictLevel == HookDiagnosticLevel.PASSED,
+            consoleLines = buildList {
+                if (conflictReport.isClean) {
+                    add(
+                        "属性=正常 | 第三方模块=无 | Root模块扫描=" +
+                            if (conflictReport.scannedRootModules) "已扫描" else "跳过(未授Root)"
+                    )
+                } else {
+                    for (item in conflictReport.items) {
+                        val tag = if (item.severity == ConflictSeverity.CRITICAL) "严重" else "告警"
+                        add("$tag[${item.category.label}]: ${item.title}")
+                        add("说明: ${item.detail}")
+                    }
+                }
+            },
+        )
+    )
 
     // 1. System Server 核心服务
     val sysLevel = when {

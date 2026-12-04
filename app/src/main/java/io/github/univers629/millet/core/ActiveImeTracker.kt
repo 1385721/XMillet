@@ -185,6 +185,21 @@ object ActiveImeTracker {
     internal fun resolveServiceRoleProtection(context: Context?, packageName: String?, uid: Int): ServiceRoleProtection =
         evaluateUserServiceProtection(uid, packageName) { userId -> resolveUserServices(context, userId)?.roles }
 
+    /**
+     * 供 Binder 诊断线程同步读取指定用户的输入法/无障碍角色：缓存未命中或过期时直接同步读取，
+     * 避免诊断结果因异步缓存冷启动在「未就绪保守阻断」与「正常」之间来回跳变。
+     */
+    internal fun resolveServiceRoleProtectionSync(
+        context: Context?,
+        packageName: String?,
+        uid: Int,
+    ): ServiceRoleProtection = evaluateUserServiceProtection(uid, packageName) { userId ->
+        val ctx = context ?: return@evaluateUserServiceProtection null
+        val now = SystemClock.uptimeMillis()
+        userServices[userId]?.takeIf { now - it.refreshedAt in 0..REFRESH_FALLBACK_INTERVAL_MS }?.roles
+            ?: refreshUserServices(ctx, userId)?.roles
+    }
+
     private fun resolveUserServices(context: Context?, userId: Int): UserServices? {
         val ctx = context ?: return null
         val now = SystemClock.uptimeMillis()

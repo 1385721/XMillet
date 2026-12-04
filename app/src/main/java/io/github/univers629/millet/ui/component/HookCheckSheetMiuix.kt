@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.BuildConfig
+import io.github.univers629.millet.core.ConflictReport
 import io.github.univers629.millet.core.RomCapabilities
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.core.VersionGate
@@ -173,6 +174,7 @@ internal data class HookCheckInputKey(
     val kernelEvidenceConfirmed: Boolean,
     val kernelEvidenceSource: String,
     val milletBackendState: String,
+    val conflictReport: ConflictReport = ConflictReport.EMPTY,
 )
 
 /** 后台预计算并缓冲完成的整批诊断快照。 */
@@ -200,6 +202,7 @@ internal fun buildPreparedHookCheckSnapshot(
         kernelEvidenceConfirmed = inputKey.kernelEvidenceConfirmed,
         kernelEvidenceSource = inputKey.kernelEvidenceSource,
         milletBackendState = inputKey.milletBackendState,
+        conflictReport = inputKey.conflictReport,
     )
     val requiredDiagnostics = diagnostics.filterNot { it.optional }
     val overallLevel = when {
@@ -257,6 +260,7 @@ fun HookCheckSheetMiuix(
     kernelEvidenceConfirmed: Boolean = false,
     kernelEvidenceSource: String = "UNCONFIRMED",
     milletBackendState: String = "UNCONFIRMED",
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
     isExternalProbing: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -283,6 +287,7 @@ fun HookCheckSheetMiuix(
         kernelEvidenceConfirmed,
         kernelEvidenceSource,
         milletBackendState,
+        conflictReport,
     ) {
         HookCheckInputKey(
             runtimeStatus = runtimeStatus,
@@ -291,6 +296,7 @@ fun HookCheckSheetMiuix(
             kernelEvidenceConfirmed = kernelEvidenceConfirmed,
             kernelEvidenceSource = kernelEvidenceSource,
             milletBackendState = milletBackendState,
+            conflictReport = conflictReport,
         )
     }
     val latestInputKey = rememberUpdatedState(currentInputKey)
@@ -456,6 +462,7 @@ fun HookCheckSheetMiuix(
                         kernelEvidenceConfirmed = kernelEvidenceConfirmed,
                         kernelEvidenceSource = kernelEvidenceSource,
                         milletBackendState = milletBackendState,
+                        conflictReport = conflictReport,
                     )
                     val report = buildHookCheckReportText(
                         envLines = envFingerprint.toPlainLines(),

@@ -217,6 +217,54 @@ object ModernHookInstaller {
     }
 
     /**
+     * 对运行期拿到的实例方法挂载拦截（用于服务 Binder 实例上的方法，如 ConnectivityService#handleDestroyFrozenSockets）。
+     */
+    fun installOnExecutable(
+        xposed: XposedInterface,
+        id: String,
+        name: String,
+        executable: Executable,
+        beforeHandler: (UnifiedHookParam) -> Unit
+    ): Boolean {
+        return try {
+            val builder = xposed.hook(executable)
+                .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            if (xposed.apiVersion >= XposedInterface.API_102) {
+                builder.setId(id)
+            }
+            val handle = builder.intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val param = UnifiedHookParamImpl(
+                        thisObject = chain.thisObject,
+                        args = chain.args.toTypedArray(),
+                        method = chain.executable,
+                        originalInvoker = { chain.proceed() }
+                    )
+                    try {
+                        beforeHandler(param)
+                    } catch (t: Throwable) {
+                        Logger.error("before callback [$id:${executable.name}] error", t)
+                    }
+                    if (param.isSkipped) {
+                        return param.result
+                    }
+                    return chain.proceed()
+                }
+            })
+            installedHandles.add(handle)
+            activeSessionInstalled?.add(id to executable)
+            deoptimizeTarget(xposed, executable, id)
+            HookInstallRegistry.record(id, name, HookInstallRegistry.State.INSTALLED)
+            true
+        } catch (t: Throwable) {
+            Logger.error("install $id($name) failed", t)
+            HookInstallRegistry.record(id, name, HookInstallRegistry.State.FAILED, t.javaClass.simpleName)
+            false
+        }
+    }
+
+    /**
      * 反优化目标方法。
      *
      * 系统框架里的热点方法很容易被 JIT 内联进调用方，此时方法入口不再被走到，

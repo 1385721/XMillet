@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 52 项）
+## 二、`system_server` 作用域 Hook 清单（共 53 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -97,6 +97,14 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S52_ALARM_SET_IMPL` | `AlarmManagerService#setImplLocked(Alarm)` | `AFTER` | 全版本（签名一致） | 为 `AlarmRearmHistory` 补充入队证据：同一键在投递后 `5000ms` 内重新入队且下次触发 ≤ `60000ms` 记为回调内快速自重排（证据保留 `30min`）；不改变原生返回值 |
 | `S53_JOB_READY` | `JobSchedulerService#isReadyToBeExecutedLocked(JobStatus, boolean)` | `BEFORE` → `result = false` | 全版本（签名一致） | 单一入口统一治理普通周期 Job、链式自重排 Job 与自动账号同步（所有同步都经 `com.android.server.content.SyncJobService` 调度）；放行加急、用户发起、`>= PRIORITY_HIGH(400)`、失败重试与手动/加急同步 |
 | `S54_JOB_COMPLETED` | `JobSchedulerService#onJobCompletedLocked(...)` | `AFTER` | 全版本（`A13` 为 `(JobStatus, int, boolean)`，`A14+` 为 `(JobStatus, int stopReason, int debugStopReason, boolean)`，按 `parameterCount` 取最大匹配） | 按 `(uid, jobId)` 记录完成时刻，供 `SelfRescheduledJobHistory` 在完成后 `30000ms` 内同键再次入队时判定链式自重排（证据保留 `30min`）；跳过周期 Job，其节律由 `S53` 直接治理 |
+
+### 7. 消息应用长连接保护
+
+`system/FrozenSocketRetention.kt` 在运行期从 `ServiceManager` 取 `connectivity` 服务实例，钩住其 `handleDestroyFrozenSockets`，只改写「消息应用 UID 且状态为冻结」的那一项销毁理由。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S55_FROZEN_SOCKET_RETENTION` | `ConnectivityService#handleDestroyFrozenSockets(int[] uids, int[] states)`（按实例类层级查找，`Connectivity` 可能来自独立 APEX 类加载器） | `BEFORE` → 改写 `args[1]` | 全版本（取不到 `connectivity` 本地实例或方法时降级为未安装，不影响其它 Hook） | 把 `states[i] == UID_FROZEN(1)` 且 UID 属于「消息应用」名单（含双开）的项改写为 `UID_UNFROZEN(2)`，其余销毁理由（防火墙等）保持原样；原型数组不改，需要时复制后再回填 |
 
 ---
 

@@ -220,6 +220,9 @@ object SystemHooks {
         // 2. 安装 S19
         AnrAndProcessHooks.installS19AnrHelperHooksModern(xposed, classLoader)
 
+        // 2.5 安装 S55（消息应用冻结期长连接保护，需运行期取得 ConnectivityService 实例）
+        FrozenSocketRetention.install(xposed, classLoader)
+
         // 3. 安装 S5..S14, S20, S28..S31, 以及 S2_Gate
         ModernHookInstaller.installAll(
             xposed,

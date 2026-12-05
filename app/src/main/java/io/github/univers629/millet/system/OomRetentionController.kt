@@ -82,6 +82,26 @@ object OomRetentionController {
     /** uid -> 最近一次 TOP-adj 解冻兜底 uptimeMillis */
     private val lastTopAdjThawAt = ConcurrentHashMap<Int, Long>()
 
+    /** uid -> 窗口内 TOP-adj 解冻时间点（有界，用于抑制与原生冻结互相拉扯） */
+    private val topAdjThawTimes = ConcurrentHashMap<Int, MutableList<Long>>()
+
+    private fun topAdjThawHistory(uid: Int, nowMs: Long): MutableList<Long> {
+        val times = topAdjThawTimes[uid] ?: return mutableListOf()
+        times.removeAll { nowMs >= it && nowMs - it >= OomRetentionPolicy.TOP_ADJ_THAW_WINDOW_MS }
+        return times
+    }
+
+    private fun recordTopAdjThaw(uid: Int, nowMs: Long, times: MutableList<Long>) {
+        if (times.size >= OomRetentionPolicy.TOP_ADJ_THAW_MAX_PER_WINDOW) {
+            times.removeAt(0)
+        }
+        times.add(nowMs)
+        if (topAdjThawTimes.size >= MAX_ACTIVE_TARGETS && !topAdjThawTimes.containsKey(uid)) {
+            topAdjThawTimes.clear()
+        }
+        topAdjThawTimes[uid] = times
+    }
+
     private val fieldCache = ConcurrentHashMap<String, Field>()
     private val missingFields = ConcurrentHashMap.newKeySet<String>()
 
@@ -256,6 +276,7 @@ object OomRetentionController {
         knownFrozenUids.clear()
         lastLmkdWriteAt.clear()
         lastTopAdjThawAt.clear()
+        topAdjThawTimes.clear()
         fieldCache.clear()
         missingFields.clear()
         processListClass = null
@@ -329,16 +350,19 @@ object OomRetentionController {
     private fun scheduleTopAdjThaw(uid: Int) {
         val now = SystemClock.uptimeMillis()
         val last = lastTopAdjThawAt[uid]
+        val recent = topAdjThawHistory(uid, now)
         if (!OomRetentionPolicy.shouldTriggerTopAdjThaw(
                 isScreenOn = !ForegroundState.isScreenOff,
                 isUidFrozen = true,
                 curAdj = OomRetentionPolicy.ADJ_FOREGROUND,
                 nowMs = now,
                 lastThawMs = last,
+                thawsInWindow = recent.size,
             )
         ) {
             return
         }
+        recordTopAdjThaw(uid, now, recent)
         if (lastTopAdjThawAt.size >= MAX_ACTIVE_TARGETS && !lastTopAdjThawAt.containsKey(uid)) {
             lastTopAdjThawAt.clear()
         }

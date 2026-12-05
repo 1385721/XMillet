@@ -78,6 +78,7 @@ flowchart LR
    - Android 原生 `netpolicy` 在后台/Doze 下的规则（`blocked=APP_BACKGROUND|DOZE`）；
    - 冻结期间若系统或模块丢弃核心网络状态广播（`CONNECTIVITY_CHANGE`、`WIFI_STATE_CHANGED` 等），应用解冻回前台后无法重建网络状态（XMillet 已在 `S9` / `S10` 放行这 4 类网络状态广播）；
    - Android 13 上若旧广播队列修改 `receiverList.app` 后未恢复，会导致动态接收器永久失效（XMillet 已在 `S10` 的 `finally` 块中恢复）。
+4. **关注 UID 表（`uid_rec`）与模块接入点**：`millet_pkg` 只对关注 UID 表中命中的 UID 上报入向网络事件并触发 Greeze 解冻；HyperOS 通过 `GreezeManagerServiceNative.nAddConcernedUid(uid)`（A15+ 静态方法、A14 及更早为 `GreezeManagerService` 实例方法）把应用写入该表，`clearMonitorNet(uid)` 撤销。`system/MessageAppNetworkWake.kt` 在 Greeze 就绪与「消息应用」名单变化时做差分注册，使冻结态消息应用保留内核级网络唤醒与推送通道，而无需解除冻结。
 
 ---
 

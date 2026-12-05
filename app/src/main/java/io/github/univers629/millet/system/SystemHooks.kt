@@ -120,6 +120,9 @@ object SystemHooks {
                             BroadcastAndDozeHooks.scheduleMessageDozeSync()
                         }
                     }
+                    if (changedKey == PrefsKeys.MESSAGE_APP_SET || changedKey == "*") {
+                        MessageAppNetworkWake.syncAsync()
+                    }
                     if (changedKey == PrefsKeys.FORCE_FREEZE_SET) {
                         // 名单变化后立刻重下发，不必等下一次亮灭屏或重启
                         ForceFreezeBridge.applyAsync()
@@ -243,6 +246,8 @@ object SystemHooks {
         if (SystemState.isGreezeReady) {
             SystemState.syncMessageAppsToAurogon()
             BroadcastAndDozeHooks.scheduleMessageDozeSync()
+            // 热重载后 Greeze 已存在的场景不会重走 S2_Gate，这里补一次消息应用网络唤醒关注表同步
+            MessageAppNetworkWake.syncAsync()
         }
 
         Logger.alwaysWarn("Hook 安装结果[系统侧]: ${HookInstallRegistry.summary()}")
@@ -264,6 +269,7 @@ object SystemHooks {
         // 延后中的 Alarm / Job 必须先于后台线程回收同步交回系统，否则随旧代 ClassLoader 一起丢失
         try { FrozenAlarmDeferral.onHotReloading() } catch (_: Throwable) {}
         try { FrozenJobAndSyncDeferral.onHotReloading() } catch (_: Throwable) {}
+        try { MessageAppNetworkWake.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}

@@ -19,6 +19,13 @@ class WakeGovernancePolicyTest {
         assertFalse("豁免应用不延后", deferAlarm(repeatIntervalMs = 60_000L, targetIsExempt = true))
         assertFalse("单次闹钟且无自重排证据不延后", deferAlarm(repeatIntervalMs = 0L))
         assertTrue("单次闹钟但已确认快速自重排", deferAlarm(repeatIntervalMs = 0L, isRapidSelfRearm = true))
+        assertTrue("完全冻结目标单发闹钟也延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true))
+        assertFalse("开关关闭时单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, enabled = false))
+        assertFalse("亮屏时单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, isScreenOff = false))
+        assertFalse("充电时单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, isCharging = true))
+        assertFalse("未冻结目标单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, targetIsFrozen = false))
+        assertFalse("豁免应用单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, targetIsExempt = true))
+        assertFalse("系统闹钟单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, isAlarmClock = true))
     }
 
     @Test
@@ -219,6 +226,7 @@ class WakeGovernancePolicyTest {
         targetIsSystemOrCore: Boolean = false,
         targetIsExempt: Boolean = false,
         isRapidSelfRearm: Boolean = false,
+        deferSingleShot: Boolean = false,
     ): Boolean = FrozenAlarmPolicy.shouldDeferAlarmDelivery(
         enabled = enabled,
         isScreenOff = isScreenOff,
@@ -229,6 +237,7 @@ class WakeGovernancePolicyTest {
         targetIsExempt = targetIsExempt,
         repeatIntervalMs = repeatIntervalMs,
         isRapidSelfRearm = isRapidSelfRearm,
+        deferSingleShot = deferSingleShot,
     )
 
     private fun deferJob(

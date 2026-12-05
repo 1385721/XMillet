@@ -190,6 +190,15 @@ object FrozenAlarmDeferral {
                 ) ||
                 SystemState.isActiveLiveWallpaper(creatorUid, sourcePackage)
 
+            val inBlockThaw = suppressed
+            // 用户明确要求「完全冻结」的应用（禁止后台解冻 / 强制冻结名单）连单次 Alarm 也不交给它唤醒，
+            // 否则每一次单发心跳闹钟都会让官方冻结器解冻一次，正是夜间异常唤醒的主要来源。
+            val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(
+                prefs.forceFreezeSet, packages, creatorUid,
+            )
+            val deferSingleShot = repeatInterval <= 0L && !isKnownSelfRearm &&
+                (inBlockThaw || inForceFreeze)
+
             val shouldDefer = FrozenAlarmPolicy.shouldDeferAlarmDelivery(
                 enabled = prefs.deferFrozenPeriodic,
                 isScreenOff = isScreenOff,
@@ -200,6 +209,7 @@ object FrozenAlarmDeferral {
                 targetIsExempt = targetIsExempt,
                 repeatIntervalMs = repeatInterval,
                 isRapidSelfRearm = isKnownSelfRearm,
+                deferSingleShot = deferSingleShot,
             )
             if (!shouldDefer) {
                 rearmHistory.recordDelivery(key, nowElapsed)
@@ -216,7 +226,10 @@ object FrozenAlarmDeferral {
                 )
             )
             if (prefs.isLog) {
-                logDeferredThrottled(sourcePackage, creatorUid, key.tag, repeatInterval, isKnownSelfRearm)
+                logDeferredThrottled(
+                    sourcePackage, creatorUid, key.tag, repeatInterval, isKnownSelfRearm,
+                    isSingleShot = deferSingleShot,
+                )
             }
             param.result = null
         }
@@ -463,6 +476,7 @@ object FrozenAlarmDeferral {
         tag: String,
         repeatInterval: Long,
         isRapidSelfRearm: Boolean,
+        isSingleShot: Boolean = false,
     ) {
         val key = "$pkg#$uid:$tag"
         val now = SystemClock.uptimeMillis()
@@ -472,7 +486,12 @@ object FrozenAlarmDeferral {
                 deferLogAt.clear()
             }
             deferLogAt[key] = now
-            val kind = if (repeatInterval > 0L) "周期(${repeatInterval}ms)" else if (isRapidSelfRearm) "自重排心跳" else "普通"
+            val kind = when {
+                repeatInterval > 0L -> "周期(${repeatInterval}ms)"
+                isRapidSelfRearm -> "自重排心跳"
+                isSingleShot -> "完全冻结单次"
+                else -> "普通"
+            }
             Logger.info("息屏冻结态延后 $kind Alarm: $pkg($uid) tag=$tag（60 秒内同项不再重复记录）")
         }
     }

@@ -529,7 +529,7 @@ fun SettingsContent(
                                     )
                                 },
                                 title = "冻结时延后周期任务",
-                                summary = "息屏未充电时延后周期 Alarm、链式 Job 与自动同步，解冻或亮屏后交还系统",
+                                summary = "息屏未充电时延后周期 Alarm、链式 Job 与自动同步；禁止后台解冻或强制冻结的应用，其单次 Alarm 也一并延后，避免心跳闹钟反复唤醒",
                                 checked = deferFrozenPeriodic,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.DEFER_FROZEN_PERIODIC, it) },
                             )

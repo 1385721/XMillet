@@ -38,6 +38,8 @@ object OomRetentionPolicy {
     const val ADJ_MAX = 999
     const val ADJ_FOREGROUND = 0
     const val TOP_ADJ_THAW_COOLDOWN_MS = 2_000L
+    const val TOP_ADJ_THAW_WINDOW_MS = 600_000L
+    const val TOP_ADJ_THAW_MAX_PER_WINDOW = 3
     const val LMKD_REAPPLY_MIN_INTERVAL_MS = 5_000L
 
     /** 当前预设允许写入的 OOM 留存档位值集合。 */
@@ -182,9 +184,11 @@ object OomRetentionPolicy {
         curAdj: Int,
         nowMs: Long,
         lastThawMs: Long?,
+        thawsInWindow: Int = 0,
         cooldownMs: Long = TOP_ADJ_THAW_COOLDOWN_MS,
     ): Boolean {
         if (!isScreenOn || !isUidFrozen || curAdj != ADJ_FOREGROUND) return false
+        if (thawsInWindow >= TOP_ADJ_THAW_MAX_PER_WINDOW) return false
         if (lastThawMs != null && nowMs >= lastThawMs && nowMs - lastThawMs < cooldownMs) return false
         return true
     }

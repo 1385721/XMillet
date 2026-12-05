@@ -148,6 +148,27 @@ class OomRetentionAndCompactionTest {
                 lastThawMs = null,
             )
         )
+        // 同一 UID 在窗口内已被兜底解冻 3 次后不再参与，避免与原生冻结反复拉扯
+        assertFalse(
+            OomRetentionPolicy.shouldTriggerTopAdjThaw(
+                isScreenOn = true,
+                isUidFrozen = true,
+                curAdj = 0,
+                nowMs = 30_000L,
+                lastThawMs = 1_000L,
+                thawsInWindow = OomRetentionPolicy.TOP_ADJ_THAW_MAX_PER_WINDOW,
+            )
+        )
+        assertTrue(
+            OomRetentionPolicy.shouldTriggerTopAdjThaw(
+                isScreenOn = true,
+                isUidFrozen = true,
+                curAdj = 0,
+                nowMs = 30_000L,
+                lastThawMs = 1_000L,
+                thawsInWindow = OomRetentionPolicy.TOP_ADJ_THAW_MAX_PER_WINDOW - 1,
+            )
+        )
     }
 
     @Test

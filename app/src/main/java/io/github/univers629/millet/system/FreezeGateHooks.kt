@@ -155,6 +155,9 @@ object FreezeGateHooks {
             // 同步活跃消息应用的深睡网络白名单（纯内存投射）
             BroadcastAndDozeHooks.scheduleMessageDozeSync()
 
+            // 把消息应用 UID 注册进 Greeze 原生关注表，冻结后仍保留内核网络唤醒
+            MessageAppNetworkWake.syncAsync()
+
             // Greeze 就绪后同步当前冻结态 UID 的后台 OOM 留存保护（覆盖热重载后已冻结进程）
             OomRetentionController.onConfigReloaded(PrefReader.systemPrefs)
 

@@ -16,7 +16,7 @@ enum class BlurMode(val preferenceIndex: Int) {
     /** 高斯模糊：整块均匀毛玻璃（textureBlur）。 */
     Gaussian(1),
 
-    /** 渐进模糊：能用边缘渐隐的地方（顶栏）走渐进模糊，其余保持均匀毛玻璃。 */
+    /** 渐进模糊：能用边缘渐隐的地方（顶栏 / 底部面板）走渐进模糊，其余保持均匀毛玻璃。 */
     Progressive(2);
 
     /** 是否绘制任何模糊。 */

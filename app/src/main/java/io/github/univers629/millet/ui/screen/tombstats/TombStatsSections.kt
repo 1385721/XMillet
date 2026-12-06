@@ -106,6 +106,8 @@ import io.github.univers629.millet.ui.util.AppIconCache
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,12 +124,12 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Filter
-import top.yukonga.miuix.kmp.icon.glass.QuietMode
-import top.yukonga.miuix.kmp.icon.basic.Search
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Filter
-import top.yukonga.miuix.kmp.icon.glass.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Filter
+import top.yukonga.miuix.kmp.icon.symbol.QuietMode
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -201,33 +203,25 @@ private val RankTabIndicatorSpec = spring<Dp>(dampingRatio = 0.78f, stiffness = 
 /** 排行榜 Tab 的按压反馈曲线。 */
 private val RankTabPressSpec = spring<Float>(dampingRatio = 0.55f, stiffness = 900f)
 
-@Composable
-private fun WakeCategory.displayColor(): Color {
-    val dark = isInDarkTheme()
-    return when (this) {
-        WakeCategory.USER_OPEN -> if (dark) Color(0xFF4D94FF) else Color(0xFF2979FF)
-        WakeCategory.NETWORK -> if (dark) Color(0xFFFF9F0A) else Color(0xFFF57C00)
-        WakeCategory.BINDER -> if (dark) Color(0xFFBF5AF2) else Color(0xFF9C27B0)
-        WakeCategory.BROADCAST -> if (dark) Color(0xFF5AC8FA) else Color(0xFF0288D1)
-        WakeCategory.SCREEN_ON -> if (dark) Color(0xFFFFD60A) else Color(0xFFD99B00)
-        WakeCategory.CHARGING -> if (dark) Color(0xFF30D158) else Color(0xFF2E9E49)
-        WakeCategory.OTHER -> if (dark) Color(0xFF98989D) else Color(0xFF787880)
-        WakeCategory.MODULE_OPERATION -> if (dark) Color(0xFF64D2FF) else Color(0xFF007B9E)
-        WakeCategory.LAUNCH_MODE -> if (dark) Color(0xFFFFB86C) else Color(0xFFB36B00)
-    }
+private fun WakeCategory.displayColor(): Color = when (this) {
+    WakeCategory.USER_OPEN -> Color(0xFF4D94FF)
+    WakeCategory.NETWORK -> Color(0xFFFF9F0A)
+    WakeCategory.BINDER -> Color(0xFFBF5AF2)
+    WakeCategory.BROADCAST -> Color(0xFF5AC8FA)
+    WakeCategory.SCREEN_ON -> Color(0xFFFFD60A)
+    WakeCategory.CHARGING -> Color(0xFF30D158)
+    WakeCategory.OTHER -> Color(0xFF98989D)
+    WakeCategory.MODULE_OPERATION -> Color(0xFF64D2FF)
+    WakeCategory.LAUNCH_MODE -> Color(0xFFFFB86C)
 }
 
-@Composable
 private fun screenOffAccentColor(): Color = Color(0xFF7D7AFF)
 
-@Composable
-private fun statsSuccessColor(): Color = if (isInDarkTheme()) Color(0xFF30D158) else Color(0xFF2E9E49)
+private fun statsSuccessColor(): Color = Color(0xFF30D158)
 
-@Composable
-private fun statsProtectColor(): Color = if (isInDarkTheme()) Color(0xFF5AC8FA) else Color(0xFF0288D1)
+private fun statsProtectColor(): Color = Color(0xFF5AC8FA)
 
-@Composable
-private fun statsWarningTextColor(): Color = if (isInDarkTheme()) Color(0xFFFF9F0A) else Color(0xFFD97706)
+private fun statsWarningTextColor(): Color = Color(0xFFFF9F0A)
 
 /** 统计主体：概览 → 息屏 → 原因 → 时段 → 拦截 → 排行 → 最近动态 → 页脚 */
 internal fun LazyListScope.statsContent(
@@ -447,7 +441,7 @@ private fun ScreenOffBanner(snap: FreezeStatsSnapshot) {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = MiuixIcons.Glass.QuietMode,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.QuietMode),
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(20.dp),
@@ -700,7 +694,7 @@ private fun DozeRecentSessionsSection(sessions: List<DozeSessionUiModel>) {
             )
             Spacer(Modifier.width(6.dp))
             Icon(
-                imageVector = MiuixIcons.Glass.ChevronForward,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
                 contentDescription = "最近待机时段",
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier
@@ -1103,7 +1097,7 @@ private fun AppRankSection(
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Glass.Filter,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Filter),
                         contentDescription = if (hideSystemApps) "显示系统应用" else "隐藏系统应用",
                         tint = if (hideSystemApps) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.size(20.dp),
@@ -1121,7 +1115,7 @@ private fun AppRankSection(
                 ) {
                     // 图标固定在标题行末尾，只用配色表达开合状态，避免切换图标造成的位置跳动。
                     Icon(
-                        imageVector = MiuixIcons.Basic.Search,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Search),
                         contentDescription = if (searchVisible) "收起搜索" else "搜索应用排行",
                         tint = if (searchVisible) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
                         modifier = Modifier.size(20.dp),
@@ -1274,7 +1268,7 @@ private fun RankOverflowSection(
             )
             Spacer(Modifier.width(6.dp))
             Icon(
-                imageVector = MiuixIcons.Glass.ChevronForward,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
                 contentDescription = if (expanded) "收起" else "查看全部",
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier
@@ -1865,19 +1859,26 @@ internal fun AppStatsDetailSheet(
 
     val navBottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
+    val scrollState = rememberScrollState()
+    LaunchedEffect(app?.uid) {
+        if (app != null) scrollState.scrollTo(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
     GlassBottomSheet(
-        backdrop = PopupBackdropHolder.current,
+        backdrop = backdrop,
         show = app != null,
         insideMargin = DpSize(16.dp, 0.dp),
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
             val dismissState = LocalDismissState.current
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.width(48.dp))
+                Spacer(Modifier.width(44.dp))
                 Text(
                     text = a.label,
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -1888,19 +1889,15 @@ internal fun AppStatsDetailSheet(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                IconButton(
+                SheetHeaderIconButton(
+                    progressiveBlur = progressiveBlur,
+                    icon = MiuixIcons.Symbol.Close1,
+                    contentDescription = "关闭",
                     onClick = {
                         onDismiss()
                         dismissState?.invoke()
                     },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = MiuixIcons.Close,
-                        contentDescription = "关闭",
-                        tint = colorScheme.onBackground,
-                    )
-                }
+                )
             }
         },
         onDismissRequest = onDismiss,
@@ -1914,7 +1911,7 @@ internal fun AppStatsDetailSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(innerPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

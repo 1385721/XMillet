@@ -98,7 +98,7 @@ object BugreportHelper {
     private fun cleanupCacheFiles(cacheDir: File, prefix: String, suffix: String) {
         cacheDir.listFiles()
             ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(suffix) }
-            ?.forEach { runCatching { it.delete() } }
+            ?.forEach { try { it.delete() } catch (_: Throwable) {} }
     }
 
     private fun buildBasicInfoText(hasRoot: Boolean): String = buildString {
@@ -182,7 +182,7 @@ object BugreportHelper {
     }
 
     private fun runCommandToFile(command: List<String>, outFile: File) {
-        runCatching {
+        try {
             val process = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
@@ -192,7 +192,7 @@ object BugreportHelper {
                 }
             }
             process.waitFor()
-        }
+        } catch (_: Throwable) {}
     }
 
     internal fun writeTarGz(files: List<File>, outputFile: File) {

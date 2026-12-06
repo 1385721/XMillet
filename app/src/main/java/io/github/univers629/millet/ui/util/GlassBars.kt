@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
@@ -38,10 +39,15 @@ import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.theme.LocalEnableProgressiveBlur
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.material.GlassShadows
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 由 [BlurredBar] 下发给顶栏的背景采样源；为 null 时顶栏退回纯色渐变带。 */
@@ -89,7 +95,7 @@ fun MilletTopAppBar(
     contentScrolledSignal: () -> Boolean,
 ) {
     val backdrop = LocalBarBackdrop.current
-    val progressive = LocalEnableProgressiveBlur.current && backdrop != null
+    val progressive = LocalEnableProgressiveBlur.current && backdrop != null && isRuntimeShaderSupported()
     val blurEnabled = LocalEnableBlur.current
     val band: Brush = when {
         // 该页不画顶栏背景：静止时任何模糊档位都不铺色带。
@@ -131,6 +137,11 @@ fun MilletTopAppBar(
             // 纯色带（关闭模糊 / 整块毛玻璃）不能再向下延伸渐隐带：
             // GlassTopAppBar 对非渐变画刷会把背景按 overhang 纵向拉伸，导致关闭模糊时顶栏比模糊模式高出一截。
             bandOverhang = if (band is SolidColor) 0.dp else GlassTopAppBarDefaults.BandOverhang,
+            // 非渐进模糊档位（关闭 / 高斯）关闭顶栏按钮的玻璃层、描边与阴影，
+            // 避免下拉回弹触发库内 overscrollOffset < -1f 时绘制圆形按钮底座。
+            alpha = if (progressive) 1f else 0f,
+            stroke = if (progressive) GlassTopAppBarDefaults.buttonStroke() else null,
+            buttonShadow = if (progressive) GlassShadows.Regular else null,
             defaultWindowInsetsPadding = defaultWindowInsetsPadding,
             navigationIcon = navigationIcon,
             actions = {
@@ -214,7 +225,9 @@ fun BarIconButton(
     BarPopupAnchorRegistry.last = entry
 
     // 菜单展开只抬该按钮自己的锚点，同栏其他按钮保持各自的浮起状态。
-    val floating = holdDownState || LocalBarGlassFloating.current
+    // 关闭模糊与高斯模糊档位下顶栏不启用圆形玻璃浮起，锚点也保持 false，避免菜单收起时出现玻璃圆底。
+    val floating = LocalBarGlassFloating.current ||
+        (LocalEnableProgressiveBlur.current && LocalBarBackdrop.current != null && isRuntimeShaderSupported() && holdDownState)
 
     GlassIconButton(
         onClick = { if (enabled) onClick() },
@@ -228,7 +241,34 @@ fun BarIconButton(
     }
 }
 
-/** 顶栏玻璃按钮的图标版本：统一 Miuix Glass 图标的 28dp 尺寸与 onSurface 着色。 */
+/** 顶栏玻璃按钮的可变符号版本：统一 28dp 尺寸与 onSurface 着色。 */
+@Composable
+fun BarIconButton(
+    icon: VariableSymbol,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    holdDownState: Boolean = false,
+    tint: Color = MiuixTheme.colorScheme.onSurface,
+    weight: Float = icon.defaultWeight,
+) {
+    BarIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        holdDownState = holdDownState,
+    ) {
+        Icon(
+            painter = rememberSymbolPainter(icon, weight = weight),
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(28.dp),
+        )
+    }
+}
+
+/** 顶栏玻璃按钮的图标版本：统一 28dp 尺寸与 onSurface 着色。 */
 @Composable
 fun BarIconButton(
     icon: ImageVector,
@@ -325,3 +365,60 @@ fun GlassMenuItem(
 ) {
     GlassPopupItem(text = text, selected = isSelected, onClick = { onSelectedIndexChange(index) })
 }
+
+/**
+ * 判定底部面板是否启用渐进式模糊顶栏：
+ * 仅在「渐进模糊」档位（[LocalEnableProgressiveBlur]）、存在有效背景采样源且设备支持 RuntimeShader 时开启；
+ * 「关闭」与「高斯模糊」档位一律返回 false（走栈式顶栏，不绘制渐进带与圆形液态玻璃按钮）。
+ */
+@Composable
+fun rememberSheetProgressiveBlur(backdrop: Backdrop?): Boolean =
+    LocalEnableProgressiveBlur.current && backdrop != null && isRuntimeShaderSupported()
+
+/**
+ * 底部面板标题栏图标按钮：
+ * - [progressiveBlur] 为 true 时渲染 [GlassIconButton]，继承 `GlassBottomSheet` 下发的
+ *   `LocalGlassHeaderContext`（静止时纯图标，内容滚动到顶栏下方后浮起圆形液态玻璃）；
+ * - [progressiveBlur] 为 false（关闭模糊 / 高斯模糊）时渲染普通 [IconButton]，不绘制圆形玻璃底座。
+ */
+@Composable
+fun SheetHeaderIconButton(
+    progressiveBlur: Boolean,
+    icon: VariableSymbol,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (progressiveBlur) {
+        GlassIconButton(
+            onClick = onClick,
+            modifier = modifier,
+        ) {
+            Icon(
+                painter = rememberSymbolPainter(icon),
+                contentDescription = contentDescription,
+                tint = MiuixTheme.colorScheme.onSurface,
+            )
+        }
+    } else {
+        IconButton(
+            onClick = onClick,
+            modifier = modifier,
+        ) {
+            Icon(
+                painter = rememberSymbolPainter(icon),
+                contentDescription = contentDescription,
+                tint = MiuixTheme.colorScheme.onBackground,
+            )
+        }
+    }
+}
+
+/** 将 [LazyListState] 转为供 `GlassBottomSheet` `scrollOffset` 使用的像素偏移（首项未滚动时严格为 0）。 */
+fun LazyListState.sheetScrollOffsetPx(): Float =
+    if (firstVisibleItemIndex == 0) {
+        firstVisibleItemScrollOffset.toFloat()
+    } else {
+        // 超过首项后已远高于 32dp 渐显阈值，直接给出足够大的正偏移稳定保持满态。
+        10_000f
+    }

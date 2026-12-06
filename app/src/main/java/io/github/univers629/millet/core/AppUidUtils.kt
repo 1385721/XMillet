@@ -53,6 +53,17 @@ object AppUidUtils {
         return encodeQueryTarget(packageName, uid) in targets
     }
 
+    /**
+     * 共享 UID 场景下检查该 UID 关联的任意包名是否命中目标策略集合。
+     */
+    fun containsAnyPolicyTarget(targets: Set<String>, packageNames: Collection<String>, uid: Int): Boolean {
+        if (targets.isEmpty() || packageNames.isEmpty() || !isManagedAppUid(uid)) return false
+        for (pkg in packageNames) {
+            if (containsPolicyTarget(targets, pkg, uid)) return true
+        }
+        return false
+    }
+
     fun policyPackagesForUser(targets: Set<String>, userId: Int): Set<String> {
         if (userId != PRIMARY_USER_ID && userId != DUAL_APP_USER_ID) return emptySet()
         val packages = LinkedHashSet<String>()

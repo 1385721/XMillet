@@ -150,14 +150,25 @@ object SystemState {
 
     // ==================== 1. GreezeManagerService 反射方法封装 ====================
 
+    @Volatile
+    private var isUidFrozenMethod: java.lang.reflect.Method? = null
+
     /**
      * 查询指定 uid 当前是否处于冻结态。
      * 真机声明：`com.miui.server.greeze.GreezeManagerService#isUidFrozen(int) : boolean`
+     * 热路径优先走 LibXposed API 102 `Invoker.Type.ORIGIN` 缓存调用器。
      */
     fun isUidFrozen(uid: Int): Boolean {
         val service = greezeService ?: return false
         return try {
-            (XReflect.callMethod(service, "isUidFrozen", uid) as? Boolean) ?: false
+            val cached = isUidFrozenMethod
+            val method = if (cached != null && cached.declaringClass.isInstance(service)) {
+                cached
+            } else {
+                XReflect.findMethodExact(service.javaClass, "isUidFrozen", Int::class.javaPrimitiveType!!)
+                    .also { isUidFrozenMethod = it }
+            }
+            (io.github.univers629.millet.core.ModernInvokerCache.invokeOrigin(method, service, uid) as? Boolean) ?: false
         } catch (t: Throwable) {
             Logger.error("call isUidFrozen($uid) failed", t)
             false
@@ -216,6 +227,46 @@ object SystemState {
             }
             count
         }
+    }
+
+    /**
+     * 解冻当前仍处于冻结态的免冻白名单 UID（覆盖主用户与双开实例）。
+     *
+     * 若应用处于冻结态时被加入「免冻结白名单」，仅更新名单只会拦截后续冻结，
+     * 已停留在 cgroup freezer 中的进程（含同 cgroup 子进程）不会自动解冻；在此主动补解冻。
+     */
+    fun thawWhitelistedFrozenUids(whiteAppSet: Set<String>): Int {
+        if (!isGreezeReady || whiteAppSet.isEmpty()) return 0
+        val service = greezeService ?: return 0
+        val frozenUids = getFrozenUidsArray()
+        if (frozenUids.isEmpty()) return 0
+        val targets = ArrayList<Int>()
+        for (uid in frozenUids) {
+            if (!AppUidUtils.isManagedAppUid(uid)) continue
+            val pkgs = getPackagesForUidBlocking(uid)
+            if (AppUidUtils.containsAnyPolicyTarget(whiteAppSet, pkgs, uid)) {
+                targets.add(uid)
+            }
+        }
+        if (targets.isEmpty()) return 0
+        val thawed = FreezeStatsRecorder.withModuleBatch(targets) { accepted ->
+            var count = 0
+            for (uid in targets) {
+                try {
+                    val result = XReflect.callMethod(service, "thawUid", uid, 1000, "XMillet white list")
+                    if (result == true) {
+                        accepted.add(uid)
+                        count++
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            count
+        }
+        if (thawed > 0) {
+            Logger.alwaysInfo("免冻白名单变更已主动解冻 $thawed 个冻结中 UID: $targets")
+        }
+        return thawed
     }
 
     /**
@@ -278,14 +329,21 @@ object SystemState {
                 info.flags and ApplicationInfo.FLAG_SYSTEM != 0 ||
                 AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid) ||
                 ActiveImeTracker.isProtectedSystemServiceApp(ctx, packageName, prefs, uid) ||
-                isPackageCurrentlyForeground(packageName)
+                lastToFrontPackage == packageName ||
+                isUidGreezeForegroundForThaw(uid)
             ) return false
             val uidPackages = ctx.packageManager.getPackagesForUid(uid) ?: return false
             if (uidPackages.size != 1 || uidPackages[0] != packageName) return false
             val dualUid = AppUidUtils.dualUidOf(uid)
-            if (dualUid > 0 && ctx.packageManager.getPackagesForUid(dualUid)?.contains(packageName) == true) return false
-            // 快照不可用时不收紧（按「可能可见」处理），避免在钩子线程里等待 AMS 锁。
-            ForegroundState.isForeground(packageName) == false
+            if (dualUid > 0 && ctx.packageManager.getPackagesForUid(dualUid)?.contains(packageName) == true) {
+                // 若存在双开且双开未被同样压制，则不移出包名级原生消息/Alarm 白名单以免误伤双开实例
+                val dualSuppressed = prefs.freezeDualApp && (
+                    AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, dualUid) ||
+                        AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, dualUid)
+                    )
+                if (!dualSuppressed) return false
+            }
+            ForegroundState.isForeground(packageName) != true
         } catch (_: Throwable) {
             false
         } finally {
@@ -363,22 +421,40 @@ object SystemState {
 
     private val liveWallpaperRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val wallpaperRefreshExecutor by lazy {
-        java.util.concurrent.Executors.newSingleThreadExecutor { task ->
-            Thread(task, "XMillet-WallpaperRefresh").apply { isDaemon = true }
+    private val wallpaperExecutorLock = Any()
+
+    @Volatile
+    private var wallpaperRefreshExecutor: java.util.concurrent.ExecutorService? = null
+
+    @Volatile
+    private var hotReloading: Boolean = false
+
+    private fun ensureWallpaperRefreshExecutor(): java.util.concurrent.ExecutorService? {
+        if (hotReloading) return null
+        wallpaperRefreshExecutor?.let { return it }
+        synchronized(wallpaperExecutorLock) {
+            if (hotReloading) return null
+            wallpaperRefreshExecutor?.let { return it }
+            val created = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+                Thread(task, "XMillet-WallpaperRefresh").apply { isDaemon = true }
+            }
+            wallpaperRefreshExecutor = created
+            return created
         }
     }
 
     /** 后台刷新当前生效的动态壁纸包名集合（桌面与锁屏），避免在钩子线程做跨服务查询。 */
     fun refreshLiveWallpaperCacheAsync(force: Boolean = false) {
+        if (hotReloading) return
         val ctx = systemContext ?: return
         val now = android.os.SystemClock.uptimeMillis()
         if (!force && lastLiveWallpaperRefreshMs > 0L && now - lastLiveWallpaperRefreshMs in 0..LIVE_WALLPAPER_CACHE_TTL_MS) {
             return
         }
+        val executor = ensureWallpaperRefreshExecutor() ?: return
         if (!liveWallpaperRefreshInFlight.compareAndSet(false, true)) return
         runCatching {
-            wallpaperRefreshExecutor.execute {
+            executor.execute {
                 val token = android.os.Binder.clearCallingIdentity()
                 try {
                     val wm = ctx.getSystemService(android.app.WallpaperManager::class.java)
@@ -495,12 +571,15 @@ object SystemState {
         val aurogon = aurogonService ?: return
         // ROM 消息名单按包名生效，双开策略不能投影为主用户包名。
         val prefs = PrefReader.systemPrefs
+        val primaryMessageApps = AppUidUtils.policyPackagesForUser(prefs.messageAppSet, AppUidUtils.PRIMARY_USER_ID)
+        val primaryIgnoreNet = AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID)
+        val primaryBlockThawOnly = AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID)
+            .filterTo(LinkedHashSet()) { it !in primaryMessageApps }
         val suppressMessageApps = LinkedHashSet<String>().apply {
-            addAll(AppUidUtils.policyPackagesForUser(prefs.forceFreezeSet, AppUidUtils.PRIMARY_USER_ID))
-            addAll(AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID))
-            addAll(AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID))
+            addAll(primaryBlockThawOnly)
+            addAll(primaryIgnoreNet)
         }.filterTo(LinkedHashSet()) { canRestrictMessagePackage(it, prefs) }
-        val messageApps = AppUidUtils.policyPackagesForUser(prefs.messageAppSet, AppUidUtils.PRIMARY_USER_ID)
+        val messageApps = primaryMessageApps
             .filterTo(LinkedHashSet()) { it !in suppressMessageApps }
         try {
             val list = XReflect.getStaticObjectField(aurogon.javaClass, "mMessageApp") as? MutableList<String>
@@ -590,6 +669,39 @@ object SystemState {
         UidPackageCache.lookup(uid)?.let { return it }
         UidPackageCache.requestResolve(uid, systemContext)
         return null
+    }
+
+    /**
+     * 根据 UID 反查其全部共享包名（无锁仅读缓存；未命中时投递后台解析并返回空列表）。
+     */
+    fun getPackagesForUid(uid: Int): List<String> {
+        if (uid <= 0) return emptyList()
+        UidPackageCache.lookupAll(uid)?.let { return it }
+        UidPackageCache.requestResolve(uid, systemContext)
+        return emptyList()
+    }
+
+    /**
+     * 合并宿主传入的已知包名与缓存中该 UID 的全部共享包名（无锁，热路径零 PMS 调用）。
+     */
+    fun resolvePackagesForUid(uid: Int, knownPackage: String? = null): List<String> {
+        val cached = getPackagesForUid(uid)
+        if (knownPackage.isNullOrBlank()) return cached
+        if (cached.isEmpty()) return listOf(knownPackage)
+        if (knownPackage in cached) return cached
+        return buildList(cached.size + 1) {
+            add(knownPackage)
+            addAll(cached)
+        }
+    }
+
+    /**
+     * 同步获取该 UID 的全部共享包名（仅允许在未持有平台锁的配置同步/IPC/解冻路径调用）。
+     */
+    fun getPackagesForUidBlocking(uid: Int): List<String> {
+        if (uid <= 0) return emptyList()
+        UidPackageCache.lookupAll(uid)?.takeIf { it.isNotEmpty() }?.let { return it }
+        return UidPackageCache.resolveAllBlocking(systemContext, uid)
     }
 
     /** 统计仅归属到完整 UID 的唯一包名；共享 UID、查询失败或未知归属返回 null。 */
@@ -794,6 +906,35 @@ object SystemState {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * 获取指定 UID 当前已缓存的全部存活进程快照（用于冻结态 OOM 护命与冻结后内存压缩，零 AMS 锁竞争）。
+     */
+    fun getCachedProcessesForUid(uid: Int): List<CachedProcessState> {
+        if (uid <= 0 || processCacheByName.isEmpty()) return emptyList()
+        val result = ArrayList<CachedProcessState>(2)
+        for (byUid in processCacheByName.values) {
+            val state = byUid[uid]
+            if (state != null) {
+                result.add(state)
+            }
+        }
+        return result
+    }
+
+    /**
+     * 按 PID 反查已缓存的进程快照（用于 S23 进程级冻结后精准定位 ProcessRecord）。
+     */
+    fun findCachedProcessByPid(pid: Int): CachedProcessState? {
+        if (pid <= 0 || processCacheByName.isEmpty()) return null
+        for (byUid in processCacheByName.values) {
+            for (state in byUid.values) {
+                val recordPid = XReflect.getIntFieldOr(state.processRecord, "mPid", "pid")
+                if (recordPid == pid) return state
+            }
+        }
+        return null
     }
 
     // ==================== 5. PID 冻结状态记账表（供 S16/S17/S18 simplifyLog 使用） ====================
@@ -1001,20 +1142,20 @@ object SystemState {
         val clazz = aurogon.javaClass
         val loader = clazz.classLoader
         if (io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "mDoubleEnable")) {
-            runCatching { XReflect.findField(clazz, "mDoubleEnable").setBoolean(null, enabled) }
+            try { XReflect.findField(clazz, "mDoubleEnable").setBoolean(null, enabled) } catch (_: Throwable) {}
         }
         if (io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "mDoubleAppCtrlCloud")) {
-            runCatching {
+            try {
                 val field = clazz.getDeclaredField("mDoubleAppCtrlCloud").apply { isAccessible = true }
                 if (java.lang.reflect.Modifier.isStatic(field.modifiers)) {
                     field.setBoolean(null, enabled)
                 } else {
                     field.setBoolean(aurogon, enabled)
                 }
-            }
+            } catch (_: Throwable) {}
         }
         if (enabled && io.github.univers629.millet.core.RomCapabilities.hasField(clazz, "ENABLE_DOUBLE_APP")) {
-            runCatching {
+            try {
                 val raw = XReflect.getStaticObjectField(clazz, "ENABLE_DOUBLE_APP") as? Collection<*>
                 val device = android.os.Build.DEVICE
                 if (raw != null && device !in raw) {
@@ -1026,7 +1167,7 @@ object SystemState {
                     }
                     XReflect.setStaticObjectField(clazz, "ENABLE_DOUBLE_APP", updated)
                 }
-            }
+            } catch (_: Throwable) {}
         }
         if (!hasAurogonIsUidValid) {
             hasAurogonIsUidValid = io.github.univers629.millet.core.RomCapabilities.hasMethod(
@@ -1099,8 +1240,8 @@ object SystemState {
 
                 val isCts = runCatching { XReflect.callMethod(aurogon, "isCtsApp", pkg) as? Boolean }.getOrNull() ?: false
                 if (isCts && !pkg.contains("ctsshim")) {
-                    runCatching { XReflect.callMethod(aurogon, "QuitLaunchModeAction", false) }
-                    runCatching { XReflect.setBooleanField(aurogon, "mLaunchModeEnabled", false) }
+                    try { XReflect.callMethod(aurogon, "QuitLaunchModeAction", false) } catch (_: Throwable) {}
+                    try { XReflect.setBooleanField(aurogon, "mLaunchModeEnabled", false) } catch (_: Throwable) {}
                 }
 
                 val appInfoClass = Class.forName(
@@ -1114,13 +1255,13 @@ object SystemState {
                 val appInfo = ctor.newInstance(uid, pkg)
                 val hasIcon = runCatching { XReflect.callMethod(aurogon, "isAppHasIcon", pkg) as? Boolean }.getOrNull() ?: false
                 if (hasIcon) {
-                    runCatching { XReflect.setBooleanField(appInfo, "hasIcon", true) }
+                    try { XReflect.setBooleanField(appInfo, "hasIcon", true) } catch (_: Throwable) {}
                 }
                 val isImportant = runCatching {
                     XReflect.callMethod(aurogon, "isSystemOrMiuiImportantApp", pkg) as? Boolean
                 }.getOrNull() ?: false
                 if (isImportant) {
-                    runCatching { XReflect.setBooleanField(appInfo, "isSystemApp", true) }
+                    try { XReflect.setBooleanField(appInfo, "isSystemApp", true) } catch (_: Throwable) {}
                 }
                 targetList.add(appInfo)
             }
@@ -1163,8 +1304,9 @@ object SystemState {
 
     private val cloudFrozenWhiteListLock = Any()
     private val cachedCloudFrozenEntries = LinkedHashSet<String>()
+    private val injectedUserWhiteEntries = LinkedHashSet<String>()
 
-    /** 记录 S32 捕获到的 OS3/OS4 `ListAppsManager` 类与最近一次云墓碑白名单原始串。 */
+    /** 记录 S32/S43 捕获到的 OS3/OS4 `ListAppsManager` 类与最近一次云墓碑白名单原始串。 */
     fun recordCloudFrozenWhiteListRaw(clazz: Class<*>?, values: String?) {
         if (clazz != null) listAppsManagerClass = clazz
         if (!values.isNullOrBlank()) {
@@ -1172,12 +1314,151 @@ object SystemState {
         }
     }
 
+    /** 主用户免冻白名单（`whiteAppSet`）包名快照，供 S44 高频判定无分配读取；不含消息应用与仅双开条目。 */
+    @Volatile
+    private var primaryUserWhitePackageSnapshot: Set<String> = emptySet()
+
+    @Volatile
+    private var primaryUserWhiteSnapshotInitialized: Boolean = false
+
+    /** 刷新主用户免冻白名单包名快照；非热路径上同步展开同 UID 共享兄弟包并预热 [UidPackageCache]。 */
+    fun refreshPrimaryUserWhitePackageSnapshot(expandSharedUid: Boolean = true): Set<String> {
+        val primaryWhite = AppUidUtils.policyPackagesForUser(
+            PrefReader.systemPrefs.whiteAppSet,
+            AppUidUtils.PRIMARY_USER_ID
+        )
+        val expanded = if (expandSharedUid) {
+            expandPrimaryUserSharedUidPackages(primaryWhite)
+        } else {
+            primaryWhite
+        }
+        primaryUserWhitePackageSnapshot = expanded
+        primaryUserWhiteSnapshotInitialized = true
+        return expanded
+    }
+
+    /**
+     * 对主用户免冻白名单展开共享 UID 的兄弟包（例如 `com.termux` 共享 UID 的 `com.termux.gui` /
+     * `com.termux.styling`），并同步预热 [UidPackageCache]，避免宿主按 `getPackagesForUid(uid)[0]`
+     * 命中兄弟包名而漏过免冻白名单。
+     */
+    private fun expandPrimaryUserSharedUidPackages(primaryWhite: Set<String>): Set<String> {
+        if (primaryWhite.isEmpty()) return emptySet()
+        val ctx = systemContext ?: return primaryWhite
+        val result = LinkedHashSet<String>(primaryWhite)
+        val token = android.os.Binder.clearCallingIdentity()
+        try {
+            val pm = ctx.packageManager
+            for (pkg in primaryWhite) {
+                val uid = runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(pkg, 0).uid
+                }.getOrNull() ?: continue
+                if (!AppUidUtils.isManagedAppUid(uid, includeDualApp = false)) continue
+                val siblings = UidPackageCache.resolveAllBlocking(ctx, uid)
+                for (sibling in siblings) {
+                    if (sibling.isNotEmpty()) result.add(sibling)
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            android.os.Binder.restoreCallingIdentity(token)
+        }
+        return result
+    }
+
+    /** 包名是否属于主用户显式配置的免冻白名单（含共享 UID 兄弟包，不含消息应用；热路径零 PMS 调用）。 */
+    fun isPrimaryUserWhitePackage(packageName: String): Boolean {
+        if (!primaryUserWhiteSnapshotInitialized) {
+            refreshPrimaryUserWhitePackageSnapshot(expandSharedUid = false)
+        }
+        return packageName in primaryUserWhitePackageSnapshot
+    }
+
+    /**
+     * 将主用户免冻白名单（仅 `whiteAppSet`，不含 `messageAppSet` 与双开条目）差分同步进
+     * OS3/OS4 `ListAppsManager` 的 `USE_DATA_WHITE_LIST`。
+     *
+     * 新增条目写入并记录在 [injectedUserWhiteEntries]；取消白名单时仅移除非 ROM 内置且不在当前活跃云名单中的条目，
+     * 避免永久粘滞，也不会误删系统内置白名单。双开（user 999）按 UID 交由 S33/S45/S6/S7/S8/S23 独立保护。
+     *
+     * @return `(added, removed)`；宿主不存在 `ListAppsManager` 或找不到目标集合时返回 null。
+     */
+    fun syncUserWhiteListToListAppsManager(
+        clazz: Class<*>? = null,
+        loader: ClassLoader? = null
+    ): Pair<Int, Int>? {
+        val target = clazz
+            ?: listAppsManagerClass
+            ?: XReflect.findClassIfExists(
+                CLASS_LIST_APPS_MANAGER,
+                loader ?: greezeService?.javaClass?.classLoader ?: SystemState::class.java.classLoader
+            )?.also { listAppsManagerClass = it }
+            ?: return null
+        val desired = refreshPrimaryUserWhitePackageSnapshot()
+        return syncUserWhiteListToListAppsManagerClass(target, desired)
+    }
+
+    /** 供单测直接驱动的 `ListAppsManager` 用户免冻白名单差分同步。 */
+    internal fun syncUserWhiteListToListAppsManagerClass(
+        clazz: Class<*>,
+        desiredUserWhitePackages: Set<String>
+    ): Pair<Int, Int>? {
+        synchronized(cloudFrozenWhiteListLock) {
+            val dataWhiteSet = resolveStaticMutableSet(clazz, LIST_APPS_DATA_WHITE_FIELDS)
+                ?: resolveUseDataWhiteSetByMethod(clazz)
+                ?: return null
+            val cloudSet = resolveStaticMutableSet(clazz, LIST_APPS_CLOUD_FIELDS)
+            val builtInEntries = collectListAppsBuiltInEntries(clazz)
+
+            var removed = 0
+            for (pkg in ArrayList(injectedUserWhiteEntries)) {
+                if (pkg !in desiredUserWhitePackages) {
+                    val protectedByRom = pkg in builtInEntries || (cloudSet != null && pkg in cloudSet)
+                    if (!protectedByRom && dataWhiteSet.remove(pkg)) {
+                        removed++
+                    }
+                    injectedUserWhiteEntries.remove(pkg)
+                }
+            }
+
+            var added = 0
+            for (pkg in desiredUserWhitePackages) {
+                if (pkg.isEmpty()) continue
+                if (dataWhiteSet.add(pkg)) {
+                    added++
+                }
+                if (pkg !in builtInEntries) {
+                    injectedUserWhiteEntries.add(pkg)
+                }
+            }
+            return added to removed
+        }
+    }
+
+    private fun collectListAppsBuiltInEntries(clazz: Class<*>): Set<String> =
+        LinkedHashSet<String>().apply {
+            add(VOICE_ASSIST_PACKAGE)
+            for (fieldName in LIST_APPS_BUILTIN_WHITE_FIELDS) {
+                if (!RomCapabilities.hasField(clazz, fieldName)) continue
+                val raw = runCatching { XReflect.getStaticObjectField(clazz, fieldName) }.getOrNull()
+                if (raw is Collection<*>) {
+                    for (item in raw) {
+                        if (item is String && item.isNotEmpty()) add(item)
+                    }
+                }
+            }
+        }
+
     /** 仅供单测清理静态缓存。 */
     internal fun resetCloudFrozenWhiteListCacheForTest() {
         synchronized(cloudFrozenWhiteListLock) {
             listAppsManagerClass = null
             lastCloudFrozenWhiteListRaw = null
             cachedCloudFrozenEntries.clear()
+            injectedUserWhiteEntries.clear()
+            primaryUserWhitePackageSnapshot = emptySet()
+            primaryUserWhiteSnapshotInitialized = false
         }
     }
 
@@ -1354,6 +1635,33 @@ object SystemState {
             uidPidFreezeTable.clear()
             recentTombstoneReasons.clear()
             Logger.info("清除冻结记录")
+        } finally {
+            pidFreezeLock.unlock()
+        }
+    }
+
+    /**
+     * 热重载卸载前关闭动态壁纸刷新线程并清空运行期缓存，避免旧代线程与 ClassLoader 驻留。
+     */
+    fun onHotReloading() {
+        val executorToShutdown: java.util.concurrent.ExecutorService?
+        synchronized(wallpaperExecutorLock) {
+            hotReloading = true
+            executorToShutdown = wallpaperRefreshExecutor
+            wallpaperRefreshExecutor = null
+        }
+        try { executorToShutdown?.shutdownNow() } catch (_: Throwable) {}
+        cachedLiveWallpaperPackages = emptySet()
+        lastLiveWallpaperRefreshMs = 0L
+        liveWallpaperRefreshInFlight.set(false)
+        widgetBoundCache.clear()
+        appLabelCache.clear()
+        processCacheByName.clear()
+        isUidFrozenMethod = null
+        pidFreezeLock.lock()
+        try {
+            uidPidFreezeTable.clear()
+            recentTombstoneReasons.clear()
         } finally {
             pidFreezeLock.unlock()
         }

@@ -19,8 +19,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.univers629.millet.core.ConflictReport
+import io.github.univers629.millet.core.ConflictSeverity
 import io.github.univers629.millet.core.HookInstallRegistry
 import io.github.univers629.millet.core.RomCapabilities
 import io.github.univers629.millet.core.RootHelper
@@ -30,11 +33,12 @@ import io.github.univers629.millet.ipc.HookCoverage
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.theme.isInDarkTheme
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Close2
-import top.yukonga.miuix.kmp.icon.glass.Error
-import top.yukonga.miuix.kmp.icon.glass.Ok
+import top.yukonga.miuix.kmp.icon.symbol.Close2
+import top.yukonga.miuix.kmp.icon.symbol.Error1
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 
 /**
  * Hook 点位与系统环境状态等级。
@@ -136,6 +140,7 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "P35_FAST_SCREEN_OFF_FREEZE" to "AppStateFrozenControl#frozenAppLater",
     "P36_BRIGHT_FROZEN_THAW" to "BrightController#frozenThaw",
     "P37_FORCE_DOZE_WHITELIST" to "ForceDozeController#removeWhiteListAppsIfEnterForceIdle",
+    "P38_PK_BG_SERVICE_START" to "PowerKeeperBackgroundService#onStartCommand",
     "S1" to "ActivityManagerService#registerReceiverWithFeature",
     "S2" to "GreezeManagerService#<init>",
     "S2_Gate" to "GreezeManagerService#<init>_Lifecycle",
@@ -172,6 +177,9 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S31" to "AurogonImmobulusMode#updateTargetList",
     "S32_CLOUD_FROZEN_WL" to "ListAppsManager#dealCloudWhiteList",
     "S33_POLICY_ALLOW_FREEZE" to "PolicyMaker#isAllowFreeze",
+    "S43_LIST_APPS_INIT" to "ListAppsManager#<init>",
+    "S44_WHITE_LIST_QUERY" to "ListAppsManager#isInWhiteList",
+    "S45_AUROGON_FILTER" to "AurogonFilterManager#filter",
     "S34" to "DeviceIdleController#isUpcomingAlarmClock",
     "S38_DOZE_BECOME_ACTIVE" to "DeviceIdleController#becomeActiveLocked",
     "S39_DOZE_STEP_IDLE" to "DeviceIdleController#stepIdleStateLocked",
@@ -179,6 +187,7 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S41_ALARM_ADJUST_IDLE_UNTIL" to "AlarmManagerService#adjustIdleUntilTime",
     "S42_DOZE_CONSTRAINTS" to "DeviceIdleController#updateActiveConstraintsLocked",
     "S43_KEEP_LAUNCHMODE" to "AurogonImmobulusMode#triggerLaunchMode",
+    "S46_DOZE_WHITELIST_APPIDS" to "DeviceIdleController#updateWhitelistAppIdsLocked",
 )
 
 private fun describeHookId(id: String): String {
@@ -195,7 +204,9 @@ fun generateHookDiagnostics(
     frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
     kernelEvidenceConfirmed: Boolean = false,
     kernelEvidenceSource: String = "UNCONFIRMED",
-    milletBackendState: String = "UNCONFIRMED"
+    milletBackendState: String = "UNCONFIRMED",
+    milletBackendDetail: String = "",
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
 ): List<HookDiagnosticEntry> {
     val entries = ArrayList<HookDiagnosticEntry>()
     val coverage = runtimeStatus.hookCoverage
@@ -230,8 +241,9 @@ fun generateHookDiagnostics(
                     "澎湃 OS3 的适配路径使用 KillProcessController 与 FrozenAppController 等新入口，不要求已移除的 com.miui.powerkeeper.millet 旧点位；" +
                         "具体宿主能力与注册结果仍以本机上报为准。"
                 VersionGate.RomTier.OS4 ->
-                    "澎湃 OS4 移除了 PowerKeeper 侧的 FrozenAppController 与 PowerCheckerController，冻结决策收归系统侧 Greeze/ListAppsManager，" +
-                        "PowerKeeper 侧由 KillProcessController 与 ActiveStateController 承担；具体注册结果以本机上报为准。"
+                    "澎湃 OS4 移除了 PowerKeeper 侧的 com.miui.powerkeeper.millet 整包与 FrozenAppController/PowerCheckerController，" +
+                        "冻结策略收归系统侧 Greeze 的 PolicyMaker、ListAppsManager 与 AurogonFilterManager（S32/S33/S43–S45），" +
+                        "PowerKeeper 侧由 KillProcessController 与 ActiveStateController 承担；旧电量侧点位在本版本无宿主属正常现象，具体注册结果以本机上报为准。"
                 null ->
                     "未能读取 ro.mi.os.version.name 与 ro.miui.ui.version.name，无法判断宿主版本；下面的条目按运行时探测结果展示。"
             } + "版本属性不能证明官方冻结链路已注册或内核冻结已完成。",
@@ -243,6 +255,7 @@ fun generateHookDiagnostics(
     if (frameworkState.isServiceConnected) {
         val missingScopes = frameworkState.missingScopes
         val staleTargets = frameworkState.staleTargets
+        val failedTargets = frameworkState.failedTargets
         val fwLevel = when {
             !frameworkState.supportsRemotePrefs -> HookDiagnosticLevel.FAILED
             missingScopes.isNotEmpty() || staleTargets.isNotEmpty() -> HookDiagnosticLevel.WARNING
@@ -265,6 +278,7 @@ fun generateHookDiagnostics(
         val fwSuggestion = when {
             !frameworkState.supportsRemotePrefs -> "更新 LSPosed 到支持 RemotePreferences 的版本后点「重新检测」"
             missingScopes.isNotEmpty() -> "作用域缺少 ${missingScopes.joinToString("、")}，可点击下方「授权作用域」"
+            failedTargets.isNotEmpty() -> "检测到 ${failedTargets.size} 个目标进程上次热重载失败，可点下方「热重载」重试；若框架不支持该进程热重载需重启设备"
             staleTargets.isNotEmpty() -> "检测到 ${staleTargets.size} 个目标进程仍运行旧代代码，可点击下方「热重载」无需重启更新"
             else -> null
         }
@@ -277,12 +291,13 @@ fun generateHookDiagnostics(
                 summaryText = when {
                     !frameworkState.supportsRemotePrefs -> "缺少远程配置能力"
                     missingScopes.isNotEmpty() -> "作用域缺失 ${missingScopes.size} 项"
+                    failedTargets.isNotEmpty() -> "${failedTargets.size} 个进程热重载失败"
                     staleTargets.isNotEmpty() -> "${staleTargets.size} 个进程待热重载"
                     else -> "能力与作用域正常"
                 },
                 detailText = capsSummary,
                 suggestion = fwSuggestion,
-                optional = fwLevel != HookDiagnosticLevel.FAILED,
+                optional = fwLevel == HookDiagnosticLevel.PASSED,
                 consoleLines = buildList {
                     add("${frameworkState.frameworkName} ${frameworkState.frameworkVersion} (API ${frameworkState.apiVersion}) | 远程配置=${if (frameworkState.supportsRemotePrefs) "1" else "0"} | 作用域=[${frameworkState.scope.joinToString(",")}]")
                     if (targetLine != null) add(targetLine)
@@ -290,6 +305,66 @@ fun generateHookDiagnostics(
             )
         )
     }
+
+    // 0.8 冲突模块与系统属性自动检测
+    val conflictLevel = when {
+        conflictReport.hasCritical -> HookDiagnosticLevel.FAILED
+        conflictReport.hasWarning -> HookDiagnosticLevel.WARNING
+        else -> HookDiagnosticLevel.PASSED
+    }
+    val criticalConflicts = conflictReport.items.filter { it.severity == ConflictSeverity.CRITICAL }
+    val warningConflicts = conflictReport.items.filter { it.severity == ConflictSeverity.WARNING }
+    val infoConflicts = conflictReport.items.filter { it.severity == ConflictSeverity.INFO }
+    entries.add(
+        HookDiagnosticEntry(
+            id = "conflict_env",
+            title = "冲突模块与属性检测",
+            targetClassOrMethod = "persist.sys.gz / powmillet / 第三方墓碑与 Root 模块",
+            level = conflictLevel,
+            summaryText = when {
+                criticalConflicts.isNotEmpty() -> "发现 ${criticalConflicts.size} 项严重冲突" +
+                    if (warningConflicts.isNotEmpty()) "，${warningConflicts.size} 项并发风险" else ""
+                warningConflicts.isNotEmpty() -> "发现 ${warningConflicts.size} 项潜在冲突模块"
+                infoConflicts.isNotEmpty() -> "未发现生效冲突（${infoConflicts.size} 项已安装模块待核验）"
+                else -> "未检测到冲突属性或竞品模块"
+            },
+            detailText = if (conflictReport.isClean) {
+                "官方 Greeze / Millet 系统属性正常，未发现已启用的竞品墓碑或冲突模块。" +
+                    if (conflictReport.scannedRootModules) "（已扫描属性、LSPosed 状态与 Root 模块目录）"
+                    else "（已扫描属性与已安装应用；未授 Root 时跳过 LSPosed 配置库与 /data/adb/modules 目录扫描）"
+            } else {
+                conflictReport.items.joinToString("\n") { item ->
+                    "[${item.category.label}] ${item.title}：${item.detail}"
+                }
+            },
+            suggestion = when {
+                criticalConflicts.isNotEmpty() -> criticalConflicts.first().suggestion
+                warningConflicts.isNotEmpty() -> warningConflicts.first().suggestion
+                infoConflicts.isNotEmpty() -> infoConflicts.first().suggestion
+                else -> null
+            },
+            optional = conflictLevel == HookDiagnosticLevel.PASSED,
+            suggestionWhenPassed = infoConflicts.isNotEmpty(),
+            consoleLines = buildList {
+                if (conflictReport.isClean) {
+                    add(
+                        "属性=正常 | 第三方模块=无 | Root模块扫描=" +
+                            if (conflictReport.scannedRootModules) "已扫描" else "跳过(未授Root)"
+                    )
+                } else {
+                    for (item in conflictReport.items) {
+                        val tag = when (item.severity) {
+                            ConflictSeverity.CRITICAL -> "严重"
+                            ConflictSeverity.WARNING -> "告警"
+                            ConflictSeverity.INFO -> "提示"
+                        }
+                        add("$tag[${item.category.label}]: ${item.title}")
+                        add("说明: ${item.detail}")
+                    }
+                }
+            },
+        )
+    )
 
     // 1. System Server 核心服务
     val sysLevel = when {
@@ -631,11 +706,21 @@ fun generateHookDiagnostics(
                 "monitor 注册是用户空间运行状态，不宣称内核握手成功或后续调度必然生效；真实冻结能力仍须另项确认。",
 
             suggestion = when (milletBackendState) {
-                "DISABLED" -> "在系统设置的省电与电池里开启官方省电策略后点「重新检测」"
+                "DISABLED" -> if (
+                    milletBackendDetail.contains("milletEnable=false") &&
+                    milletBackendDetail.contains("powerMillet=true")
+                ) {
+                    "PowerMillet 已开启但内核 Millet 监控未就绪（milletEnable=false），常见于第三方内核、移植 ROM 或冲突模块阻断握手；请确认官方完整内核并排查冲突模块后完整重启"
+                } else {
+                    "在系统设置的省电与电池里开启官方省电策略；若仍未启用，检查冲突属性/模块或第三方内核是否缺少 Millet 支持后完整重启"
+                }
                 "MONITORS_UNREADY" -> "点「重新检测」；仍不齐备时结束「电量与性能」进程，让系统重新注册 monitors"
                 else -> null
             },
-            consoleLines = listOf("后端状态=$milletBackendState"),
+            consoleLines = buildList {
+                add("后端状态=$milletBackendState")
+                if (milletBackendDetail.isNotBlank()) add("底层明细=$milletBackendDetail")
+            },
         )
     )
 
@@ -798,7 +883,8 @@ private fun buildCoverageEntry(
 internal fun OverallStatusHeader(
     level: HookDiagnosticLevel,
     passedCount: Int,
-    totalCount: Int
+    totalCount: Int,
+    modifier: Modifier = Modifier,
 ) {
     val dark = isInDarkTheme()
     val containerColor = when (level) {
@@ -838,23 +924,26 @@ internal fun OverallStatusHeader(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(containerColor)
             .border(1.dp, iconColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .padding(14.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = when (level) {
-                    HookDiagnosticLevel.PASSED -> MiuixIcons.Glass.Ok
-                    HookDiagnosticLevel.WARNING -> MiuixIcons.Glass.Error
-                    HookDiagnosticLevel.FAILED -> MiuixIcons.Glass.Close2
-                },
+                painter = rememberSymbolPainter(
+                    when (level) {
+                        HookDiagnosticLevel.PASSED -> MiuixIcons.Symbol.Ok
+                        HookDiagnosticLevel.WARNING -> MiuixIcons.Symbol.Error1
+                        HookDiagnosticLevel.FAILED -> MiuixIcons.Symbol.Close2
+                    },
+                ),
                 contentDescription = null,
                 tint = iconColor,
                 modifier = Modifier.size(32.dp)
@@ -871,7 +960,9 @@ internal fun OverallStatusHeader(
                         text = titleText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = titleColor
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     StatusTagMiuix(
                         label = tagText,
@@ -886,7 +977,9 @@ internal fun OverallStatusHeader(
                     text = "$totalCount 项必要检测中通过 $passedCount 项；辅助项单独列示，不代表所有应用已冻结",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
-                    color = subtitleColor
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -11,6 +11,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 object ModernHookInstaller {
 
     private val installedHandles = CopyOnWriteArrayList<XposedInterface.HookHandle>()
+    private val deoptimizedCallers = java.util.Collections.newSetFromMap(
+        java.util.concurrent.ConcurrentHashMap<Executable, Boolean>()
+    )
 
     @Volatile
     private var activeSessionInstalled: MutableSet<Pair<String?, Executable>>? = null
@@ -20,6 +23,7 @@ object ModernHookInstaller {
      */
     fun beginHotReloadSession() {
         installedHandles.clear()
+        deoptimizedCallers.clear()
         activeSessionInstalled = HashSet()
     }
 
@@ -28,6 +32,7 @@ object ModernHookInstaller {
      */
     fun clearTrackedHandles() {
         installedHandles.clear()
+        deoptimizedCallers.clear()
     }
 
     /**
@@ -115,8 +120,11 @@ object ModernHookInstaller {
             installedHandles.add(handle)
             activeSessionInstalled?.add(spec.id to executable)
 
-            // 目标方法可能已被 JIT 内联进调用方，此时只挂钩子不反优化会「显示已安装但不触发」。
+            // 目标方法可能已被 JIT 内联进调用方，反优化目标方法及显式声明的热点调用方，避免「已安装但不触发」。
             deoptimizeTarget(xposed, executable, spec.id)
+            if (spec.deoptimizeCallers.isNotEmpty()) {
+                deoptimizeCallers(xposed, classLoader, spec.deoptimizeCallers, spec.id)
+            }
 
             if (!spec.successLog.isNullOrEmpty()) {
                 Logger.alwaysWarn(spec.successLog)
@@ -209,6 +217,54 @@ object ModernHookInstaller {
     }
 
     /**
+     * 对运行期拿到的实例方法挂载拦截（用于服务 Binder 实例上的方法，如 ConnectivityService#handleDestroyFrozenSockets）。
+     */
+    fun installOnExecutable(
+        xposed: XposedInterface,
+        id: String,
+        name: String,
+        executable: Executable,
+        beforeHandler: (UnifiedHookParam) -> Unit
+    ): Boolean {
+        return try {
+            val builder = xposed.hook(executable)
+                .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            if (xposed.apiVersion >= XposedInterface.API_102) {
+                builder.setId(id)
+            }
+            val handle = builder.intercept(object : XposedInterface.Hooker {
+                override fun intercept(chain: XposedInterface.Chain): Any? {
+                    val param = UnifiedHookParamImpl(
+                        thisObject = chain.thisObject,
+                        args = chain.args.toTypedArray(),
+                        method = chain.executable,
+                        originalInvoker = { chain.proceed() }
+                    )
+                    try {
+                        beforeHandler(param)
+                    } catch (t: Throwable) {
+                        Logger.error("before callback [$id:${executable.name}] error", t)
+                    }
+                    if (param.isSkipped) {
+                        return param.result
+                    }
+                    return chain.proceed()
+                }
+            })
+            installedHandles.add(handle)
+            activeSessionInstalled?.add(id to executable)
+            deoptimizeTarget(xposed, executable, id)
+            HookInstallRegistry.record(id, name, HookInstallRegistry.State.INSTALLED)
+            true
+        } catch (t: Throwable) {
+            Logger.error("install $id($name) failed", t)
+            HookInstallRegistry.record(id, name, HookInstallRegistry.State.FAILED, t.javaClass.simpleName)
+            false
+        }
+    }
+
+    /**
      * 反优化目标方法。
      *
      * 系统框架里的热点方法很容易被 JIT 内联进调用方，此时方法入口不再被走到，
@@ -222,6 +278,36 @@ object ModernHookInstaller {
             Logger.debug("deoptimize $tag -> $deoptimized")
         } catch (t: Throwable) {
             Logger.debug("deoptimize $tag failed: ${t.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 反优化已知热点调用方方法，防止短小的被勾目标已被 ART AOT 内联进调用方方法体中。
+     * 按 [Executable] 去重，缺失类或方法静默跳过，不影响主 Hook 装机结果。
+     */
+    private fun deoptimizeCallers(
+        xposed: XposedInterface,
+        classLoader: ClassLoader,
+        callers: List<DeoptimizeTarget>,
+        tag: String,
+    ) {
+        if (xposed.apiVersion < XposedInterface.API_102) return
+        for (target in callers) {
+            val clazz = XReflect.findClassIfExists(target.className, classLoader) ?: continue
+            val methods = runCatching {
+                clazz.declaredMethods.filter { it.name == target.methodName }
+            }.getOrNull().orEmpty()
+            for (method in methods) {
+                if (!deoptimizedCallers.add(method)) continue
+                try {
+                    val ok = xposed.deoptimize(method)
+                    Logger.debug("deoptimize caller $tag -> ${target.className}#${target.methodName}: $ok")
+                } catch (t: Throwable) {
+                    Logger.debug(
+                        "deoptimize caller $tag -> ${target.className}#${target.methodName} failed: ${t.javaClass.simpleName}"
+                    )
+                }
+            }
         }
     }
 
@@ -329,16 +415,29 @@ object ModernHookInstaller {
                         if (param.isSkipped) {
                             return param.result
                         }
-                        val result = if (!param.args.contentEquals(origArgs)) {
-                            chain.proceed(param.args)
-                        } else {
-                            chain.proceed()
+                        var thrown: Throwable? = null
+                        val result = try {
+                            if (!param.args.contentEquals(origArgs)) {
+                                chain.proceed(param.args)
+                            } else {
+                                chain.proceed()
+                            }
+                        } catch (t: Throwable) {
+                            thrown = t
+                            null
                         }
-                        param.setResultInternal(result)
+                        if (thrown != null) {
+                            param.throwable = thrown
+                        } else {
+                            param.setResultInternal(result)
+                        }
                         try {
                             after?.invoke(param)
                         } catch (t: Throwable) {
                             Logger.error("after callback [${spec.id}:${spec.name}] error", t)
+                        }
+                        if (thrown != null) {
+                            throw thrown
                         }
                         return param.result
                     }

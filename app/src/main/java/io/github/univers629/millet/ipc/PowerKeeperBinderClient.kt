@@ -1,6 +1,7 @@
 package io.github.univers629.millet.ipc
 
 import android.annotation.SuppressLint
+import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.IBinder
 import android.os.Parcel
+import android.os.SystemClock
+import io.github.univers629.millet.core.AppFreezeDiagnosisCodec
+import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.core.FreezeStatsCodec
 import io.github.univers629.millet.core.FreezeStatsSnapshotData
@@ -86,13 +90,23 @@ object PowerKeeperBinderClient {
     /** powerkeeper 侧握手失败后的重试计数与互斥锁（见 [bindFromPowerKeeper]）。 */
     private val bindRetryLock = Any()
 
+    /** App 进程侧异步建连互斥锁，避免 onCreate 与首轮状态刷新并发重复握手。 */
+    private val appBindLock = Any()
+
     @Volatile
     private var bindRetryAttempt = 0
+
+    @Volatile
+    private var powerKeeperRegistered = false
+
+    @Volatile
+    private var lastPowerKeeperEnsureElapsedMs = 0L
 
     private val retryHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private const val MAX_BIND_RETRY = 8
     private const val MAX_BIND_RETRY_DELAY_MS = 8_000L
+    private const val PK_RECONNECT_THROTTLE_MS = 3_000L
 
     /** 系统服务 Binder 是否已拿到；未就绪时 [notifyPrefChanged] 会静默丢弃。 */
     val isSystemServiceReady: Boolean get() = remoteSystemBinder != null
@@ -197,6 +211,11 @@ object PowerKeeperBinderClient {
      * 否则 `pkConnected` 会一直停在 false，「电量与性能」检测项永远过不去。
      */
     fun bindFromPowerKeeper(context: Context): Boolean {
+        val processName = runCatching { Application.getProcessName() }.getOrNull()
+        if (!processName.isNullOrBlank() && processName != MilletIpcContract.PACKAGE_POWER_KEEPER) {
+            Logger.alwaysWarn("忽略非主电量与性能进程的绑定请求: process=$processName")
+            return false
+        }
         if (bindFromPowerKeeperOnce(context)) {
             bindRetryAttempt = 0
             return true
@@ -230,7 +249,39 @@ object PowerKeeperBinderClient {
             capsReport = RomCapabilities.buildCapabilityWireFormat(context.classLoader),
             cloudLists = PowerKeeperCloudLists.read(context)?.let(CloudListCodec::encode)
         )
+        powerKeeperRegistered = true
         return true
+    }
+
+    /**
+     * 当 `com.miui.powerkeeper` 进程存活但尚未完成握手（如开机重试耗尽或服务被重新拉起）时，
+     * 按节流窗口在 IO 线程补发一次 `bindFromPowerKeeper`。
+     *
+     * [force] 为 true 时忽略本地已注册标记并丢弃旧 Binder 缓存，用于响应 `system_server` 的显式补连唤醒。
+     */
+    fun ensurePowerKeeperBoundAsync(context: Context, force: Boolean = false) {
+        if (!force && powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+        val now = SystemClock.elapsedRealtime()
+        synchronized(bindRetryLock) {
+            if (!force && powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
+            if (lastPowerKeeperEnsureElapsedMs > 0L && now - lastPowerKeeperEnsureElapsedMs < PK_RECONNECT_THROTTLE_MS) {
+                return
+            }
+            lastPowerKeeperEnsureElapsedMs = now
+            bindRetryAttempt = 0
+            if (force) {
+                powerKeeperRegistered = false
+                remoteSystemBinder = null
+            }
+        }
+        val appCtx = context.applicationContext ?: context
+        Logger.postIoTask {
+            try {
+                bindFromPowerKeeper(appCtx)
+            } catch (t: Throwable) {
+                Logger.error("PK运行期补连异常", t)
+            }
+        }
     }
 
     private fun scheduleBindRetry(context: Context) {
@@ -252,8 +303,12 @@ object PowerKeeperBinderClient {
     /**
      * 在模块 App（UI 进程）启动时建立双向链路并注册 `"XMillet"` 客户端回调。
      */
-    fun bindFromApp(context: Context): Boolean {
+    fun bindFromApp(context: Context): Boolean = synchronized(appBindLock) {
         appProcessContext = context.applicationContext ?: context
+        val existing = remoteSystemBinder
+        if (existing != null && appCallbackStub != null && pingAlive(existing)) {
+            return true
+        }
         val binder = acquireSystemBinder(context) ?: return false
         if (!pingAlive(binder)) return false
 
@@ -261,7 +316,7 @@ object PowerKeeperBinderClient {
             handleAppInboundMessage(message)
         }.also { appCallbackStub = it }
         registerClient(binder, callbackStub, MilletIpcContract.CLIENT_XMILLET_APP)
-        return true
+        true
     }
 
     /**
@@ -270,13 +325,18 @@ object PowerKeeperBinderClient {
     fun cancelPendingRetries() {
         synchronized(bindRetryLock) {
             bindRetryAttempt = 0
+            powerKeeperRegistered = false
+            lastPowerKeeperEnsureElapsedMs = 0L
         }
+        remoteSystemBinder = null
+        pkCallbackStub = null
         retryHandler.removeCallbacksAndMessages(null)
         mainHandler.removeCallbacksAndMessages(null)
     }
 
     private fun handlePowerKeeperInboundMessage(context: Context, message: String) {
         if (message == MilletIpcContract.MSG_REBIND_SYSTEM_BINDER) {
+            powerKeeperRegistered = false
             remoteSystemBinder = null
             Logger.postIoTask {
                 runCatching { bindFromPowerKeeper(context) }
@@ -296,7 +356,7 @@ object PowerKeeperBinderClient {
             val ctx = appProcessContext
             if (ctx != null) {
                 Thread({
-                    runCatching { bindFromApp(ctx) }
+                    try { bindFromApp(ctx) } catch (_: Throwable) {}
                 }, "XMillet-AppRebind").start()
             }
             return
@@ -461,6 +521,33 @@ object PowerKeeperBinderClient {
     }
 
     /**
+     * 请求 system_server 启用并拉起「电量与性能」（事务码 22）。
+     *
+     * App 侧无改写系统组件启用状态的权限，需由 system_server 以自身身份恢复并拉起服务。
+     *
+     * @return 位掩码（[MilletIpcContract.ENSURE_PK_BIT_ENABLED] /
+     *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）；
+     *   系统服务未连接时返回 null。
+     */
+    fun ensurePowerKeeperAlive(allowEnable: Boolean = true): Int? {
+        val binder = remoteSystemBinder ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+            data.writeInt(if (allowEnable) 1 else 0)
+            binder.transact(MilletIpcContract.TX_ENSURE_POWER_KEEPER, data, reply, 0)
+            reply.readException()
+            reply.readInt()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    /**
      * 读取 system_server 采集的应用进程快照（事务码 14）。
      *
      * system_server 有权限直接读 `/proc/<pid>/…`，所以这条路径不需要 App 起 root shell。
@@ -495,7 +582,8 @@ object PowerKeeperBinderClient {
         val mode: io.github.univers629.millet.core.RootHelper.KernelFreezer =
             io.github.univers629.millet.core.RootHelper.KernelFreezer.UNKNOWN,
         val evidence: String = "UNCONFIRMED",
-        val backend: String = "UNCONFIRMED"
+        val backend: String = "UNCONFIRMED",
+        val backendDetail: String = "",
     ) {
         val confirmed: Boolean
             get() = when (mode) {
@@ -526,7 +614,8 @@ object PowerKeeperBinderClient {
             }
             val evidence = if (reply.dataAvail() > 0) reply.readString().orEmpty() else "UNCONFIRMED"
             val backend = if (reply.dataAvail() > 0) reply.readString().orEmpty() else "UNCONFIRMED"
-            KernelFreezerReport(mode, evidence, backend)
+            val backendDetail = if (reply.dataAvail() > 0) reply.readString().orEmpty() else ""
+            KernelFreezerReport(mode, evidence, backend, backendDetail)
         } catch (t: Throwable) {
             Logger.error("queryKernelFreezer failed", t)
             null
@@ -731,6 +820,34 @@ object PowerKeeperBinderClient {
             )
         } catch (t: Throwable) {
             Logger.error("cleanupResidue failed", t)
+            null
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    /**
+     * 按需诊断指定应用当前「为什么未冻结」（事务码 23）。
+     *
+     * @return 诊断报告；系统服务未连接或旧版本模块不支持该事务码时返回 null
+     */
+    fun diagnoseAppFreeze(uid: Int, packageName: String): AppFreezeDiagnosisReport? {
+        val binder = remoteSystemBinder ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+            data.writeInt(uid)
+            data.writeString(packageName)
+            if (!binder.transact(MilletIpcContract.TX_DIAGNOSE_APP_FREEZE, data, reply, 0) || reply.dataAvail() < 4) {
+                return null
+            }
+            reply.readException()
+            if (reply.dataAvail() < 4) return null
+            AppFreezeDiagnosisCodec.decode(reply.readString())
+        } catch (t: Throwable) {
+            Logger.error("diagnoseAppFreeze($packageName:$uid) failed", t)
             null
         } finally {
             reply.recycle()

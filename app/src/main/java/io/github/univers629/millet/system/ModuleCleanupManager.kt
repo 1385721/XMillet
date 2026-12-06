@@ -109,7 +109,7 @@ object ModuleCleanupManager {
             uninstallReceiver = null
             registeredContext = null
             if (ctx != null) {
-                runCatching { ctx.unregisterReceiver(receiver) }
+                try { ctx.unregisterReceiver(receiver) } catch (_: Throwable) {}
             }
         }
     }
@@ -166,27 +166,27 @@ object ModuleCleanupManager {
             Logger.alwaysWarn("忽略卸载清理：主用户仍存在 ${PrefsKeys.MODULE_PACKAGE}")
             return
         }
-        runCatching {
+        try {
             SystemState.isGreezeReady = false
             FreezeStatsRecorder.pausePersistenceForCleanup()
             SystemHooks.onHotReloading()
-        }
-        runCatching {
+        } catch (_: Throwable) {}
+        try {
             ModernHookInstaller.unhookAll()
-        }
-        runCatching {
+        } catch (_: Throwable) {}
+        try {
             reclaimLegacyNoRestrict(context)
-        }
-        runCatching {
+        } catch (_: Throwable) {}
+        try {
             Logger.suspendLocalWriteAndDeleteDir(pauseLocalWrite = true, permanentDisable = true)
-        }
-        runCatching {
+        } catch (_: Throwable) {}
+        try {
             val module = ModernBridge.xposedModule
             ModernBridge.xposedModule = null
             if (module != null && module.apiVersion >= XposedInterface.API_102) {
                 module.detach()
             }
-        }
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -204,7 +204,7 @@ object ModuleCleanupManager {
         val targetCtx = context ?: SystemState.systemContext
         val dozeReleased = runCatching { BroadcastAndDozeHooks.releaseDozeForCleanup() }.getOrDefault(false)
         if (pausePersistence) {
-            runCatching { BroadcastAndDozeHooks.clearProjectedMessageDozeWhitelist() }
+            try { BroadcastAndDozeHooks.clearProjectedMessageDozeWhitelist() } catch (_: Throwable) {}
         }
         val reclaim = reclaimLegacyNoRestrict(targetCtx)
         if (!reclaim.deferred && (!reclaim.hadLegacyKey || reclaim.keyDeleted)) {
@@ -217,14 +217,14 @@ object ModuleCleanupManager {
                 revertedBattery++
             }
         }
-        runCatching {
+        try {
             if (pausePersistence) {
                 FreezeStatsRecorder.pausePersistenceForCleanup()
             } else {
                 FreezeStatsRecorder.resumePersistenceAfterCleanup()
             }
             FreezeStatsRecorder.reset(persist = false)
-        }
+        } catch (_: Throwable) {}
         val deletedFiles = if (deleteDataDir) {
             runCatching {
                 Logger.suspendLocalWriteAndDeleteDir(

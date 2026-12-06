@@ -2,6 +2,7 @@ package io.github.univers629.millet.ui
 
 import android.content.Context
 import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.OomRetentionPolicy
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsDefaults
@@ -36,7 +37,10 @@ object BackupRestoreHelper {
         PrefsKeys.SKIP_STATE_CHECK,
         PrefsKeys.DISABLE_MOTION_LISTENER,
         PrefsKeys.FREEZE_STATS,
-        PrefsKeys.FREEZE_DUAL_APP
+        PrefsKeys.FREEZE_DUAL_APP,
+        PrefsKeys.POST_FREEZE_COMPACT,
+        PrefsKeys.BLOCK_BG_WAKE,
+        PrefsKeys.DEFER_FROZEN_PERIODIC
     )
 
     private val STRING_SET_KEYS: List<String> = listOf(
@@ -46,7 +50,8 @@ object BackupRestoreHelper {
         PrefsKeys.BLOCK_THAW_SET,
         PrefsKeys.FORBID_SYNC_BINDER_SET,
         PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET,
-        PrefsKeys.IGNORE_NETWORK_WAKE_SET
+        PrefsKeys.IGNORE_NETWORK_WAKE_SET,
+        PrefsKeys.DOWNLOAD_PROTECT_SET
     )
 
     /**
@@ -71,6 +76,13 @@ object BackupRestoreHelper {
                 .forEach { cleanArray.put(it) }
             root.put(key, cleanArray)
         }
+
+        val oomArray = JSONArray()
+        PrefReader.readUiStringSet(sp, PrefsKeys.OOM_PROTECT_SET)
+            .asSequence()
+            .sorted()
+            .forEach { oomArray.put(it) }
+        root.put(PrefsKeys.OOM_PROTECT_SET, oomArray)
 
         root.put(PrefsKeys.LOG_TYPE, sp.getString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE) ?: PrefsDefaults.LOG_TYPE)
         root.put(PrefsKeys.LOG_LEVEL, sp.getString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL) ?: PrefsDefaults.LOG_LEVEL)
@@ -113,6 +125,9 @@ object BackupRestoreHelper {
         }
         for (key in STRING_SET_KEYS) {
             if (root.has(key)) sets[key] = parsePolicySet(key, root.get(key), version)
+        }
+        if (root.has(PrefsKeys.OOM_PROTECT_SET)) {
+            sets[PrefsKeys.OOM_PROTECT_SET] = parseOomProtectSet(root.get(PrefsKeys.OOM_PROTECT_SET))
         }
         if (root.has(PrefsKeys.LOG_TYPE)) {
             val value = root.get(PrefsKeys.LOG_TYPE)
@@ -181,6 +196,19 @@ object BackupRestoreHelper {
         return result
     }
 
+    private fun parseOomProtectSet(raw: Any): Set<String> {
+        require(raw is JSONArray) { "Expected string array for ${PrefsKeys.OOM_PROTECT_SET}" }
+        val entries = ArrayList<String>(raw.length())
+        for (index in 0 until raw.length()) {
+            val item = raw.get(index)
+            require(item is String && OomRetentionPolicy.isValidEntry(item)) {
+                "Invalid OOM protect entry at index $index"
+            }
+            entries.add(item)
+        }
+        return OomRetentionPolicy.sanitizeEntries(entries)
+    }
+
     /**
      * 恢复出厂默认配置：单事务重置全部 Hook 键为 [PrefsDefaults] 默认值并同步。
      */
@@ -193,6 +221,7 @@ object BackupRestoreHelper {
             for (key in STRING_SET_KEYS) {
                 putStringSet(key, PrefsDefaults.stringSetDefault(key))
             }
+            putStringSet(PrefsKeys.OOM_PROTECT_SET, PrefsDefaults.stringSetDefault(PrefsKeys.OOM_PROTECT_SET))
             putString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE)
             putString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL)
         }

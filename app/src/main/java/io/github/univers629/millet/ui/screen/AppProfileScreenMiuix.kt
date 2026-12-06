@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,13 +54,16 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.core.FreezeModeLabels
+import io.github.univers629.millet.core.OomProtectLevel
 import io.github.univers629.millet.core.RootHelper
+import io.github.univers629.millet.ui.component.AppFreezeDiagnosisSheetMiuix
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
+import io.github.univers629.millet.ui.component.XMilletIcons
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
@@ -80,16 +84,21 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
-import top.yukonga.miuix.kmp.icon.glass.Battery100
-import top.yukonga.miuix.kmp.icon.glass.Blocklist
-import top.yukonga.miuix.kmp.icon.glass.CoolingFan
-import top.yukonga.miuix.kmp.icon.glass.NoNetwork
-import top.yukonga.miuix.kmp.icon.glass.NotificationsStatusBar
-import top.yukonga.miuix.kmp.icon.glass.PlayCircleFill
-import top.yukonga.miuix.kmp.icon.glass.Back
-import top.yukonga.miuix.kmp.icon.glass.MoreCircle
-import top.yukonga.miuix.kmp.icon.extended.Refresh
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
+import top.yukonga.miuix.kmp.icon.symbol.Blocklist
+import top.yukonga.miuix.kmp.icon.symbol.ControlCenter
+import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
+import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
+import top.yukonga.miuix.kmp.icon.symbol.Movie
+import top.yukonga.miuix.kmp.icon.symbol.RecentTasks
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -128,9 +137,12 @@ fun AppProfileRoute(
         uiState = uiState,
         onBack = onBack,
         onRefreshProcesses = vm::refreshProcesses,
+        onDiagnoseFreeze = vm::diagnoseFreeze,
         onSetWhiteList = vm::setWhiteList,
         onSetMessageApp = vm::setMessageApp,
         onSetNotFreezeWhenHasFgs = vm::setNotFreezeWhenHasFgs,
+        onSetDownloadProtect = vm::setDownloadProtect,
+        onSetOomProtectLevel = vm::setOomProtectLevel,
         onSetForceFreeze = vm::setForceFreeze,
         onSetBlockThaw = vm::setBlockThaw,
         onSetForbidSyncBinder = vm::setForbidSyncBinder,
@@ -143,9 +155,12 @@ fun AppProfileContent(
     uiState: AppProfileUiState,
     onBack: () -> Unit,
     onRefreshProcesses: () -> Unit,
+    onDiagnoseFreeze: () -> Unit = {},
     onSetWhiteList: (Boolean) -> Unit,
     onSetMessageApp: (Boolean) -> Unit,
     onSetNotFreezeWhenHasFgs: (Boolean) -> Unit,
+    onSetDownloadProtect: (Boolean) -> Unit = {},
+    onSetOomProtectLevel: (OomProtectLevel) -> Unit = {},
     onSetForceFreeze: (Boolean) -> Unit,
     onSetBlockThaw: (Boolean) -> Unit,
     onSetForbidSyncBinder: (Boolean) -> Unit,
@@ -174,7 +189,10 @@ fun AppProfileContent(
     val inIgnoreNetworkWake = uiState.inIgnoreNetworkWake
     val systemUnrestricted = uiState.systemUnrestricted
     val systemPolicyLabel = uiState.systemPolicyLabel
+    val isAppFrozen = uiState.isAppFrozen
+    val hasRunningProcess = appProcesses.any { it.freezeState == RootHelper.FreezeState.RUNNING }
     val refreshProcesses = onRefreshProcesses
+    var showFreezeSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -191,16 +209,26 @@ fun AppProfileContent(
                                     .graphicsLayer {
                                         if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
                                     },
-                                imageVector = MiuixIcons.Glass.Back,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Back),
                                 contentDescription = "返回",
                                 tint = colorScheme.onBackground
                             )
                         }
                     },
                     actions = {
+                        BarIconButton(
+                            icon = XMilletIcons.Snowflake,
+                            contentDescription = if (isAppFrozen) "已冻结状态" else "未冻结诊断",
+                            tint = when {
+                                isAppFrozen -> colorScheme.primary
+                                hasRunningProcess -> Color(0xFFFF9500)
+                                else -> colorScheme.onBackground.copy(alpha = 0.65f)
+                            },
+                            onClick = { showFreezeSheet = true },
+                        )
                         val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
-                            icon = MiuixIcons.Glass.MoreCircle,
+                            icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
                             onClick = { showTopPopup.value = true },
                             holdDownState = showTopPopup.value,
@@ -228,7 +256,7 @@ fun AppProfileContent(
                                                         val launchIntent = context.packageManager
                                                             .getLaunchIntentForPackage(app.packageName)
                                                         if (launchIntent != null) {
-                                                            runCatching { context.startActivity(launchIntent) }
+                                                            try { context.startActivity(launchIntent) } catch (_: Throwable) {}
                                                         } else {
                                                             Toast.makeText(context, "该应用无桌面启动入口", Toast.LENGTH_SHORT).show()
                                                         }
@@ -238,7 +266,7 @@ fun AppProfileContent(
                                                             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                                             Uri.fromParts("package", app.packageName, null)
                                                         )
-                                                        runCatching { context.startActivity(intent) }
+                                                        try { context.startActivity(intent) } catch (_: Throwable) {}
                                                     }
                                                 }
                                             }
@@ -351,7 +379,11 @@ fun AppProfileContent(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)
                                 .padding(bottom = 12.dp),
-                            message = "系统包名级省电策略记录为「无限制 (MILLET_NO_RESTRICT_APP)」，该记录不代表当前进程的内核冻结状态。",
+                            message = if (inForceFreeze) {
+                                "系统省电策略为「无限制 (MILLET_NO_RESTRICT_APP)」；已开启强制冻结，模块将在冻结过滤与息屏时绕过该无限制豁免。"
+                            } else {
+                                "系统省电策略为「无限制 (MILLET_NO_RESTRICT_APP)」，系统原生会跳过常规墓碑冻结；如需正常冻结，请点下方前往系统设置切换为「智能限制后台运行」。"
+                            },
                             level = WarningLevel.Notice
                         )
                     }
@@ -374,7 +406,7 @@ fun AppProfileContent(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Refresh,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
                                 contentDescription = "刷新进程状态",
                                 tint = colorScheme.primary,
                                 modifier = Modifier.size(20.dp)
@@ -598,7 +630,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.SecurityStatus,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -618,7 +650,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.NotificationsStatusBar,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NotificationsStatusBar),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -634,7 +666,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.PlayCircleFill,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Movie),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -646,6 +678,57 @@ fun AppProfileContent(
                             summary = "当 Aurogon 检测到活跃 ForegroundService 时阻止冻结（与免冻结白名单、强制冻结互斥）",
                             checked = inNotFreezeFgs,
                             onCheckedChange = onSetNotFreezeWhenHasFgs
+                        )
+                        val downloadProtectSummary = when {
+                            inWhite -> "当前已加入免冻结白名单，无需重复开启"
+                            inForceFreeze -> "当前已开启强制冻结，下载防误冻不会阻止强冻"
+                            else -> "仅在准备冻结时采样双向网速，超过 100 KB/s 时暂缓冻结，避免网盘/浏览器/游戏更新断流"
+                        }
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.ArrowDown),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "按需下载网速防误冻",
+                            summary = downloadProtectSummary,
+                            checked = uiState.inDownloadProtect,
+                            onCheckedChange = onSetDownloadProtect
+                        )
+                        val oomLevel = uiState.oomProtectLevel
+                        val oomSummary = when {
+                            inWhite -> "当前已加入免冻结白名单，此项仅在应用处于冻结态时生效"
+                            oomLevel == OomProtectLevel.OFF ->
+                                "默认跟随系统内存回收顺序；低内存机型切回常重载时可调高优先级"
+                            !uiState.postFreezeCompactEnabled ->
+                                "冻结期间提升后台留存优先级（adj=${oomLevel.adj}）以降低 LMKD 查杀概率，解冻或回前台自动恢复（低内存机型建议开启「冻结后压缩内存」）"
+                            else ->
+                                "冻结期间提升后台留存优先级（adj=${oomLevel.adj}）以降低 LMKD 查杀概率，解冻或回前台自动恢复"
+                        }
+                        GlassDropdownPreference(
+                            backdrop = backdrop,
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.RecentTasks),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "后台留存优先级",
+                            summary = oomSummary,
+                            items = OomProtectLevel.entries.map { it.label },
+                            selectedIndex = oomLevel.ordinal,
+                            onSelectedIndexChange = { index ->
+                                onSetOomProtectLevel(OomProtectLevel.fromIndex(index))
+                            }
                         )
                     }
 
@@ -660,7 +743,7 @@ fun AppProfileContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.CoolingFan,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.CoolingFan),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -682,7 +765,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.Blocklist,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Blocklist),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -698,7 +781,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.NoNetwork,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.ControlCenter),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -714,7 +797,7 @@ fun AppProfileContent(
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
-                                            imageVector = MiuixIcons.Glass.NoNetwork,
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoNetwork1),
                                             contentDescription = null,
                                             modifier = Modifier
                                         .padding(end = 8.dp)
@@ -744,7 +827,7 @@ fun AppProfileContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Battery100,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.BatteryNew100Normal),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -759,12 +842,12 @@ fun AppProfileContent(
                                 systemPolicyLabel
                             },
                             onClick = {
-                                runCatching {
+                                try {
                                     context.startActivity(
                                         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
-                                }
+                                } catch (_: Throwable) {}
                             }
                         )
                     }
@@ -778,6 +861,21 @@ fun AppProfileContent(
                     )
                 }
             }
+
+            AppFreezeDiagnosisSheetMiuix(
+                show = showFreezeSheet,
+                appName = app.appName,
+                packageName = app.packageName,
+                uid = app.uid,
+                isFrozen = isAppFrozen,
+                appProcesses = appProcesses,
+                hasScannedProcesses = hasScannedProcesses,
+                isDiagnosing = uiState.isDiagnosingFreeze,
+                diagnosisReport = uiState.freezeDiagnosisReport,
+                diagnosisError = uiState.freezeDiagnosisError,
+                onRunDiagnosis = onDiagnoseFreeze,
+                onDismiss = { showFreezeSheet = false },
+            )
         }
     }
 }

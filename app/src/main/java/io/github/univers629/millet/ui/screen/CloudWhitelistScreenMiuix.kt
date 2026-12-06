@@ -43,8 +43,9 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
-import top.yukonga.miuix.kmp.icon.glass.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Next
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
@@ -234,7 +235,7 @@ private fun CloudWhitelistContent(
         },
         actions = {
             BarIconButton(
-                icon = MiuixIcons.Glass.Refresh,
+                icon = MiuixIcons.Symbol.Refresh,
                 contentDescription = "刷新云端名单",
                 onClick = onRefresh,
                 enabled = !isRefreshing,
@@ -284,7 +285,11 @@ private fun CloudWhitelistContent(
                     )
                     SwitchPreference(
                         title = "启用官方云墓碑白",
-                        summary = "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先",
+                        summary = if (blockCloudFrozen) {
+                            "已屏蔽 FrozenNewWhiteList 注入与更新，由本地策略接管（关闭后 GMS 更易被原生冻结，依赖 FCM 推送时建议配合专门模块或将 GMS 加入免冻白名单）"
+                        } else {
+                            "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
+                        },
                         checked = !blockCloudFrozen,
                         onCheckedChange = updateCloudFrozenEnabled
                     )
@@ -404,7 +409,11 @@ private fun CloudWhitelistContent(
 
                     CloudWhitelistTab.FROZEN -> SwitchPreference(
                         title = "启用官方云墓碑白",
-                        summary = "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先",
+                        summary = if (blockCloudFrozen) {
+                            "已屏蔽官方云墓碑白名单注入与新下发，由本地免冻白名单与冻结策略接管（关闭后 GMS 更易被原生冻结，依赖 FCM 推送时建议配合专门模块或将 GMS 加入免冻白名单）"
+                        } else {
+                            "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
+                        },
                         checked = !blockCloudFrozen,
                         onCheckedChange = updateCloudFrozenEnabled
                     )
@@ -492,7 +501,7 @@ private fun CloudWhitelistContent(
                             Spacer(Modifier.width(8.dp))
                         }
                         Icon(
-                            imageVector = MiuixIcons.Basic.ArrowRight,
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
                             contentDescription = null,
                             tint = colorScheme.onSurfaceVariantActions,
                             modifier = Modifier

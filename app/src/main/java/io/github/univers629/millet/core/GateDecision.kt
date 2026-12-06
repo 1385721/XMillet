@@ -19,7 +19,9 @@ enum class GateReason(
     DEFAULT_IME("default_ime", "当前默认输入法", blocksFreeze = true, recordsProtectStat = false),
     ACCESSIBILITY_SERVICE("accessibility", "已启用无障碍服务", blocksFreeze = true, recordsProtectStat = false),
     UNKNOWN_SERVICE_ROLES("unknown_service_roles", "服务角色未就绪保守保护", blocksFreeze = true, recordsProtectStat = false),
+    AUTOFILL_CREDENTIAL_SESSION("autofill_credential_session", "自动填充/通行密钥会话", blocksFreeze = true, recordsProtectStat = false),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
+    ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
 
@@ -64,6 +66,7 @@ sealed interface BroadcastGateVerdict {
 internal class AppGateContext(
     val uid: Int,
     val packageName: String?,
+    val packageNames: List<String> = if (packageName.isNullOrEmpty()) emptyList() else listOf(packageName),
     val isGreezeReady: Boolean = true,
     private val isUidFrozen: () -> Boolean = { false },
     private val isCurrentlyForeground: () -> Boolean = { false },
@@ -71,15 +74,27 @@ internal class AppGateContext(
     private val hasForegroundService: () -> Boolean = { false },
     private val isActiveLiveWallpaper: () -> Boolean = { false },
     private val isActiveAutofillService: () -> Boolean = { false },
+    private val isInActiveAutofillOrCredentialSession: () -> Boolean = { false },
+    private val isActiveNetworkTransfer: () -> Boolean = { false },
     private val isForegroundBinderBound: () -> Boolean = { false },
     private val isWidgetApp: () -> Boolean = { false },
 ) {
+    val allPackages: List<String> = when {
+        packageNames.isEmpty() -> if (packageName.isNullOrEmpty()) emptyList() else listOf(packageName)
+        packageName.isNullOrEmpty() || packageName in packageNames -> packageNames
+        else -> buildList(packageNames.size + 1) {
+            add(packageName)
+            addAll(packageNames)
+        }
+    }
     private var cachedUidFrozen: Boolean? = null
     private var cachedForeground: Boolean? = null
     private var cachedServiceRole: ServiceRoleProtection? = null
     private var cachedFgs: Boolean? = null
     private var cachedLiveWallpaper: Boolean? = null
     private var cachedAutofillService: Boolean? = null
+    private var cachedAutofillOrCredentialSession: Boolean? = null
+    private var cachedNetworkTransfer: Boolean? = null
     private var cachedForegroundBinder: Boolean? = null
     private var cachedWidgetApp: Boolean? = null
 
@@ -100,6 +115,13 @@ internal class AppGateContext(
 
     fun isActiveAutofillService(): Boolean =
         cachedAutofillService ?: isActiveAutofillService.invoke().also { cachedAutofillService = it }
+
+    fun isInActiveAutofillOrCredentialSession(): Boolean =
+        cachedAutofillOrCredentialSession
+            ?: isInActiveAutofillOrCredentialSession.invoke().also { cachedAutofillOrCredentialSession = it }
+
+    fun isActiveNetworkTransfer(): Boolean =
+        cachedNetworkTransfer ?: isActiveNetworkTransfer.invoke().also { cachedNetworkTransfer = it }
 
     fun isForegroundBinderBound(): Boolean =
         cachedForegroundBinder ?: isForegroundBinderBound.invoke().also { cachedForegroundBinder = it }
@@ -128,12 +150,12 @@ internal object GateDecision {
         prefs: PrefsSnapshot,
         checkFgs: Boolean,
     ): GateReason {
-        val pkg = ctx.packageName
-        if (pkg.isNullOrEmpty()) return GateReason.ALLOW_FREEZE
-        if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, ctx.uid)) {
+        val pkgs = ctx.allPackages
+        if (pkgs.isEmpty()) return GateReason.ALLOW_FREEZE
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {
             return GateReason.WHITE_LIST
         }
-        if (pkg in BuiltinProtect.FREEZE_EXEMPT_PACKAGES) {
+        if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) {
             return GateReason.BUILTIN_PROTECT
         }
         when (ctx.serviceRoleProtection()) {
@@ -142,13 +164,24 @@ internal object GateDecision {
             ServiceRoleProtection.UNKNOWN -> return GateReason.UNKNOWN_SERVICE_ROLES
             ServiceRoleProtection.NONE -> Unit
         }
+        if (ctx.isInActiveAutofillOrCredentialSession()) {
+            return GateReason.AUTOFILL_CREDENTIAL_SESSION
+        }
+        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (checkFgs &&
             ctx.uid >= 10000 &&
-            !AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) &&
-            AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkg, ctx.uid) &&
+            !inForceFreeze &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkgs, ctx.uid) &&
             ctx.hasForegroundService()
         ) {
             return GateReason.FOREGROUND_SERVICE
+        }
+        if (ctx.uid >= 10000 &&
+            !inForceFreeze &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.downloadProtectSet, pkgs, ctx.uid) &&
+            ctx.isActiveNetworkTransfer()
+        ) {
+            return GateReason.ACTIVE_NETWORK_TRANSFER
         }
         return GateReason.ALLOW_FREEZE
     }
@@ -169,28 +202,28 @@ internal object GateDecision {
      */
     fun decideScreenOnThawExempt(ctx: AppGateContext, prefs: PrefsSnapshot): Boolean {
         if (AppUidUtils.appIdOf(ctx.uid) in 0 until 10000) return true
-        val pkg = ctx.packageName
-        if (pkg.isNullOrEmpty()) return false
-        if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, ctx.uid)) return true
+        val pkgs = ctx.allPackages
+        if (pkgs.isEmpty()) return false
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) return true
         if (ctx.isCurrentlyForeground()) return true
         if (ctx.serviceRoleProtection().blocksFreeze) return true
         if (ctx.isActiveLiveWallpaper() || ctx.isActiveAutofillService() || ctx.isForegroundBinderBound()) {
             return true
         }
-        if (AppUidUtils.containsPolicyTarget(prefs.blockThawSet, pkg, ctx.uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, pkg, ctx.uid)
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) ||
+            AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid)
         ) {
             return false
         }
         if (ctx.uid >= 10000 &&
-            !AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) &&
+            !AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid) &&
             ctx.isWidgetApp()
         ) {
             return true
         }
         return ctx.uid >= 10000 &&
-            !AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) &&
-            AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkg, ctx.uid) &&
+            !AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid) &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkgs, ctx.uid) &&
             ctx.hasForegroundService()
     }
 
@@ -202,10 +235,10 @@ internal object GateDecision {
         reason: String,
         prefs: PrefsSnapshot,
     ): ThawGateVerdict {
-        val pkg = ctx.packageName
+        val pkgs = ctx.allPackages
         if (!ctx.isGreezeReady ||
             !AppUidUtils.isManagedAppUid(ctx.uid) ||
-            pkg.isNullOrEmpty() ||
+            pkgs.isEmpty() ||
             reason.isBlank()
         ) {
             return ThawGateVerdict.Allow(ThawAllowReason.UNMANAGED_OR_UNREADY)
@@ -216,7 +249,7 @@ internal object GateDecision {
         if (ctx.isCurrentlyForeground()) {
             return ThawGateVerdict.Allow(ThawAllowReason.CURRENTLY_FOREGROUND)
         }
-        if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, ctx.uid)) {
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {
             return ThawGateVerdict.Allow(ThawAllowReason.WHITE_LIST)
         }
         if (ctx.serviceRoleProtection().blocksFreeze) {
@@ -228,20 +261,25 @@ internal object GateDecision {
         if (!ctx.isUidFrozen()) {
             return ThawGateVerdict.Allow(ThawAllowReason.NOT_FROZEN)
         }
+        val isActiveMessageApp = !AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid) &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid)
+        val normReason = FreezeReasonClassifier.normalizeReason(reason)
+        val allowedForActiveMessage = isActiveMessageApp && (normReason == "mipush" || normReason == "alarm")
         val rule = when {
-            pkg == "com.tencent.mobileqq" && reason.trim().equals("broadcast", ignoreCase = true) ->
+            "com.tencent.mobileqq" in pkgs && reason.trim().equals("broadcast", ignoreCase = true) ->
                 InterceptRule.HARD_RULE
             FreezeReasonClassifier.isSyncBinderThawReason(reason) &&
-                AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, pkg, ctx.uid) ->
+                AppUidUtils.containsAnyPolicyTarget(prefs.forbidSyncBinderSet, pkgs, ctx.uid) ->
                 InterceptRule.FORBID_SYNC_BINDER
             FreezeReasonClassifier.isNetworkWakeReason(reason) &&
-                AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, pkg, ctx.uid) ->
+                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid) ->
                 InterceptRule.IGNORE_NETWORK
             prefs.disableCharge && FreezeReasonClassifier.isChargeThawReason(reason) ->
                 InterceptRule.NO_CHARGE_THAW
             prefs.disableScreenOnThaw && FreezeReasonClassifier.isScreenOnThawReason(reason) ->
                 InterceptRule.NO_SCREEN_ON_THAW
-            AppUidUtils.containsPolicyTarget(prefs.blockThawSet, pkg, ctx.uid) &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) &&
+                !allowedForActiveMessage &&
                 !FreezeReasonClassifier.isAllowedThawReason(reason) ->
                 InterceptRule.BLOCK_THAW
             else -> null
@@ -260,23 +298,24 @@ internal object GateDecision {
         ctx: AppGateContext,
         prefs: PrefsSnapshot,
     ): BroadcastGateVerdict {
-        val pkg = ctx.packageName
-        if (!ctx.isGreezeReady || !AppUidUtils.isManagedAppUid(ctx.uid) || pkg.isNullOrEmpty()) {
+        val pkgs = ctx.allPackages
+        if (!ctx.isGreezeReady || !AppUidUtils.isManagedAppUid(ctx.uid) || pkgs.isEmpty()) {
             return BroadcastGateVerdict.DelegateToRom
         }
         val thawVerdict = decideThaw(ctx, "broadcast", prefs)
         if (thawVerdict is ThawGateVerdict.Intercept) {
             return BroadcastGateVerdict.Intercept(thawVerdict.rule)
         }
-        val suppressSoftExemption = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, pkg, ctx.uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.blockThawSet, pkg, ctx.uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, pkg, ctx.uid)
-        val exempt = AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, ctx.uid) ||
+        val suppressMessageExemption = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid)
+        val suppressFgsExemption = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid) ||
+            AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) ||
+            suppressMessageExemption
+        val exempt = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid) ||
             ctx.serviceRoleProtection().blocksFreeze ||
-            (!suppressSoftExemption &&
-                (AppUidUtils.containsPolicyTarget(prefs.messageAppSet, pkg, ctx.uid) ||
-                    (AppUidUtils.containsPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkg, ctx.uid) &&
-                        ctx.hasForegroundService())))
+            (!suppressMessageExemption && AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid)) ||
+            (!suppressFgsExemption &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkgs, ctx.uid) &&
+                ctx.hasForegroundService())
         return if (exempt) {
             BroadcastGateVerdict.AllowExempt
         } else {

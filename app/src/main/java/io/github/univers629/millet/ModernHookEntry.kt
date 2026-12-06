@@ -1,12 +1,16 @@
 package io.github.univers629.millet
 
+import android.app.Application
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
+import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookInstallRegistry
+import io.github.univers629.millet.core.HotReloadFingerprintPolicy
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.ModernBridge
 import io.github.univers629.millet.core.ModernHookInstaller
 import io.github.univers629.millet.core.PrefReader
+import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.ipc.MilletIpcContract
 import io.github.univers629.millet.ipc.SystemBinderService
 import io.github.univers629.millet.powerkeeper.PowerKeeperHooks
@@ -14,8 +18,11 @@ import io.github.univers629.millet.powerkeeper.PowerKeeperState
 import io.github.univers629.millet.system.BroadcastAndDozeHooks
 import io.github.univers629.millet.system.FreezeStatsRecorder
 import io.github.univers629.millet.system.ModuleCleanupManager
+import io.github.univers629.millet.system.OomRetentionController
+import io.github.univers629.millet.system.PostFreezeCompactor
 import io.github.univers629.millet.system.SystemHooks
 import io.github.univers629.millet.system.SystemState
+import java.util.zip.ZipFile
 
 /**
  * 现代化 Modern LSPosed / LibXposed (API 102) 模块主入口。
@@ -29,6 +36,10 @@ import io.github.univers629.millet.system.SystemState
  */
 class ModernHookEntry : XposedModule() {
 
+    override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        loadedProcessName = param.processName
+    }
+
     override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
         val classLoader = param.classLoader
         role = ROLE_SYSTEM_SERVER
@@ -39,6 +50,16 @@ class ModernHookEntry : XposedModule() {
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
         val pkgName = param.packageName
         if (pkgName == SCOPE_POWERKEEPER) {
+            val processName = loadedProcessName ?: resolveCurrentProcessName()
+            if (!HookDecisions.shouldBootstrapPowerKeeper(pkgName, processName, param.isFirstPackage)) {
+                if (role == null) {
+                    Logger.alwaysWarn(
+                        "跳过非主电量与性能进程 (process=${processName ?: "unknown"}, isFirst=${param.isFirstPackage})，已 detach"
+                    )
+                    try { detach() } catch (_: Throwable) {}
+                }
+                return
+            }
             role = ROLE_POWERKEEPER
             roleClassLoader = param.classLoader
             bootstrapPowerKeeper(param.classLoader)
@@ -56,7 +77,7 @@ class ModernHookEntry : XposedModule() {
             // （框架报错：Auto hot reload failed ... The old module has already detached its entry）。
             if (role == null) {
                 Logger.alwaysWarn("模块被注入非目标进程 $pkgName，已 detach")
-                runCatching { detach() }
+                try { detach() } catch (_: Throwable) {}
             }
         }
     }
@@ -78,6 +99,15 @@ class ModernHookEntry : XposedModule() {
             Logger.alwaysWarn("XMillet 热重载：缺少上一代装机上下文，放弃本次热重载，请重启设备")
             return false
         }
+        val forceReload = param.extras?.getBoolean(HotReloadFingerprintPolicy.EXTRA_FORCE_HOT_RELOAD, false) == true
+        val incomingFingerprint = readIncomingHookFingerprint(savedRole)
+        if (!HotReloadFingerprintPolicy.shouldProceedHotReload(BuildConfig.HOOK_FINGERPRINT, incomingFingerprint, forceReload)) {
+            Logger.alwaysWarn(
+                "XMillet 热重载：Hook 源码指纹未变化（${BuildConfig.HOOK_FINGERPRINT.take(12)}），" +
+                    "跳过自动热重载（$savedRole）；如需强制重装可在诊断页手动点击「热重载」"
+            )
+            return false
+        }
         // powerkeeper / App 的注册信息与 PowerKeeper 宿主实例句柄一起带过去（均为宿主或框架对象，不携带模块类实例）：
         // system_server 侧重装后通知客户端重绑新 Binder；powerkeeper 侧保留 MilletPolicy 等启动期构造器句柄，避免热重载后失联。
         val carriedSnapshot = when (savedRole) {
@@ -90,12 +120,23 @@ class ModernHookEntry : XposedModule() {
             )
             else -> null
         }
-        param.setSavedInstanceState(arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot))
+        val projectedDozePkgs = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM ->
+                runCatching { BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages() }.getOrNull()
+            else -> null
+        }
+        val carriedCompactHandle = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> PostFreezeCompactor.exportHostHandle()
+            else -> null
+        }
+        param.setSavedInstanceState(
+            arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot, projectedDozePkgs, carriedCompactHandle)
+        )
         Logger.alwaysWarn("XMillet 热重载：接受重装请求（$savedRole）")
 
         when (savedRole) {
             ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> SystemHooks.onHotReloading()
-            ROLE_POWERKEEPER -> runCatching { PowerKeeperHooks.onHotReloading() }
+            ROLE_POWERKEEPER -> try { PowerKeeperHooks.onHotReloading() } catch (_: Throwable) {}
         }
         ModernHookInstaller.clearTrackedHandles()
         Logger.onHotReloading()
@@ -103,10 +144,13 @@ class ModernHookEntry : XposedModule() {
     }
 
     override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
+        loadedProcessName = param.processName
         val saved = param.savedInstanceState as? Array<*>
         val savedRole = saved?.getOrNull(0) as? String
         val savedLoader = saved?.getOrNull(1) as? ClassLoader
         val carriedSnapshot = saved?.getOrNull(2) as? Array<*>
+        val carriedProjectedDoze = saved?.getOrNull(3) as? Array<*>
+        val carriedCompactHandle = saved?.getOrNull(4)
 
         // 新一代代码有全新的静态字段，这里必须先挂上模块实例，
         // 否则它之前的日志会落在「模块实例为 null」的空档里丢掉。
@@ -138,13 +182,29 @@ class ModernHookEntry : XposedModule() {
                     if (!servicesReady) {
                         Logger.alwaysWarn("XMillet 热重载：未能重新获取 Greezer 服务，Hook 会装上但闸门保持放行，请重启设备")
                     }
+                    BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(carriedProjectedDoze)
+                    PostFreezeCompactor.restoreHostHandle(carriedCompactHandle)
                     bootstrapSystemServer(savedLoader, "热重载")
-                    runCatching { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) }
+                    // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单、OOM 冻结追踪与深睡网络可达投射
+                    try { SystemState.syncMessageAppsToAurogon() } catch (_: Throwable) {}
+                    try { BroadcastAndDozeHooks.scheduleMessageDozeSync() } catch (_: Throwable) {}
+                    try { SystemState.syncDualAppSupportToAurogon(PrefReader.systemPrefs.freezeDualApp) } catch (_: Throwable) {}
+                    try { SystemState.syncUserWhiteListToListAppsManager() } catch (_: Throwable) {}
+                    try {
+                        SystemState.syncCloudFrozenWhiteListToListAppsManager(
+                            PrefReader.systemPrefs.blockCloudFrozenWhitelist
+                        )
+                    } catch (_: Throwable) {}
+                    try { OomRetentionController.onHotReloaded(PrefReader.systemPrefs) } catch (_: Throwable) {}
+                    try { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) } catch (_: Throwable) {}
                 }
                 ROLE_POWERKEEPER -> {
                     PowerKeeperState.reacquireApplicationContext()
                     PowerKeeperState.restoreHostHandles(carriedSnapshot)
                     bootstrapPowerKeeper(savedLoader)
+                    try { PowerKeeperState.applyMessageAndWhiteLists() } catch (_: Throwable) {}
+                    try { PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp) } catch (_: Throwable) {}
+                    try { PowerKeeperState.syncFastScreenOffFreeze(true) } catch (_: Throwable) {}
                 }
                 else -> Logger.alwaysWarn("XMillet 热重载：未知装机角色 $savedRole，跳过重装")
             }
@@ -179,10 +239,10 @@ class ModernHookEntry : XposedModule() {
 
             // 5. 热重载会摘掉广播接收器，重装后立刻补回来，避免亮灭屏、充电与卸载清理事件断链，并触发旧键迁移
             SystemState.systemContext?.let { ctx ->
-                runCatching { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) }
-                runCatching { FreezeStatsRecorder.registerScreenReceiver(ctx) }
-                runCatching { ModuleCleanupManager.registerUninstallReceiver(ctx) }
-                runCatching { ModuleCleanupManager.scheduleLegacyMigration(ctx) }
+                try { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) } catch (_: Throwable) {}
+                try { FreezeStatsRecorder.registerScreenReceiver(ctx) } catch (_: Throwable) {}
+                try { ModuleCleanupManager.registerUninstallReceiver(ctx) } catch (_: Throwable) {}
+                try { ModuleCleanupManager.scheduleLegacyMigration(ctx) } catch (_: Throwable) {}
             }
         } catch (t: Throwable) {
             Logger.error("Modern Hook bootstrapSystemServer Failure [$scene]: ${t.message}", t)
@@ -205,7 +265,7 @@ class ModernHookEntry : XposedModule() {
             PowerKeeperHooks.ensureBinderLink()
 
             // 3.1 插电状态纠正：热重载时若标志已置为「暂停新冻结」，则纠正回可冻结状态
-            runCatching { PowerKeeperHooks.healChargingFreezeGate() }
+            try { PowerKeeperHooks.healChargingFreezeGate() } catch (_: Throwable) {}
         } catch (t: Throwable) {
             Logger.error("Modern Hook bootstrapPowerKeeper Failure: ${t.message}", t)
         }
@@ -235,6 +295,32 @@ class ModernHookEntry : XposedModule() {
         }
     }
 
+    /**
+     * 从当前最新安装的模块 APK 中读取 `assets/hook_fingerprint.txt`。
+     *
+     * `onHotReloading` 运行在旧代代码中，`moduleApplicationInfo.sourceDir` 仍缓存着旧代加载时的
+     * APK 路径（覆盖安装后旧路径已被 PackageManager 清理）；因此优先通过宿主 Context 的
+     * `PackageManager` 实时查询最新 APK 路径，仅在取不到时回退缓存路径。
+     */
+    private fun readIncomingHookFingerprint(savedRole: String): String? {
+        val hostContext = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> SystemState.systemContext
+            ROLE_POWERKEEPER -> PowerKeeperState.applicationContext ?: PowerKeeperState.reacquireApplicationContext()
+            else -> null
+        }
+        val liveSourceDir = runCatching {
+            hostContext?.packageManager?.getApplicationInfo(PrefsKeys.MODULE_PACKAGE, 0)?.sourceDir
+        }.getOrNull()
+        val sourceDir = liveSourceDir ?: runCatching { moduleApplicationInfo.sourceDir }.getOrNull() ?: return null
+        return runCatching {
+            ZipFile(sourceDir).use { apk ->
+                val entry = apk.getEntry(HotReloadFingerprintPolicy.HOOK_FINGERPRINT_ASSET) ?: return@use null
+                apk.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+                    .takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
+    }
+
     companion object {
         const val SCOPE_ANDROID = "android"
         const val SCOPE_SYSTEM = "system"
@@ -255,5 +341,11 @@ class ModernHookEntry : XposedModule() {
 
         @Volatile
         private var roleClassLoader: ClassLoader? = null
+
+        @Volatile
+        private var loadedProcessName: String? = null
+
+        private fun resolveCurrentProcessName(): String? =
+            runCatching { Application.getProcessName() }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 }

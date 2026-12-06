@@ -2,6 +2,8 @@ package io.github.univers629.millet.ui.data
 
 import android.content.SharedPreferences
 import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.OomProtectLevel
+import io.github.univers629.millet.core.OomRetentionPolicy
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
@@ -23,6 +25,12 @@ interface PolicyWriter {
     fun putDetailedLogging(enabled: Boolean)
     fun putStringSets(updates: Map<String, Set<String>>, notifyKey: String)
     fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate?
+    fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel?,
+    ): PolicyTemplate? = saveCustomTemplate(id, name, flags)
     fun deleteCustomTemplate(id: String)
 }
 
@@ -48,6 +56,13 @@ class PrefReaderPolicyWriter(private val prefs: SharedPreferences) : PolicyWrite
 
     override fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate? =
         PolicyTemplateStore.saveCustom(prefs, id, name, flags)
+
+    override fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel?,
+    ): PolicyTemplate? = PolicyTemplateStore.saveCustom(prefs, id, name, flags, oomLevel)
 
     override fun deleteCustomTemplate(id: String) {
         PolicyTemplateStore.deleteCustom(prefs, id)
@@ -157,6 +172,7 @@ class PolicyRepository(
             PolicyFlag.BLOCK_THAW to snapshot.blockThawSet,
             PolicyFlag.FORBID_SYNC to snapshot.forbidSyncBinderSet,
             PolicyFlag.IGNORE_NETWORK_WAKE to snapshot.ignoreNetworkWakeSet,
+            PolicyFlag.DOWNLOAD_PROTECT to snapshot.downloadProtectSet,
         )
         val currentFlags = java.util.EnumSet.noneOf(PolicyFlag::class.java)
         for (entry in PolicyFlag.entries) {
@@ -186,8 +202,46 @@ class PolicyRepository(
         _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
     }
 
-    fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate? {
-        val saved = writer.saveCustomTemplate(id, name, flags)
+    /**
+     * 设置单应用实例的冻结态后台 OOM 留存档位（关闭 / 适中 500 / 强留存 200）。
+     */
+    fun setOomProtectLevel(
+        packageName: String,
+        uid: Int,
+        level: OomProtectLevel,
+    ) {
+        val current = PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)
+        val updated = OomRetentionPolicy.updateEntry(current, packageName, uid, level)
+        if (updated == current) return
+        writer.putStringSets(mapOf(PrefsKeys.OOM_PROTECT_SET to updated), PrefsKeys.OOM_PROTECT_SET)
+        _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
+    }
+
+    /**
+     * 设置单应用实例是否启用「按需下载网速防误冻」。
+     */
+    fun setDownloadProtect(
+        packageName: String,
+        uid: Int,
+        enabled: Boolean,
+    ) {
+        val target = AppUidUtils.encodeQueryTarget(packageName, uid)
+        if (!AppUidUtils.validPolicyTarget(target)) return
+        val current = PrefReader.readUiStringSet(prefs, PrefsKeys.DOWNLOAD_PROTECT_SET)
+        val updated = LinkedHashSet(current)
+        val changed = if (enabled) updated.add(target) else updated.remove(target)
+        if (!changed) return
+        writer.putStringSets(mapOf(PrefsKeys.DOWNLOAD_PROTECT_SET to updated), PrefsKeys.DOWNLOAD_PROTECT_SET)
+        _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
+    }
+
+    fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
+    ): PolicyTemplate? {
+        val saved = writer.saveCustomTemplate(id, name, flags, oomLevel)
         if (saved != null) {
             _templatesFlow.value = PolicyTemplateStore.loadAll(prefs)
         }

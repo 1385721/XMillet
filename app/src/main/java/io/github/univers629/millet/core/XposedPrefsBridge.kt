@@ -2,6 +2,7 @@ package io.github.univers629.millet.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import io.github.libxposed.service.HookedTarget
@@ -68,7 +69,17 @@ object XposedPrefsBridge {
             }
 
         val staleTargets: List<HookTargetSnapshot>
-            get() = runningTargets.filter { it.state == HookTargetState.STALE }
+            get() = runningTargets.filter {
+                it.state == HookTargetState.STALE || it.state == HookTargetState.FAILED
+            }
+
+        val failedTargets: List<HookTargetSnapshot>
+            get() = runningTargets.filter { it.state == HookTargetState.FAILED }
+
+        val canManualHotReload: Boolean
+            get() = isServiceConnected &&
+                apiVersion >= XposedService.API_102 &&
+                runningTargets.isNotEmpty()
     }
 
     /** 与 [PrefsKeys.PREFS_FILE_NAME] 保持一致，框架按组名存储。 */
@@ -310,9 +321,14 @@ object XposedPrefsBridge {
     }
 
     /**
-     * 针对 API 102 的 `STALE` 过期目标进程批量发起模块热重载（无需重启系统）。
+     * 针对 API 102 目标进程发起模块热重载（无需重启系统）。
+     * 存在 `STALE` / `FAILED` 进程时优先重载这些异常进程；全部为 `UP_TO_DATE` 且开启 [allowForceAll]
+     * 时对全部运行中目标进程执行一次强制热重载（覆盖安装同版本号构建时可用）。
      */
-    fun hotReloadStaleTargets(onResult: (succeeded: Int, total: Int, summary: String) -> Unit) {
+    fun hotReloadStaleTargets(
+        allowForceAll: Boolean = true,
+        onResult: (succeeded: Int, total: Int, summary: String) -> Unit,
+    ) {
         val service = boundService
         if (service == null) {
             mainHandler.post { onResult(0, 0, "Xposed 服务未连接") }
@@ -322,23 +338,32 @@ object XposedPrefsBridge {
             mainHandler.post { onResult(0, 0, "当前框架不支持 API 102 热重载") }
             return
         }
-        val staleTargets = runCatching {
-            service.runningTargets.filter { it.state == HookedTarget.State.STALE }
-        }.getOrDefault(emptyList())
-        if (staleTargets.isEmpty()) {
+        val allTargets = runCatching { service.runningTargets }.getOrDefault(emptyList())
+        val pendingTargets = allTargets.filter {
+            it.state == HookedTarget.State.STALE || it.state == HookedTarget.State.FAILED
+        }
+        val targetsToReload = when {
+            pendingTargets.isNotEmpty() -> pendingTargets
+            allowForceAll && allTargets.isNotEmpty() -> allTargets
+            else -> emptyList()
+        }
+        if (targetsToReload.isEmpty()) {
             refreshFrameworkState()
-            mainHandler.post { onResult(0, 0, "所有目标进程已是最新模块代码") }
+            mainHandler.post { onResult(0, 0, "未发现可热重载的目标进程") }
             return
         }
 
-        val total = staleTargets.size
+        val total = targetsToReload.size
         val remaining = AtomicInteger(total)
         val succeeded = AtomicInteger(0)
         val failures = ArrayList<String>()
 
-        for (target in staleTargets) {
+        val forceExtras = Bundle().apply {
+            putBoolean(HotReloadFingerprintPolicy.EXTRA_FORCE_HOT_RELOAD, true)
+        }
+        for (target in targetsToReload) {
             runCatching {
-                service.hotReloadModule(target, null) { proc, result ->
+                service.hotReloadModule(target, forceExtras) { proc, result ->
                     when (result.status) {
                         HotReloadResult.Status.SUCCEEDED -> succeeded.incrementAndGet()
                         else -> synchronized(failures) {

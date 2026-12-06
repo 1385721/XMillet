@@ -1,10 +1,12 @@
 package io.github.univers629.millet.system
 
+import io.github.univers629.millet.core.VersionGate
 import android.content.Context
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppGateContext
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BroadcastGateVerdict
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.FreezeReasonClassifier
 import io.github.univers629.millet.core.GateDecision
 import io.github.univers629.millet.core.GateReason
@@ -20,7 +22,6 @@ import io.github.univers629.millet.core.ServiceRoleProtection
 import io.github.univers629.millet.core.StatsEventOrigin
 import io.github.univers629.millet.core.ThawGateVerdict
 import io.github.univers629.millet.core.UnifiedHookParam
-import io.github.univers629.millet.core.VersionGate
 import io.github.univers629.millet.core.XReflect
 
 /**
@@ -48,6 +49,7 @@ object FreezeGateHooks {
     private const val CLASS_RUNNING_PROCESS = "com.miui.server.greeze.RunningProcess"
     private const val CLASS_LIST_APPS_MANAGER = "com.miui.server.greeze.power.ListAppsManager"
     private const val CLASS_POLICY_MAKER = "com.miui.server.greeze.power.PolicyMaker"
+    private const val CLASS_AUROGON_FILTER_MANAGER = "com.miui.server.greeze.AurogonFilterManager"
 
     /** 统计边界深度超过该时长未更新，视为上次调用未配对退出，归零自愈。 */
     private const val STATS_DEPTH_STALE_NS = 200_000_000L
@@ -144,11 +146,21 @@ object FreezeGateHooks {
                 ModuleCleanupManager.registerUninstallReceiver(ctx)
             }
 
+            // Greeze 就绪且系统 Context 可用时补同步一次免冻白名单，展开共享 UID 兄弟包并预热 UidPackageCache
+            runCatching { SystemState.syncUserWhiteListToListAppsManager() }
+                .onFailure { Logger.error("Greeze 就绪后同步免冻白名单失败", it) }
+
             // Greeze 刚就绪：把「强制冻结」名单真正推下去（澎湃 3.0 没有 MilletPolicy 后唯一的下发通道）
             ForceFreezeBridge.applyAsync(force = true)
 
             // 同步活跃消息应用的深睡网络白名单（纯内存投射）
             BroadcastAndDozeHooks.scheduleMessageDozeSync()
+
+            // 把消息应用 UID 注册进 Greeze 原生关注表，冻结后仍保留内核网络唤醒
+            MessageAppNetworkWake.syncAsync()
+
+            // Greeze 就绪后同步当前冻结态 UID 的后台 OOM 留存保护（覆盖热重载后已冻结进程）
+            OomRetentionController.onConfigReloaded(PrefReader.systemPrefs)
 
             // 一次性回收旧版本写入的 xmillet_no_restrict_written 及对应系统键；无旧键时直接返回
             ModuleCleanupManager.scheduleLegacyMigration(ctx)
@@ -191,30 +203,44 @@ object FreezeGateHooks {
         uid: Int,
         pkg: String?,
         includeGreezeLiveForeground: Boolean = false,
-    ): AppGateContext = AppGateContext(
-        uid = uid,
-        packageName = pkg,
-        isGreezeReady = SystemState.isGreezeReady,
-        isUidFrozen = { SystemState.isUidFrozen(uid) },
-        isCurrentlyForeground = {
-            SystemState.isPackageCurrentlyForeground(pkg) ||
-                (includeGreezeLiveForeground && SystemState.isUidGreezeForegroundForThaw(uid))
-        },
-        serviceRoleProvider = {
-            if (pkg.isNullOrEmpty()) {
-                ServiceRoleProtection.NONE
-            } else {
-                ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, pkg, uid)
-            }
-        },
-        hasForegroundService = { SystemState.checkAppFgService(uid) },
-        isActiveLiveWallpaper = { SystemState.isActiveLiveWallpaper(uid, pkg) },
-        isActiveAutofillService = {
-            !pkg.isNullOrEmpty() && ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, pkg, uid)
-        },
-        isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
-        isWidgetApp = { SystemState.isWidgetApp(uid, pkg) },
-    )
+    ): AppGateContext {
+        val allPackages = SystemState.resolvePackagesForUid(uid, pkg)
+        return AppGateContext(
+            uid = uid,
+            packageName = pkg ?: allPackages.firstOrNull(),
+            packageNames = allPackages,
+            isGreezeReady = SystemState.isGreezeReady,
+            isUidFrozen = { SystemState.isUidFrozen(uid) },
+            isCurrentlyForeground = {
+                allPackages.any { SystemState.isPackageCurrentlyForeground(it) } ||
+                    (includeGreezeLiveForeground && SystemState.isUidGreezeForegroundForThaw(uid))
+            },
+            serviceRoleProvider = {
+                var resolved = ServiceRoleProtection.NONE
+                for (candidate in allPackages) {
+                    val role = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, candidate, uid)
+                    if (role.blocksFreeze) {
+                        resolved = role
+                        break
+                    }
+                }
+                resolved
+            },
+            hasForegroundService = { SystemState.checkAppFgService(uid) },
+            isActiveLiveWallpaper = { allPackages.any { SystemState.isActiveLiveWallpaper(uid, it) } },
+            isActiveAutofillService = {
+                allPackages.any { ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, it, uid) }
+            },
+            isInActiveAutofillOrCredentialSession = {
+                AutofillCredentialShield.isUidInActiveSession(uid, allPackages)
+            },
+            isActiveNetworkTransfer = {
+                OnDemandDownloadShield.isActivelyTransferring(uid)
+            },
+            isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
+            isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
+        )
+    }
 
     private fun thawInterceptRule(uid: Int, pkg: String?, reason: String, prefs: PrefsSnapshot): InterceptRule? =
         (GateDecision.decideThaw(
@@ -343,14 +369,19 @@ object FreezeGateHooks {
         },
         after = { param ->
             val prefs = PrefReader.systemPrefs
+            val argUids = (param.args.getOrNull(0) as? IntArray) ?: IntArray(0)
+            val reason = (param.args.getOrNull(3) as? String) ?: "unknown"
+            val accepted = if (param.throwable == null && !param.isSkipped) resolveEffectiveIds(param.result, argUids) else emptyList()
+            if (SystemState.isGreezeReady && accepted.isNotEmpty()) {
+                OomRetentionController.onUidsFrozen(accepted)
+                PostFreezeCompactor.onUidsFrozen(accepted)
+                MessageAppNetworkWake.onUidsFrozen(accepted)
+            }
+
             val needLog = prefs.isLog || prefs.simplifyLog
             val needStats = SystemState.isGreezeReady && prefs.freezeStats
             if (!needLog && !needStats) return@HookSpec
 
-            val argUids = (param.args.getOrNull(0) as? IntArray) ?: IntArray(0)
-            val reason = (param.args.getOrNull(3) as? String) ?: "unknown"
-
-            val accepted = if (param.throwable == null && !param.isSkipped) resolveEffectiveIds(param.result, argUids) else emptyList()
             val outerSuccess = finishStats(param, accepted, reason)
             if (needStats) {
                 val actuallyFrozenUids = if (outerSuccess) accepted else emptyList()
@@ -364,10 +395,9 @@ object FreezeGateHooks {
                 val fromWho = (param.args.getOrNull(2) as? Int) ?: 0
                 val flag = (param.args.getOrNull(4) as? Boolean) ?: false
 
-                val effectiveUids = resolveEffectiveIds(param.result, argUids)
-                if (effectiveUids.isEmpty()) return@HookSpec
+                if (accepted.isEmpty()) return@HookSpec
 
-                val labelList = effectiveUids.joinToString(",") { uid ->
+                val labelList = accepted.joinToString(",") { uid ->
                     SystemState.formatAppLabelAndUid(uid)
                 }
 
@@ -462,6 +492,10 @@ object FreezeGateHooks {
                     param.blockSafely()
                 }
                 GateReason.UNKNOWN_SERVICE_ROLES -> param.blockSafely()
+                GateReason.AUTOFILL_CREDENTIAL_SESSION -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}正处于自动填充/通行密钥会话，免予冻结")
+                    param.blockSafely()
+                }
                 GateReason.FOREGROUND_SERVICE -> {
                     if (prefs.freezeStats && uid >= 10000) {
                         FreezeStatsRecorder.recordProtect(uid, reason, pkg)
@@ -470,18 +504,30 @@ object FreezeGateHooks {
                     Logger.logEvent(Logger.Level.INFO, "FAH判断具有前台服务阻断冻结", pkg, uid, reason)
                     param.blockSafely()
                 }
+                GateReason.ACTIVE_NETWORK_TRANSFER -> {
+                    if (prefs.freezeStats && uid >= 10000) {
+                        FreezeStatsRecorder.recordProtect(uid, reason, pkg)
+                    }
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}处于活跃下载传输中,暂缓冻结")
+                    param.blockSafely()
+                }
                 GateReason.ALLOW_FREEZE -> Unit
             }
             if (!param.isSkipped) beginStats(param, listOf(uid), reason, freeze = true)
         },
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
-            val prefs = PrefReader.systemPrefs
-            if (!prefs.freezeStats) return@HookSpec
             val uid = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
             if (uid < 10000) return@HookSpec
             val reason = (param.args.getOrNull(2) as? String) ?: ""
             val accepted = if (param.result == true && param.throwable == null && !param.isSkipped) listOf(uid) else emptyList()
+            if (accepted.isNotEmpty()) {
+                OomRetentionController.onUidsFrozen(accepted)
+                PostFreezeCompactor.onUidsFrozen(accepted)
+                MessageAppNetworkWake.onUidsFrozen(accepted)
+            }
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.freezeStats) return@HookSpec
             if (!finishStats(param, accepted, reason) || accepted.isEmpty()) return@HookSpec
             FreezeStatsRecorder.recordFreeze(
                 uid = uid,
@@ -651,6 +697,13 @@ object FreezeGateHooks {
             if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val reason = param.args.getOrNull(2) as? String ?: return@HookSpec
+            if (param.throwable == null && !param.isSkipped && param.result == true) {
+                OomRetentionController.onUidThawed(uid)
+                PostFreezeCompactor.onUidThawed(uid)
+                // 冻结期间被延后的 Alarm / Job / 自动同步随解冻立即交回系统调度
+                FrozenAlarmDeferral.onUidThawed(uid)
+                FrozenJobAndSyncDeferral.onUidThawed(uid)
+            }
             recordThawAccounting(param, intArrayOf(uid), reason)
         }
     )
@@ -698,6 +751,15 @@ object FreezeGateHooks {
             if ((param.method as? java.lang.reflect.Method)?.returnType != List::class.java) return@HookSpec
             val uids = param.args.getOrNull(0) as? IntArray ?: return@HookSpec
             val reason = param.args.getOrNull(2) as? String ?: return@HookSpec
+            if (param.throwable == null && !param.isSkipped) {
+                val thawed = resolveEffectiveIds(param.result, uids)
+                if (thawed.isNotEmpty()) {
+                    OomRetentionController.onUidsThawed(thawed)
+                    PostFreezeCompactor.onUidsThawed(thawed)
+                    FrozenAlarmDeferral.onUidsThawed(thawed)
+                    FrozenJobAndSyncDeferral.onUidsThawed(thawed)
+                }
+            }
             recordThawAccounting(param, uids, reason)
         }
     )
@@ -729,6 +791,12 @@ object FreezeGateHooks {
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val reason = param.args.getOrNull(1) as? String ?: "-"
             val success = param.throwable == null && !param.isSkipped
+            if (success && uid >= 10000) {
+                OomRetentionController.onUidThawed(uid)
+                PostFreezeCompactor.onUidThawed(uid)
+                FrozenAlarmDeferral.onUidThawed(uid)
+                FrozenJobAndSyncDeferral.onUidThawed(uid)
+            }
             finishStats(param, if (success) listOf(uid) else emptyList(), reason)
             if (success && SystemState.isGreezeReady && PrefReader.systemPrefs.freezeStats) {
                 FreezeStatsRecorder.recordThaw(uid, reason)
@@ -809,12 +877,28 @@ object FreezeGateHooks {
             }
         },
         after = { param ->
-            val identities = freezePidInvocations.remove(param) ?: return@HookSpec
+            val identities = freezePidInvocations.remove(param)
             if (!SystemState.isGreezeReady) return@HookSpec
-            val prefs = PrefReader.systemPrefs
-            if (!prefs.freezeStats) return@HookSpec
             val argPids = (param.args.getOrNull(0) as? IntArray)?.takeIf { it.isNotEmpty() } ?: return@HookSpec
-            val frozenPids = resolveEffectiveIds(param.result, argPids)
+            val frozenPids = if (param.throwable == null && !param.isSkipped) {
+                resolveEffectiveIds(param.result, argPids)
+            } else {
+                emptyList()
+            }
+            if (frozenPids.isNotEmpty()) {
+                val uidsForMaintenance = if (identities != null) {
+                    acceptedFreezeUids(identities, frozenPids, ::readPidIdentity)
+                } else {
+                    frozenPids.mapNotNull { pid -> uidForPid(pid).takeIf { it >= 10000 } }.distinct()
+                }
+                if (uidsForMaintenance.isNotEmpty()) {
+                    OomRetentionController.onUidsFrozen(uidsForMaintenance)
+                    MessageAppNetworkWake.onUidsFrozen(uidsForMaintenance)
+                }
+                PostFreezeCompactor.onPidsFrozen(frozenPids)
+            }
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.freezeStats || identities == null) return@HookSpec
             val reason = param.args.getOrNull(3) as? String ?: return@HookSpec
             val uids = if (param.throwable == null && !param.isSkipped)
                 acceptedFreezeUids(identities, frozenPids, ::readPidIdentity) else emptyList()
@@ -1015,7 +1099,7 @@ object FreezeGateHooks {
         targetClass = CLASS_GREEZE_SERVICE,
         methodName = "thawAll",
         paramTypes = listOf(String::class.java),
-        mode = HookMode.BEFORE,
+        mode = HookMode.BEFORE_AND_AFTER,
         before = { param ->
             if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
             if (!SystemState.isGreezeReady || SystemState.greezeService == null) return@HookSpec
@@ -1032,6 +1116,14 @@ object FreezeGateHooks {
             val label = if (chargeThaw) "禁止插电解冻" else "禁止亮屏解冻"
             if (prefs.isLog) Logger.warn("--系统[解冻uid]:$label(thawAll),拒绝[$reason]全量解冻")
             thawProtectedUidsAsync(reason, prefs)
+        },
+        after = { param ->
+            if (!param.isSkipped && param.throwable == null && param.result == true) {
+                OomRetentionController.onAllThawed()
+                PostFreezeCompactor.onAllThawed()
+                FrozenAlarmDeferral.onAllThawed()
+                FrozenJobAndSyncDeferral.onAllThawed()
+            }
         }
     )
 
@@ -1042,7 +1134,7 @@ object FreezeGateHooks {
             for (uid in frozenUids) {
                 val pkg = SystemState.getPackageNameForUid(uid)
                 if (thawInterceptRule(uid, pkg, reason, prefs) == null) {
-                    runCatching { XReflect.callMethod(greeze, "thawUid", uid, 1000, reason) }
+                    try { XReflect.callMethod(greeze, "thawUid", uid, 1000, reason) } catch (_: Throwable) {}
                 }
             }
         }
@@ -1098,6 +1190,12 @@ object FreezeGateHooks {
         methodName = "isUidValid",
         paramTypes = listOf(Int::class.javaPrimitiveType!!),
         mode = HookMode.BEFORE,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_AUROGON_MODE, "updateTargetList"),
+            DeoptimizeTarget(CLASS_AUROGON_FILTER_MANAGER, "filter"),
+            DeoptimizeTarget(CLASS_GREEZE_SERVICE, "initAurogonAppInfo"),
+            DeoptimizeTarget(CLASS_GREEZE_SERVICE, "notifyProcessStarted"),
+        ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             if (!io.github.univers629.millet.core.AppUidUtils.isDualAppUid(uid)) return@HookSpec
@@ -1226,7 +1324,19 @@ object FreezeGateHooks {
             val freezeAble = policyFreezeAble
                 ?: resolvePolicyConst(declaring, "FREEZE_ABLE")?.also { policyFreezeAble = it }
                 ?: return@HookSpec
-            if ((param.result as? Int) != freezeAble) return@HookSpec
+            val resultCode = param.result as? Int
+            if (resultCode != freezeAble) {
+                val rawReason = try {
+                    (XReflect.findFieldOrNull(declaring, "mLastReason")?.get(param.thisObject) as? String)
+                        ?.trim()?.takeIf { it.isNotEmpty() }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (rawReason != null) {
+                    FreezeRejectionTracker.record(uid, rawReason, "PolicyMaker")
+                }
+                return@HookSpec
+            }
             val cannotFreeze = policyCannotFreeze
                 ?: resolvePolicyConst(declaring, "CANNOT_FREEZE")?.also { policyCannotFreeze = it }
                 ?: return@HookSpec
@@ -1236,6 +1346,7 @@ object FreezeGateHooks {
             val gateReason = GateDecision.decideFreeze(buildSystemGateContext(uid, pkg), prefs, checkFgs = false)
             if (!gateReason.blocksFreeze) return@HookSpec
             param.result = cannotFreeze
+            FreezeRejectionTracker.record(uid, gateReason.label, "ModuleGate")
             if (gateReason.recordsProtectStat && prefs.freezeStats) {
                 FreezeStatsRecorder.recordProtect(uid, "isAllowFreeze", pkg)
             }
@@ -1307,6 +1418,191 @@ object FreezeGateHooks {
             param.result = null
             if (PrefReader.systemPrefs.isLog) {
                 Logger.warn("S43: 已关闭 greezer LaunchMode 批量冻结重试环（LM FZ/LM timeout THAW）")
+            }
+        }
+    )
+
+    /** `AurogonFilterManager.MSG_FILTER_NO_RESTRICT_CASE`（无限制/白名单原因位）。 */
+    internal const val MSG_FILTER_NO_RESTRICT_CASE = 64
+
+    /** `PolicyMaker#checkFilterWhitelist` 传入 `AurogonFilterManager#filter` 的不可冻结组合掩码。 */
+    internal const val POLICY_CANNOT_FREEZE = 537029184
+
+    /**
+     * S43（澎湃 OS3 / OS4）：ListAppsManager#&lt;init&gt;(Context, PowerStrategyMode)
+     *
+     * 构造完成后记录类句柄，并将主用户免冻白名单（仅 `whiteAppSet`，不含 `messageAppSet`）
+     * 差分同步进 `USE_DATA_WHITE_LIST`，必要时同步屏蔽官方云墓碑白名单。
+     */
+    fun buildS43ListAppsManagerInitHook(): HookSpec = HookSpec(
+        id = "S43_LIST_APPS_INIT",
+        name = "ListAppsManager#<init>",
+        targetClass = CLASS_LIST_APPS_MANAGER,
+        methodName = null,
+        paramResolver = { _, clazz ->
+            val ctors = clazz.declaredConstructors
+            (ctors.firstOrNull { it.parameterCount == 2 } ?: ctors.minByOrNull { it.parameterCount })
+                ?.parameterTypes?.toList()
+        },
+        mode = HookMode.AFTER,
+        after = { param ->
+            val host = param.thisObject?.javaClass ?: return@HookSpec
+            SystemState.recordCloudFrozenWhiteListRaw(host, null)
+            val delta = SystemState.syncUserWhiteListToListAppsManager(clazz = host)
+            if (delta != null && (delta.first > 0 || delta.second > 0)) {
+                Logger.alwaysInfo("OS4 ListAppsManager 初始化：同步免冻白名单 +${delta.first}/-${delta.second}")
+            }
+            if (PrefReader.systemPrefs.blockCloudFrozenWhitelist) {
+                try {
+                    SystemState.syncCloudFrozenWhiteListToListAppsManager(block = true, classLoader = host.classLoader)
+                } catch (_: Throwable) {}
+            }
+        }
+    )
+
+    /**
+     * S44（澎湃 OS3 / OS4）：ListAppsManager#isInWhiteList(String)
+     *
+     * 查询层补充主用户免冻白名单（仅 `whiteAppSet`），使 `preCheckSystemApp` 与
+     * `checkFilterWhitelist` 的 `WHITE_APP` 原因与模块配置保持一致。
+     */
+    fun buildS44WhiteListQueryHook(): HookSpec = HookSpec(
+        id = "S44_WHITE_LIST_QUERY",
+        name = "ListAppsManager#isInWhiteList",
+        targetClass = CLASS_LIST_APPS_MANAGER,
+        methodName = "isInWhiteList",
+        paramTypes = listOf(String::class.java),
+        mode = HookMode.AFTER,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_POLICY_MAKER, "preCheckSystemApp"),
+            DeoptimizeTarget(CLASS_POLICY_MAKER, "checkFilterWhitelist"),
+        ),
+        after = { param ->
+            val pkg = param.args.getOrNull(0) as? String ?: return@HookSpec
+            if (param.result == true) return@HookSpec
+            if (!SystemState.isPrimaryUserWhitePackage(pkg)) return@HookSpec
+            param.result = true
+        }
+    )
+
+    /**
+     * 校验 `AurogonFilterManager#filter(uid, pkg, policy)` 是否应由模块免冻白名单收紧拦截。
+     *
+     * 仅在 `policy` 包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 且目标按 UID 命中 `whiteAppSet`
+     * 时拦截（不干扰仅查可见性 32、动态岛/下载 33554436 等不含 64 位的调用，也不把消息应用免冻）。
+     */
+    internal fun shouldInterceptAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean = shouldInterceptAurogonFilter(uid, listOf(pkg), policy, prefs)
+
+    internal fun shouldInterceptAurogonFilter(
+        uid: Int,
+        packages: Collection<String>,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_NO_RESTRICT_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        return AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)
+    }
+
+    /**
+     * 校验 `AurogonFilterManager#filter(uid, pkg, policy)` 调用前是否应剥离 `MSG_FILTER_NO_RESTRICT_CASE(64)`：
+     * 当目标按 UID 命中用户显式配置的 `forceFreezeSet` 且不处于硬保护（白名单/内置保护）时剥离 64 位，
+     * 仅跳过 `NO_RESTRICT_APP` 豁免检查，其余前台/音视频/定位/输入法/动态岛等安全位保持原样生效。
+     */
+    internal fun shouldClearNoRestrictBitInAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean = shouldClearNoRestrictBitInAurogonFilter(uid, listOf(pkg), policy, prefs)
+
+    internal fun shouldClearNoRestrictBitInAurogonFilter(
+        uid: Int,
+        packages: Collection<String>,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_NO_RESTRICT_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)) return false
+        if (packages.any { it in io.github.univers629.millet.core.BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) return false
+        return AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, packages, uid)
+    }
+
+    /**
+     * S45（澎湃 OS3 / OS4）：AurogonFilterManager#filter(int, String, int): boolean
+     *
+     * - before：对按 UID 命中 `forceFreezeSet`（且非白名单/内置保护/输入法/无障碍）的目标，
+     *   从 `policy` 中剥离 `MSG_FILTER_NO_RESTRICT_CASE(64)`，使其不再因系统 `MILLET_NO_RESTRICT_APP`
+     *   而恒返 `NO_RESTRICT_APP`，同时完整保留其余运行态安全过滤位；
+     * - after：当宿主请求包含 `MSG_FILTER_NO_RESTRICT_CASE(64)` 并放行（返回 true）时，
+     *   若目标按 UID 命中用户免冻白名单（`whiteAppSet`，主用户与双开隔离），改写为 false 并写入
+     *   `mContinueReason = 64`。仅对冻结主路径（`policy == 537029184`）计入冻结保护统计，
+     *   避免把闲置降级或高负载限频误记为冻结拦截，也不会与 S33 重复记账。
+     */
+    fun buildS45AurogonFilterHook(): HookSpec = HookSpec(
+        id = "S45_AUROGON_FILTER",
+        name = "AurogonFilterManager#filter",
+        targetClass = CLASS_AUROGON_FILTER_MANAGER,
+        methodName = "filter",
+        paramTypes = listOf(
+            Int::class.javaPrimitiveType!!,
+            String::class.java,
+            Int::class.javaPrimitiveType!!
+        ),
+        mode = HookMode.BEFORE_AND_AFTER,
+        before = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
+            val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            val packages = SystemState.resolvePackagesForUid(uid, pkg)
+            if (!shouldClearNoRestrictBitInAurogonFilter(uid, packages, policy, prefs)) return@HookSpec
+            if (GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)) return@HookSpec
+            param.args[2] = policy and MSG_FILTER_NO_RESTRICT_CASE.inv()
+            if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
+                Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+            }
+        },
+        after = { param ->
+            if (!SystemState.isGreezeReady) return@HookSpec
+            if (param.throwable != null) return@HookSpec
+            val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
+            val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
+            if (param.result != true) {
+                if (policy == POLICY_CANNOT_FREEZE && AppUidUtils.isManagedAppUid(uid)) {
+                    val mask = try {
+                        XReflect.getIntFieldOr(param.thisObject, "mContinueReason")
+                    } catch (_: Throwable) {
+                        0
+                    }
+                    val reasonName = io.github.univers629.millet.core.AppFreezeDiagnosisCodec.filterMaskToReasonName(mask)
+                    if (reasonName.isNotEmpty()) {
+                        FreezeRejectionTracker.record(uid, reasonName, "AurogonFilter")
+                    }
+                }
+                return@HookSpec
+            }
+            val prefs = PrefReader.systemPrefs
+            val packages = SystemState.resolvePackagesForUid(uid, pkg)
+            if (!shouldInterceptAurogonFilter(uid, packages, policy, prefs)) return@HookSpec
+            param.result = false
+            try { XReflect.setObjectField(param.thisObject, "mContinueReason", MSG_FILTER_NO_RESTRICT_CASE) } catch (_: Throwable) {}
+            if (policy == POLICY_CANNOT_FREEZE) {
+                FreezeRejectionTracker.record(uid, "whiteapp", "ModuleGate")
+                if (prefs.freezeStats) {
+                    FreezeStatsRecorder.recordProtect(uid, "filter", pkg)
+                }
+                if (prefs.isLog) {
+                    Logger.warn("过滤层拦截冻结 $pkg (UID=$uid, 免冻白名单)")
+                }
             }
         }
     )

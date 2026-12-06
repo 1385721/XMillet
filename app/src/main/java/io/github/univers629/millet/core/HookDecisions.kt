@@ -97,35 +97,55 @@ object HookDecisions {
     /**
      * P7/P8：PowerKeeper 同步 Doze 白名单时，在 15s 手动租约之外是否放行这一次改动。
      *
-     * - 移除（`isAdd = false`，P8）：租约之外一律拦截。用户在 AOSP 原生电池优化页手动设为
-     *   「无限制」的应用不会改写 PowerKeeper 的 `userTable.bgControl`（仍为 `miuiAuto`），
-     *   若按库值放行移除，PowerKeeper 会在后台把 AOSP「无限制」与微信/小米推送还原为「优化」。
-     *   用户在 MIUI 系统设置里主动切出「无限制」时，仍由 P31 写入的 15s 手动租约直接放行。
-     * - 添加（`isAdd = true`，P7）：放行需要保持深睡可达的包（`whiteAppSet` / 活跃 `messageAppSet` /
-     *   系统推送 `com.xiaomi.xmsf`），以及在 PowerKeeper 配置库中明确为「无限制」的包，
-     *   确保开机/云策略重建名单时不会丢掉用户的「无限制」选择；其余自动添加继续拦截。
+     * - 移除（`isAdd = false`，P8）：默认拦截租约外移除，保护在 AOSP 原生电池优化页手动设为
+     *   「无限制」的应用与核心推送服务不被还原；仅当目标处于 `forceFreezeSet`（且不在白名单/系统推送）
+     *   且配置库并非「无限制」时放行移除，避免强制冻结目标滞留在持久化 AOSP 白名单。
+     * - 添加（`isAdd = true`，P7）：放行需要保留持久化白名单的包（`whiteAppSet` / 系统推送
+     *   `com.xiaomi.xmsf`），以及在 PowerKeeper 配置库中明确为「无限制」的包；活跃消息应用的
+     *   深睡网络可达性由纯内存 `mPowerSaveWhitelistApps` 投射承担，不放行写入持久化用户白名单。
      */
     fun allowPowerSaveMutation(
         isAdd: Boolean,
         unrestrictedInDatabase: Boolean?,
         keepDozeReachable: Boolean = false,
+        allowForceFreezeRemoval: Boolean = false,
     ): Boolean {
-        if (!isAdd) return false
+        if (!isAdd) {
+            return allowForceFreezeRemoval && !keepDozeReachable && unrestrictedInDatabase != true
+        }
         return keepDozeReachable || unrestrictedInDatabase == true
     }
 
     /**
+     * P31/P32：判断 `PowerSaveConfigureManager#getPowerSaveAppConfigure` 内部重入调用
+     * `setPowerSaveAppConfigure` 时是否应阻止其将 `miuiAuto` 自动升格为 `no_restrict`。
+     *
+     * HyperOS 1–4 在首次读取 `miuiAuto` 应用配置时，若检测到 `isIgnoringBatteryOptimizations == true`
+     * （例如活跃消息应用处于深睡白名单），会自动把配置库改写为 `noRestrict` 并同步进
+     * `MILLET_NO_RESTRICT_APP`，导致 Greeze 将该应用跳过冻结。仅对非 `whiteAppSet` 包拦截该重入升格，
+     * 用户在系统设置中主动点击「无限制」（非重入）照常放行。
+     */
+    fun shouldBlockAutoPromoteNoRestrict(
+        packageName: String?,
+        config: String?,
+        insideGetPowerSaveConfigure: Boolean,
+        prefs: PrefsSnapshot,
+    ): Boolean {
+        if (!insideGetPowerSaveConfigure) return false
+        if (config != "no_restrict" || packageName.isNullOrBlank()) return false
+        return packageName !in AppUidUtils.policyPackagesForUser(prefs.whiteAppSet, AppUidUtils.PRIMARY_USER_ID)
+    }
+
+    /**
      * 计算应保持深睡网络可达（仅投射进 `DeviceIdleController` 内存白名单、不写入系统无限制键）的
-     * 活跃消息应用包名集合：支持主用户与双开实例，剔除同一实例被强冻/禁后台解冻/忽略网络唤醒压制的条目。
+     * 活跃消息应用包名集合：支持主用户与双开实例，仅剔除同一实例被「忽略网络唤醒」压制的条目。
+     * 同时开启「消息应用 + 强制冻结 / 禁止后台解冻」时保留深睡网络可达性，保障强冻消息模板在深睡下秒收消息与来电。
      */
     fun resolveMessageDozePackages(prefs: PrefsSnapshot): LinkedHashSet<String> {
         val result = LinkedHashSet<String>()
         for (raw in prefs.messageAppSet) {
             if (!AppUidUtils.validPolicyTarget(raw)) continue
-            if (raw in prefs.forceFreezeSet ||
-                raw in prefs.blockThawSet ||
-                raw in prefs.ignoreNetworkWakeSet
-            ) {
+            if (raw in prefs.ignoreNetworkWakeSet) {
                 continue
             }
             val (pkg, _) = AppUidUtils.decodeQueryTarget(raw)
@@ -135,24 +155,22 @@ object HookDecisions {
     }
 
     /**
-     * 判断包名是否需要保留在 AOSP Doze 省电白名单中（供 P7 放行使用）：
+     * 判断包名是否需要保留在持久化 AOSP Doze 用户白名单中（供 P7/P8 判定使用）：
      * - 系统核心推送服务（如 `com.xiaomi.xmsf`）
      * - 模块免冻白名单（`whiteAppSet`）
-     * - 未被强冻/禁后台解冻/忽略网络唤醒压制的活跃消息应用（`messageAppSet`）
+     *
+     * 消息应用的深睡网络可达由纯内存 `mPowerSaveWhitelistApps` 投射保障，不再写入持久化用户白名单。
      */
     fun isDozeKeepReachablePackage(packageName: String?, prefs: PrefsSnapshot): Boolean {
         if (packageName.isNullOrBlank()) return false
         if (packageName in DOZE_PROTECTED_SYSTEM_PACKAGES) return true
-        if (packageName in AppUidUtils.policyPackagesForUser(prefs.whiteAppSet, AppUidUtils.PRIMARY_USER_ID)) {
-            return true
-        }
-        return packageName in resolveMessageDozePackages(prefs)
+        return packageName in AppUidUtils.policyPackagesForUser(prefs.whiteAppSet, AppUidUtils.PRIMARY_USER_ID)
     }
 
     /**
      * S9 / S10：目标冻结进程是否应豁免「跳过动态广播」：
-     * 系统应用、免冻白名单，以及未被强冻/禁后台解冻/忽略网络唤醒压制的活跃消息应用，
-     * 交回系统原路径（再由 S24 `isAllowBroadcast` 统一裁决），避免冻结态丢失推送或语音来电广播。
+     * 系统应用、免冻白名单，以及未被「忽略网络唤醒」压制的活跃消息应用，
+     * 交回系统原路径（再由 S24 `isAllowBroadcast` 与 `blockBgWake` 统一裁决），避免冻结态丢失推送或语音来电广播。
      */
     fun isFrozenBroadcastExempt(
         packageName: String?,
@@ -163,10 +181,8 @@ object HookDecisions {
         if (isSystemApp) return true
         if (packageName.isNullOrEmpty()) return false
         if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid)) return true
-        val suppressed = AppUidUtils.containsPolicyTarget(prefs.forceFreezeSet, packageName, uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid)
-        return !suppressed && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid)
+        val muted = AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid)
+        return !muted && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid)
     }
 
     /**
@@ -232,4 +248,20 @@ object HookDecisions {
      */
     fun clampScreenOffFreezeDelayMs(delayMs: Int, fastScreenOffFreeze: Boolean = true): Int =
         if (fastScreenOffFreeze && delayMs > FAST_SCREEN_OFF_FREEZE_MS) FAST_SCREEN_OFF_FREEZE_MS else delayMs
+
+    /**
+     * 判断当前包加载事件是否属于 `com.miui.powerkeeper` 主后台进程。
+     *
+     * MIUI 14 至 HyperOS 4 的电量与性能均存在短生命周期 `:ui` 子进程（承载省电策略设置页等），
+     * 若在 `:ui` 子进程或其它 `android.uid.system` 进程二次加载包时安装 Hook 并注册 `PowerKeeper`
+     * 回调，子进程被系统回收后会触发 `DeathRecipient` 清空 `system_server` 侧的电量连接与账本。
+     */
+    fun shouldBootstrapPowerKeeper(
+        packageName: String,
+        processName: String?,
+        isFirstPackage: Boolean,
+    ): Boolean {
+        if (packageName != "com.miui.powerkeeper" || !isFirstPackage) return false
+        return processName.isNullOrBlank() || processName == "com.miui.powerkeeper"
+    }
 }

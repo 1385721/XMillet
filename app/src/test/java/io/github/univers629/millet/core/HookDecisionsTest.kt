@@ -71,15 +71,35 @@ class HookDecisionsTest {
     }
 
     @Test
-    fun `allowPowerSaveMutation never allows background removals and preserves unrestricted or reachable additions`() {
-        // 库里是「无限制」：放行添加，拦截自动移除。
+    fun `allowPowerSaveMutation preserves unrestricted additions and allows only force-freeze removals`() {
+        // 库里是「无限制」：放行添加，拦截自动移除（即使开启强制冻结也不越权改写手动无限制）。
         assertTrue(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = true))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = true))
-        // 库里不是「无限制」（例如用户仅在 AOSP 原生页设为无限制、库中仍是 miuiAuto）：
-        // 租约之外绝不放行移除，同时仍拦截非保护包的自动添加。
+        assertFalse(
+            HookDecisions.allowPowerSaveMutation(
+                isAdd = false,
+                unrestrictedInDatabase = true,
+                allowForceFreezeRemoval = true,
+            )
+        )
+        // 库里不是「无限制」：默认拦截租约外移除与非保护包添加；仅强制冻结非保护目标放行移除。
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = false))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = false))
-        // 需要保持深睡可达的包（消息应用 / 免冻白名单 / com.xiaomi.xmsf）：放行添加，拦截自动移除。
+        assertTrue(
+            HookDecisions.allowPowerSaveMutation(
+                isAdd = false,
+                unrestrictedInDatabase = false,
+                allowForceFreezeRemoval = true,
+            )
+        )
+        assertTrue(
+            HookDecisions.allowPowerSaveMutation(
+                isAdd = false,
+                unrestrictedInDatabase = null,
+                allowForceFreezeRemoval = true,
+            )
+        )
+        // 需要保留持久化白名单的包（免冻白名单 / com.xiaomi.xmsf）：放行添加，始终拦截移除。
         assertTrue(
             HookDecisions.allowPowerSaveMutation(
                 isAdd = true,
@@ -92,45 +112,99 @@ class HookDecisionsTest {
                 isAdd = false,
                 unrestrictedInDatabase = false,
                 keepDozeReachable = true,
+                allowForceFreezeRemoval = true,
             )
         )
-        // 读不到配置行时按「未知」处理，保持拦截。
+        // 读不到配置行时默认保持拦截。
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = true, unrestrictedInDatabase = null))
         assertFalse(HookDecisions.allowPowerSaveMutation(isAdd = false, unrestrictedInDatabase = null))
     }
 
     @Test
-    fun `resolveMessageDozePackages and isDozeKeepReachablePackage honor suppression and push protection`() {
+    fun `shouldBlockAutoPromoteNoRestrict blocks reentrant promotion for non-white apps`() {
         val prefs = PrefsSnapshot(
             whiteAppSet = setOf("com.example.white"),
-            messageAppSet = setOf("com.tencent.mm", "com.tencent.mobileqq#999", "com.example.suppressed"),
-            forceFreezeSet = setOf("com.example.suppressed"),
+            messageAppSet = setOf("com.tencent.mm"),
+            forceFreezeSet = setOf("com.tencent.mm"),
+        )
+        assertTrue(
+            HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                packageName = "com.tencent.mm",
+                config = "no_restrict",
+                insideGetPowerSaveConfigure = true,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                packageName = "com.example.white",
+                config = "no_restrict",
+                insideGetPowerSaveConfigure = true,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                packageName = "com.tencent.mm",
+                config = "no_restrict",
+                insideGetPowerSaveConfigure = false,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                packageName = "com.tencent.mm",
+                config = "miui_auto",
+                insideGetPowerSaveConfigure = true,
+                prefs = prefs,
+            )
+        )
+    }
+
+    @Test
+    fun `resolveMessageDozePackages allows forceFreeze coexistence and isDozeKeepReachablePackage excludes message-only`() {
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.example.white"),
+            messageAppSet = setOf(
+                "com.tencent.mm",
+                "com.tencent.mobileqq#999",
+                "com.example.forcedmsg",
+                "com.example.blocked",
+            ),
+            forceFreezeSet = setOf("com.example.forcedmsg"),
+            blockThawSet = setOf("com.example.blocked"),
             ignoreNetworkWakeSet = setOf("com.tencent.mobileqq"),
         )
-        // 主用户微信与双开 QQ（未被双开压制）进入深睡网络可达集合；被强冻压制的条目剔除。
+        // 主用户微信、双开 QQ（未被双开压制）、强冻消息与强冻+禁后台解冻消息应用均保留纯内存深睡可达；
+        // 仅被「忽略网络唤醒」压制的条目被剔除。
         assertEquals(
-            setOf("com.tencent.mm", "com.tencent.mobileqq"),
+            setOf("com.tencent.mm", "com.tencent.mobileqq", "com.example.forcedmsg", "com.example.blocked"),
             HookDecisions.resolveMessageDozePackages(prefs),
         )
+        // 持久化用户白名单仅保留系统推送与免冻白名单，不再纳入仅消息应用包。
         assertTrue(HookDecisions.isDozeKeepReachablePackage("com.xiaomi.xmsf", prefs))
         assertTrue(HookDecisions.isDozeKeepReachablePackage("com.example.white", prefs))
-        assertTrue(HookDecisions.isDozeKeepReachablePackage("com.tencent.mm", prefs))
-        assertFalse(HookDecisions.isDozeKeepReachablePackage("com.example.suppressed", prefs))
+        assertFalse(HookDecisions.isDozeKeepReachablePackage("com.tencent.mm", prefs))
+        assertFalse(HookDecisions.isDozeKeepReachablePackage("com.example.forcedmsg", prefs))
         assertFalse(HookDecisions.isDozeKeepReachablePackage("com.xiaomi.market", prefs))
     }
 
     @Test
-    fun `isFrozenBroadcastExempt exempts system apps, whiteAppSet, and unsuppressed messageAppSet`() {
+    fun `isFrozenBroadcastExempt exempts system apps, whiteAppSet, and messageAppSet even with forceFreeze`() {
         val prefs = PrefsSnapshot(
             whiteAppSet = setOf("com.example.white"),
-            messageAppSet = setOf("com.tencent.mm", "com.tencent.mm#999", "com.example.blocked"),
+            messageAppSet = setOf("com.tencent.mm", "com.tencent.mm#999", "com.example.blocked", "com.example.muted"),
+            forceFreezeSet = setOf("com.tencent.mm"),
             blockThawSet = setOf("com.example.blocked"),
+            ignoreNetworkWakeSet = setOf("com.example.muted"),
         )
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.android.systemui", 1000, isSystemApp = true, prefs = prefs))
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.example.white", 10200, isSystemApp = false, prefs = prefs))
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 10201, isSystemApp = false, prefs = prefs))
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 99910201, isSystemApp = false, prefs = prefs))
-        assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.blocked", 10202, isSystemApp = false, prefs = prefs))
+        // 强冻消息唤醒（MESSAGE + BLOCK_THAW，不含 IGNORE_NETWORK_WAKE）仍保留活跃消息广播豁免（交由 blockBgWake 精滤推送）
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.example.blocked", 10202, isSystemApp = false, prefs = prefs))
+        assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.muted", 10204, isSystemApp = false, prefs = prefs))
         assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.normal", 10203, isSystemApp = false, prefs = prefs))
     }
 

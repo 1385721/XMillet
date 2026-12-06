@@ -104,8 +104,6 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -117,12 +115,14 @@ import top.yukonga.miuix.kmp.blur.BlurColors
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.SecurityStatus
-import top.yukonga.miuix.kmp.icon.glass.GridView
-import top.yukonga.miuix.kmp.icon.glass.Widget
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.glass.Back
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.GridView
+import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
+import top.yukonga.miuix.kmp.icon.symbol.Widget
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -251,7 +251,7 @@ fun OobeScreenMiuix(
                 data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            runCatching { context.startActivity(intent) }
+            try { context.startActivity(intent) } catch (_: Throwable) {}
         }
     }
 
@@ -263,11 +263,11 @@ fun OobeScreenMiuix(
             Toast.makeText(
                 context,
                 if (requested) {
-                    "已打开 LSPosed 管理器，请在模块列表中找到 XMillet 并启用（作用域：系统框架 + 电量与性能）"
+                    "请在 LSPosed 中启用推荐作用域，首次启用或卸载重装后需重启手机生效"
                 } else {
-                    "未找到 LSPosed 管理器，请手动打开并启用 XMillet"
+                    "请在 LSPosed 中启用推荐作用域，首次启用或卸载重装后需重启手机生效"
                 },
-                if (requested) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                Toast.LENGTH_LONG
             ).show()
         }
     }
@@ -405,7 +405,7 @@ fun OobeScreenMiuix(
                                     bandless = true,
                                     navigationIcon = {
                                         BarIconButton(
-                                            icon = MiuixIcons.Glass.Back,
+                                            icon = MiuixIcons.Symbol.Back,
                                             contentDescription = "返回欢迎页",
                                             onClick = { currentStep = OobeStep.Startup },
                                         )
@@ -417,6 +417,7 @@ fun OobeScreenMiuix(
                         BgEffectBackground(
                             dynamicBackground = true,
                             isOs3Effect = true,
+                            isFullSize = true,
                             // 采样源必须录在整页这一层：动态背景 + 列表 + 底部按钮。
                             // 只录背景 Spacer 时顶栏的渐进模糊只能采到一层平滑渐变，看不到内容向下渐隐。
                             modifier = Modifier
@@ -468,7 +469,7 @@ fun OobeScreenMiuix(
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Icon(
-                                                imageVector = MiuixIcons.Glass.SecurityStatus,
+                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.SecurityStatus),
                                                 contentDescription = null,
                                                 modifier = Modifier.size(72.dp),
                                                 tint = colorScheme.primary
@@ -494,26 +495,23 @@ fun OobeScreenMiuix(
                                         }
                                     }
 
-                                    // 2. 核心系统权限卡片区域：Miuix 透光 Squircle 卡片
+                                    // 2. 核心系统权限卡片区域：Miuix 透光玻璃卡片（GlassCard）
                                     item(key = "permissions_card") {
                                         SmallTitle(
                                             text = "系统与服务权限",
                                             modifier = Modifier.fillMaxWidth()
                                         )
 
-                                        Card(
+                                        GlassCard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .padding(bottom = 16.dp),
-                                            colors = CardDefaults.defaultColors(
-                                                color = colorScheme.surfaceContainer.copy(alpha = 0.85f),
-                                            ),
                                         ) {
                                             // 权限 1：在 Xposed 管理器中激活
                                             BasicComponent(
                                                 startAction = {
                                                     Icon(
-                                                        imageVector = MiuixIcons.Glass.Widget,
+                                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Widget),
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .padding(end = 8.dp)
@@ -540,7 +538,7 @@ fun OobeScreenMiuix(
                                             BasicComponent(
                                                 startAction = {
                                                     Icon(
-                                                        imageVector = MiuixIcons.Glass.GridView,
+                                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                                                         contentDescription = null,
                                                         modifier = Modifier
                                                             .padding(end = 8.dp)
@@ -976,7 +974,7 @@ private fun GrantedCheckIndicator() {
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = MiuixIcons.Basic.Check,
+            painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
             contentDescription = "已授予",
             tint = colorScheme.primary,
             modifier = Modifier.size(20.dp)

@@ -132,24 +132,26 @@ class PolicyTemplatesTest {
             id = "custom_1",
             name = "夜间;强冻",
             flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW),
+            oomLevel = OomProtectLevel.MODERATE,
         )
         val custom2 = PolicyTemplateCodec.custom(
             id = "custom_2",
-            name = "音乐与消息",
-            flags = setOf(PolicyFlag.MESSAGE, PolicyFlag.NOT_FREEZE_FGS),
+            name = "音乐与下载",
+            flags = setOf(PolicyFlag.MESSAGE, PolicyFlag.NOT_FREEZE_FGS, PolicyFlag.DOWNLOAD_PROTECT),
         )
         val encoded = PolicyTemplateCodec.encode(PolicyTemplatePresets.ALL + listOf(custom1, custom2))
+        assertTrue(encoded.startsWith("v2"))
         val decoded = PolicyTemplateCodec.decode(encoded)
         assertEquals(listOf(custom1, custom2), decoded)
 
-        // 坏头、非法组合、空名、重复 ID 与非 custom_ 前缀都会被丢弃
+        // v1 旧版自定义模板可无损解码（OOM 默认为 null 不改动），坏头/非法组合/非法 OOM/重复 ID 丢弃
         val invalidMask = PolicyFlag.toMask(setOf(PolicyFlag.WHITE, PolicyFlag.FORCE_FREEZE))
         val validMask = PolicyFlag.toMask(setOf(PolicyFlag.MESSAGE))
         val encodedName = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString("测试".toByteArray(Charsets.UTF_8))
         val encodedDup = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString("重复".toByteArray(Charsets.UTF_8))
-        val dirty = buildString {
+        val dirtyV1 = buildString {
             appendLine("v1")
             appendLine("builtin_fake;$validMask;$encodedName")
             appendLine("custom_bad_combo;$invalidMask;$encodedName")
@@ -158,14 +160,61 @@ class PolicyTemplatesTest {
             appendLine("custom_ok;$validMask;$encodedDup")
             appendLine("malformed_line")
         }
-        val cleaned = PolicyTemplateCodec.decode(dirty)
-        assertEquals(1, cleaned.size)
-        assertEquals("custom_ok", cleaned.first().id)
-        assertEquals("测试", cleaned.first().name)
-        assertEquals(setOf(PolicyFlag.MESSAGE), cleaned.first().flags)
+        val cleanedV1 = PolicyTemplateCodec.decode(dirtyV1)
+        assertEquals(1, cleanedV1.size)
+        assertEquals("custom_ok", cleanedV1.first().id)
+        assertEquals("测试", cleanedV1.first().name)
+        assertEquals(setOf(PolicyFlag.MESSAGE), cleanedV1.first().flags)
+        assertEquals(null, cleanedV1.first().oomLevel)
 
-        assertTrue(PolicyTemplateCodec.decode("v2\ncustom_ok;$validMask;$encodedName").isEmpty())
+        // v2 非法 OOM 码与白名单配 OOM 500 都会被拒绝
+        val whiteMask = PolicyFlag.toMask(setOf(PolicyFlag.WHITE))
+        val dirtyV2 = buildString {
+            appendLine("v2")
+            appendLine("custom_bad_oom;$validMask;$encodedName;999")
+            appendLine("custom_white_oom;$whiteMask;$encodedName;500")
+            appendLine("custom_ok_v2;$validMask;$encodedName;200")
+        }
+        val cleanedV2 = PolicyTemplateCodec.decode(dirtyV2)
+        assertEquals(1, cleanedV2.size)
+        assertEquals("custom_ok_v2", cleanedV2.first().id)
+        assertEquals(OomProtectLevel.STRONG, cleanedV2.first().oomLevel)
+
+        assertTrue(PolicyTemplateCodec.decode("v99\ncustom_ok;$validMask;$encodedName").isEmpty())
         assertTrue(PolicyTemplateCodec.decode(null).isEmpty())
+    }
+
+    @Test
+    fun `download protect mutex rules and new presets work properly`() {
+        assertEquals(7, PolicyTemplatePresets.ALL.size)
+        val forceMessage = requireNotNull(PolicyTemplatePresets.find("builtin_force_message"))
+        assertEquals(
+            setOf(
+                PolicyFlag.FORCE_FREEZE,
+                PolicyFlag.BLOCK_THAW,
+                PolicyFlag.FORBID_SYNC,
+                PolicyFlag.MESSAGE,
+            ),
+            forceMessage.flags,
+        )
+        assertNotNull(PolicyTemplatePresets.find("builtin_download"))
+        assertEquals(
+            setOf(PolicyFlag.DOWNLOAD_PROTECT),
+            PolicyRules.toggle(
+                setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW),
+                PolicyFlag.DOWNLOAD_PROTECT,
+                true,
+            ),
+        )
+        assertEquals(
+            setOf(PolicyFlag.FORCE_FREEZE),
+            PolicyRules.toggle(setOf(PolicyFlag.DOWNLOAD_PROTECT), PolicyFlag.FORCE_FREEZE, true),
+        )
+        assertFalse(PolicyRules.isValid(setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.DOWNLOAD_PROTECT)))
+        assertFalse(PolicyRules.isValid(setOf(PolicyFlag.WHITE), OomProtectLevel.STRONG))
+        assertTrue(PolicyRules.isValid(setOf(PolicyFlag.WHITE), OomProtectLevel.OFF))
+        assertEquals("新", forceMessage.badge)
+        assertTrue(PolicyTemplatePresets.ALL.none { "微信" in it.description || "Telegram" in it.description })
     }
 
     @Test

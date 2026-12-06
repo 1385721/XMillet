@@ -6,6 +6,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
 import android.os.BatteryManager
 import android.os.Binder
 import android.os.Handler
@@ -13,10 +15,14 @@ import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.util.SparseBooleanArray
 import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.BroadcastGovernancePolicy
+import io.github.univers629.millet.core.BuiltinProtect
 import io.github.univers629.millet.core.ConditionalDozeLifecycle
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.DozeDiagnostics
 import io.github.univers629.millet.core.DozeLiveState
 import io.github.univers629.millet.core.XReflect
@@ -44,6 +50,7 @@ import java.io.StringWriter
  *   S14（moveToStateLocked 跳过 IDLE_PENDING 直进 IDLE_MAINTENANCE）。
  */
 object BroadcastAndDozeHooks {
+    private const val MAX_SKIP_BROADCAST_LOG_ENTRIES = 256
     private val skipBroadcastLogAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private const val CLASS_AMS = "com.android.server.am.ActivityManagerService"
@@ -114,10 +121,25 @@ object BroadcastAndDozeHooks {
     @Volatile
     private var lastBatteryTimestamp: Long = -1L
 
+    @Volatile
+    private var lastChargingState: Boolean = false
+
+    /** 亮屏或接入充电时触发的轻量待机退出回调（供后台唤醒延后器统一放行）。 */
+    @Volatile
+    var onStandbyExitedListener: ((reason: String) -> Unit)? = null
+
+    /** 无锁读取最近一次已知的充电状态（由屏幕/电源广播接收器实时维护）。 */
+    fun isChargingNow(): Boolean = lastChargingState
+
     private val screenThreadLock = Any()
 
     private val projectedMessageDozeLock = Any()
-    private val projectedMessageDozePackages = LinkedHashSet<String>()
+
+    @Volatile
+    private var projectedMessageDozeAppIds: IntArray = IntArray(0)
+
+    /** 兼容旧版热重载交接：一次性清理旧代曾写入 `mPowerSaveWhitelistApps` 的残留包名。 */
+    private val legacySystemWhitelistPackages = LinkedHashSet<String>()
 
     @Volatile
     private var screenThread: HandlerThread? = null
@@ -153,7 +175,7 @@ object BroadcastAndDozeHooks {
             cancelDeepDozeAlarmLocked()
             releaseDeepDozeLocked("reload")
         }
-        runCatching { clearProjectedMessageDozeWhitelist() }
+        try { clearProjectedMessageDozeWhitelist() } catch (_: Throwable) {}
         val reloadWallMs = System.currentTimeMillis()
         val reloadElapsedMs = SystemClock.elapsedRealtime()
         Logger.postIoTask {
@@ -177,17 +199,18 @@ object BroadcastAndDozeHooks {
             batteryReceiverRegistered = false
         }
         if (screenCtx != null && scrReceiver != null) {
-            runCatching { screenCtx.unregisterReceiver(scrReceiver) }
+            try { screenCtx.unregisterReceiver(scrReceiver) } catch (_: Throwable) {}
         }
         if (wasBatRegistered && batCtx != null) {
-            runCatching { batCtx.unregisterReceiver(batteryChangeReceiver) }
+            try { batCtx.unregisterReceiver(batteryChangeReceiver) } catch (_: Throwable) {}
         }
         val alarmCtx = screenCtx ?: batCtx ?: SystemState.systemContext
         alarmCtx?.let { ctx ->
-            runCatching {
+            try {
                 val am = ctx.getSystemService(AlarmManager::class.java)
                 am?.cancel(dualScreenOffFreezeListener)
-            }
+                am?.cancel(forceFreezeScreenOffListener)
+            } catch (_: Throwable) {}
         }
         val thread: HandlerThread?
         synchronized(screenThreadLock) {
@@ -197,6 +220,9 @@ object BroadcastAndDozeHooks {
             screenThread = null
         }
         thread?.quitSafely()
+        skipBroadcastLogAt.clear()
+        onStandbyExitedListener = null
+        idleShellInstance = null
     }
 
     private val dualScreenOffFreezeListener = AlarmManager.OnAlarmListener {
@@ -211,19 +237,75 @@ object BroadcastAndDozeHooks {
         }
     }
 
-    private fun extractBroadcastAction(broadcastRecord: Any?): String? {
-        if (broadcastRecord == null) return null
-        return try {
+    private val forceFreezeScreenOffListener = AlarmManager.OnAlarmListener {
+        if (!hotReloading && PrefReader.systemPrefs.forceFreezeSet.isNotEmpty()) {
+            ForceFreezeBridge.applyAsync(force = true, checkAudioGps = true)
+        }
+    }
+
+    private val forceFreezeScreenOffPostRunnable = Runnable {
+        if (!hotReloading && PrefReader.systemPrefs.forceFreezeSet.isNotEmpty()) {
+            ForceFreezeBridge.applyAsync(force = true, checkAudioGps = true)
+        }
+    }
+
+    private data class BroadcastMeta(
+        val action: String?,
+        val callingUid: Int,
+        val callerPackage: String?,
+    )
+
+    private fun extractBroadcastMeta(broadcastRecord: Any?): BroadcastMeta {
+        if (broadcastRecord == null) return BroadcastMeta(null, -1, null)
+        val action = try {
             (XReflect.getObjectField(broadcastRecord, "intent") as? Intent)?.action
         } catch (_: Throwable) {
             null
+        }
+        val callingUid = try {
+            XReflect.getIntField(broadcastRecord, "callingUid")
+        } catch (_: Throwable) {
+            -1
+        }
+        val callerPackage = try {
+            XReflect.getObjectField(broadcastRecord, "callerPackage") as? String
+        } catch (_: Throwable) {
+            null
+        }
+        return BroadcastMeta(action, callingUid, callerPackage)
+    }
+
+    private fun extractBroadcastAction(broadcastRecord: Any?): String? =
+        extractBroadcastMeta(broadcastRecord).action
+
+    private fun isBroadcastCallerForeground(callingUid: Int, callerPackage: String?): Boolean {
+        if (callingUid in 0 until AppUidUtils.MIN_APP_ID) return false
+        if (!callerPackage.isNullOrEmpty()) {
+            if (ForegroundState.isForeground(callerPackage) == true) return true
+            if (SystemState.lastToFrontPackage == callerPackage) return true
+        }
+        return callingUid > 0 && SystemState.isUidGreezeForegroundForThaw(callingUid)
+    }
+
+    private fun logSkippedBroadcastThrottled(key: String, message: String) {
+        val now = SystemClock.uptimeMillis()
+        val last = skipBroadcastLogAt[key]
+        if (last == null || now - last !in 0..60_000L) {
+            if (skipBroadcastLogAt.size >= MAX_SKIP_BROADCAST_LOG_ENTRIES &&
+                !skipBroadcastLogAt.containsKey(key)
+            ) {
+                skipBroadcastLogAt.clear()
+            }
+            skipBroadcastLogAt[key] = now
+            Logger.info(message)
         }
     }
 
     /**
      * S9（PA(1)）：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, BroadcastFilter)
      * 门控：`SDK_INT > 33`（Android 14+ 新广播管线）。
-     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）。
+     * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）；
+     * 开启 `blockBgWake` 时，冻结消息应用仅放行官方推送发送方、核心网络切换与前台跨应用交互。
      */
     fun buildS9BroadcastSkipPolicyHook(): HookSpec = HookSpec(
         id = "S9",
@@ -233,7 +315,7 @@ object BroadcastAndDozeHooks {
         paramTypes = listOf(CLASS_BROADCAST_RECORD, CLASS_BROADCAST_FILTER),
         paramResolver = { _, clazz ->
             // 澎湃 1.0/2.0：(Record, BroadcastFilter)；
-            // 澎湃 3.0（Android 16）保留的是 (Record, BroadcastFilter, boolean)，
+            // 澎湃 3.0/4.0（Android 16/17）保留的是 (Record, BroadcastFilter, boolean)，
             // 另有两个 (Record, ResolveInfo/Object, boolean) 的重载，这里按第二参类型挑。
             clazz.declaredMethods
                 .filter { method ->
@@ -248,7 +330,7 @@ object BroadcastAndDozeHooks {
         gate = { VersionGate.isSdkAfter33 },
         successLog = "获取广播成功",
         replace = { param ->
-            if (!SystemState.isGreezeReady) {
+            if (!SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec param.invokeOriginal()
             }
             val filter = param.args.getOrNull(1) ?: return@HookSpec param.invokeOriginal()
@@ -267,31 +349,151 @@ object BroadcastAndDozeHooks {
             val procState = SystemState.extractProcessStateOrNull(appProcessRecord)
                 ?: return@HookSpec param.invokeOriginal()
 
+            if (!SystemState.isUidFrozen(procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
             val prefs = PrefReader.systemPrefs
-            if (HookDecisions.isFrozenBroadcastExempt(
-                    packageName = procState.packageName,
-                    uid = procState.uid,
-                    isSystemApp = procState.isSystemApp,
-                    prefs = prefs,
-                ) ||
-                SystemState.greezeService == null ||
-                !SystemState.isUidFrozen(procState.uid)
+            if (procState.isSystemApp) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val targetIsActiveIme = ActiveImeTracker.isProtectedSystemServiceApp(
+                SystemState.systemContext, procState.packageName, prefs, procState.uid,
+            )
+            if (targetIsActiveIme) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val packages = SystemState.resolvePackagesForUid(procState.uid, procState.packageName)
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val isActiveMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
+
+            val meta = extractBroadcastMeta(param.args.getOrNull(0))
+            if (isActiveMessageApp) {
+                if (!prefs.blockBgWake) {
+                    return@HookSpec param.invokeOriginal()
+                }
+                val skipMsg = BroadcastGovernancePolicy.shouldSkipFrozenMessageDynamicBroadcast(
+                    strictEnabled = true,
+                    action = meta.action,
+                    callerUid = meta.callingUid,
+                    targetUid = procState.uid,
+                    callerPackage = meta.callerPackage,
+                    callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                )
+                if (!skipMsg) {
+                    return@HookSpec param.invokeOriginal()
+                }
+                if (prefs.isLog) {
+                    logSkippedBroadcastThrottled(
+                        "msg:${procState.processName}",
+                        "严格过滤消息应用 ${procState.processName} 冻结态动态广播[${meta.action ?: "unknown"}]（60 秒内同进程不再重复记录）"
+                    )
+                }
+                return@HookSpec SKIP_FROZEN_BROADCAST_REASON
+            }
+
+            if (!HookDecisions.shouldSkipFrozenBroadcast(meta.action)) {
+                return@HookSpec param.invokeOriginal()
+            }
+            if (prefs.blockBgWake &&
+                (meta.callerPackage == "com.android.systemui" ||
+                    BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage))
             ) {
                 return@HookSpec param.invokeOriginal()
             }
 
-            val action = extractBroadcastAction(param.args.getOrNull(0))
-            if (!HookDecisions.shouldSkipFrozenBroadcast(action)) {
+            if (prefs.isLog) {
+                logSkippedBroadcastThrottled(
+                    procState.processName,
+                    "修改 ${procState.processName} ,跳过广播（60 秒内同进程不再重复记录）"
+                )
+            }
+            SKIP_FROZEN_BROADCAST_REASON
+        }
+    )
+
+    /**
+     * S9_STATIC：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, ResolveInfo[, boolean])
+     * 门控：`SDK_INT > 33`（Android 14+ 静态清单广播管线）。
+     * 仅在开启 `blockBgWake` 且目标 UID 已冻结时生效，阻止被动静态广播在源头拉起已冻结应用，
+     * 同时始终放行系统核心、免冻白名单、官方推送通道、关键静态动作（微件/媒体键/启动/安装更新等）与前台跨应用交互。
+     */
+    fun buildS9StaticBroadcastSkipHook(): HookSpec = HookSpec(
+        id = "S9_STATIC",
+        name = "BroadcastSkipPolicy#shouldSkipMessage(ResolveInfo)",
+        targetClass = CLASS_BROADCAST_SKIP_POLICY,
+        methodName = "shouldSkipMessage",
+        paramTypes = listOf(CLASS_BROADCAST_RECORD, ResolveInfo::class.java),
+        paramResolver = { _, clazz ->
+            clazz.declaredMethods
+                .filter { method ->
+                    method.name == "shouldSkipMessage" &&
+                        method.parameterCount >= 2 &&
+                        method.parameterTypes[1] == ResolveInfo::class.java
+                }
+                .minByOrNull { it.parameterCount }
+                ?.parameterTypes?.toList()
+        },
+        mode = HookMode.REPLACE,
+        gate = { VersionGate.isSdkAfter33 },
+        successLog = "静态广播源头跳过钩子注册成功",
+        replace = { param ->
+            val prefs = PrefReader.systemPrefs
+            if (!prefs.blockBgWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val resolveInfo = param.args.getOrNull(1) as? ResolveInfo
+                ?: return@HookSpec param.invokeOriginal()
+            val appInfo = resolveInfo.activityInfo?.applicationInfo
+                ?: return@HookSpec param.invokeOriginal()
+            val targetUid = appInfo.uid
+            val targetPkg = appInfo.packageName
+            if (targetPkg.isNullOrEmpty() || !AppUidUtils.isManagedAppUid(targetUid, prefs.freezeDualApp)) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val isSystemApp = (appInfo.flags and
+                (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            if (isSystemApp || !SystemState.isUidFrozen(targetUid)) {
                 return@HookSpec param.invokeOriginal()
             }
 
+            val packages = SystemState.resolvePackagesForUid(targetUid, targetPkg)
+            val targetIsProtected = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, targetUid) ||
+                BuiltinProtect.FREEZE_EXEMPT_PACKAGES.contains(targetPkg) ||
+                SystemState.isActiveLiveWallpaper(targetUid, targetPkg)
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, targetUid)
+            val targetIsMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, targetUid)
+            val targetIsActiveIme = ActiveImeTracker.isProtectedSystemServiceApp(
+                SystemState.systemContext, targetPkg, prefs, targetUid,
+            )
+            val meta = extractBroadcastMeta(param.args.getOrNull(0))
+
+            val shouldSkip = BroadcastGovernancePolicy.shouldSkipFrozenStaticBroadcast(
+                strictEnabled = true,
+                action = meta.action,
+                callerUid = meta.callingUid,
+                targetUid = targetUid,
+                callerPackage = meta.callerPackage,
+                callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                targetIsFrozen = true,
+                targetIsProtected = targetIsProtected,
+                targetIsMessageApp = targetIsMessageApp,
+                targetIsActiveIme = targetIsActiveIme,
+            )
+            if (!shouldSkip) {
+                return@HookSpec param.invokeOriginal()
+            }
             if (prefs.isLog) {
-                val now = android.os.SystemClock.uptimeMillis()
-                val last = skipBroadcastLogAt[procState.processName]
-                if (last == null || now - last !in 0..60_000L) {
-                    skipBroadcastLogAt[procState.processName] = now
-                    Logger.info("修改 ${procState.processName} ,跳过广播（60 秒内同进程不再重复记录）")
-                }
+                logSkippedBroadcastThrottled(
+                    "static:$targetPkg#$targetUid",
+                    "跳过冻结应用 $targetPkg($targetUid) 静态广播[${meta.action ?: "unknown"}]（60 秒内同应用不再重复记录）"
+                )
             }
             SKIP_FROZEN_BROADCAST_REASON
         }
@@ -341,13 +543,22 @@ object BroadcastAndDozeHooks {
                 ?: return@HookSpec param.invokeOriginal()
 
             val prefs = PrefReader.systemPrefs
-            if (HookDecisions.isFrozenBroadcastExempt(
-                    packageName = procState.packageName,
-                    uid = procState.uid,
-                    isSystemApp = procState.isSystemApp,
-                    prefs = prefs,
+            if (procState.isSystemApp ||
+                ActiveImeTracker.isProtectedSystemServiceApp(
+                    SystemState.systemContext, procState.packageName, prefs, procState.uid,
                 )
             ) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val packages = SystemState.resolvePackagesForUid(procState.uid, procState.packageName)
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val isActiveMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
+            if (isActiveMessageApp && !prefs.blockBgWake) {
                 return@HookSpec param.invokeOriginal()
             }
 
@@ -355,19 +566,37 @@ object BroadcastAndDozeHooks {
             var clearedReceiverApp = false
             try {
                 if (SystemState.greezeService != null && SystemState.isUidFrozen(procState.uid)) {
-                    val action = extractBroadcastAction(broadcastRecord)
-                    if (HookDecisions.shouldSkipFrozenBroadcast(action)) {
+                    val meta = extractBroadcastMeta(broadcastRecord)
+                    val shouldSkip = if (isActiveMessageApp) {
+                        BroadcastGovernancePolicy.shouldSkipFrozenMessageDynamicBroadcast(
+                            strictEnabled = true,
+                            action = meta.action,
+                            callerUid = meta.callingUid,
+                            targetUid = procState.uid,
+                            callerPackage = meta.callerPackage,
+                            callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                        )
+                    } else {
+                        HookDecisions.shouldSkipFrozenBroadcast(meta.action) &&
+                            !(prefs.blockBgWake &&
+                                (meta.callerPackage == "com.android.systemui" ||
+                                    BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage)))
+                    }
+                    if (shouldSkip) {
                         XReflect.setObjectField(receiverList, "app", null)
                         clearedReceiverApp = true
                         if (prefs.isLog) {
-                            Logger.info("屏蔽进程[${procState.processName}]冻结时收到的广播[${action ?: "unknown"}]")
+                            logSkippedBroadcastThrottled(
+                                "s10:${procState.processName}",
+                                "屏蔽进程[${procState.processName}]冻结时收到的广播[${meta.action ?: "unknown"}]（60 秒内同进程不再重复记录）"
+                            )
                         }
                     }
                 }
                 param.invokeOriginal()
             } finally {
                 if (clearedReceiverApp) {
-                    runCatching { XReflect.setObjectField(receiverList, "app", appProcessRecord) }
+                    try { XReflect.setObjectField(receiverList, "app", appProcessRecord) } catch (_: Throwable) {}
                 }
                 procState.lock.unlock()
             }
@@ -484,7 +713,7 @@ object BroadcastAndDozeHooks {
                         } catch (_: Throwable) {
                         }
                         if (targetState == STATE_IDLE_MAINTENANCE) {
-                            runCatching {
+                            try {
                                 val constants = XReflect.getObjectField(controller, "mConstants")
                                 if (constants != null) {
                                     val idleTimeout = (XReflect.getObjectField(constants, "IDLE_TIMEOUT") as? Long) ?: 0L
@@ -497,7 +726,7 @@ object BroadcastAndDozeHooks {
                                         XReflect.setObjectField(controller, "mNextIdlePendingDelay", pendingTimeout)
                                     }
                                 }
-                            }
+                            } catch (_: Throwable) {}
                         }
                     }
                     if (prefs.dozeLog) {
@@ -508,6 +737,7 @@ object BroadcastAndDozeHooks {
             }
         },
         after = { param ->
+            if (param.throwable != null) return@HookSpec
             val state = (param.args.getOrNull(0) as? Int) ?: return@HookSpec
             val reason = (param.args.getOrNull(1) as? String) ?: ""
             val prefs = PrefReader.systemPrefs
@@ -560,6 +790,9 @@ object BroadcastAndDozeHooks {
         paramTypes = emptyList(),
         mode = HookMode.BEFORE,
         successLog = "获取Doze闹钟判定成功",
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "becomeInactiveIfAppropriateLocked"),
+        ),
         before = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec
             val controller = SystemState.deviceIdleController ?: param.thisObject ?: return@HookSpec
@@ -636,9 +869,41 @@ object BroadcastAndDozeHooks {
             if (!HookDecisions.clearBlockingConstraintsWhileForced(forced, PrefReader.systemPrefs.enableDoze, state)) {
                 return@HookSpec
             }
-            runCatching {
+            try {
                 XReflect.setIntField(controller, "mNumBlockingConstraints", 0)
-            }
+            } catch (_: Throwable) {}
+        }
+    )
+
+    /**
+     * S46（全版本 MIUI 14 ~ OS4）：DeviceIdleController#updateWhitelistAppIdsLocked()
+     *
+     * 仅在 AppId 运行态层（`mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray`）
+     * 合并活跃消息应用的 `appId`，并同步到 `mLocalActivityManager` 与 `mLocalPowerManager`。
+     * 不写入 `mPowerSaveWhitelistApps`（避免 `getSystemPowerWhitelist()` 将消息应用上报为系统白名单、
+     * 导致 AOSP 电池页「允许后台使用」开关变灰），也不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml`。
+     */
+    fun buildS46DeviceIdleWhitelistAppIdsHook(): HookSpec = HookSpec(
+        id = "S46_DOZE_WHITELIST_APPIDS",
+        name = "DeviceIdleController#updateWhitelistAppIdsLocked",
+        targetClass = CLASS_DEVICE_IDLE_CONTROLLER,
+        methodName = "updateWhitelistAppIdsLocked",
+        paramTypes = emptyList(),
+        mode = HookMode.AFTER,
+        successLog = "消息应用深睡网络白名单 AppId 投射点注册成功",
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "onStart"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "addPowerSaveWhitelistAppsInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "removePowerSaveWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "removeSystemPowerWhitelistAppInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "resetSystemPowerWhitelistInternal"),
+            DeoptimizeTarget(CLASS_DEVICE_IDLE_CONTROLLER, "restoreSystemPowerWhitelistAppInternal"),
+        ),
+        after = { param ->
+            val projected = projectedMessageDozeAppIds
+            if (projected.isEmpty()) return@HookSpec
+            val controller = param.thisObject ?: SystemState.deviceIdleController ?: return@HookSpec
+            applyProjectedAppIdsLocked(controller, projected)
         }
     )
 
@@ -918,11 +1183,11 @@ object BroadcastAndDozeHooks {
         deepDozeAlarmListener = null
         deepDozeAlarmToken = null
         if (listener != null) {
-            runCatching {
+            try {
                 val ctx = screenReceiverContext ?: SystemState.systemContext
                 val am = ctx?.getSystemService(AlarmManager::class.java)
                 am?.cancel(listener)
-            }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -954,7 +1219,7 @@ object BroadcastAndDozeHooks {
             if (state == null || state == STATE_IDLE) break
             // force-idle 失败后会退出强制态，这里清零约束计数再以 step 推进。
             if (controller != null) {
-                runCatching { XReflect.setIntField(controller, "mNumBlockingConstraints", 0) }
+                try { XReflect.setIntField(controller, "mNumBlockingConstraints", 0) } catch (_: Throwable) {}
             }
             val (stepCode, stepOut) = execIdleShellCommand("step", "deep")
             if (stepCode != 0) {
@@ -965,7 +1230,7 @@ object BroadcastAndDozeHooks {
             Logger.alwaysWarn("Doze 推进 $attempt 次: state=$state")
         }
         if (controller != null && state != STATE_IDLE && state != STATE_IDLE_MAINTENANCE) {
-            runCatching { XReflect.callMethod(controller, "updateActiveConstraintsLocked") }
+            try { XReflect.callMethod(controller, "updateActiveConstraintsLocked") } catch (_: Throwable) {}
         }
         if (state == STATE_IDLE) {
             val (retryCode, retryOut) = execIdleShellCommand("force-idle", "deep")
@@ -1316,6 +1581,7 @@ object BroadcastAndDozeHooks {
                 screenReceiver = receiver
                 screenReceiverContext = targetCtx
                 screenReceiverRegistered = true
+                lastChargingState = readInitialChargingState(targetCtx)
                 cancelScreenReceiverRetryLocked()
                 Logger.alwaysWarn("registerReceiverScreenStatus")
             } catch (t: Throwable) {
@@ -1349,6 +1615,19 @@ object BroadcastAndDozeHooks {
         screenRetryHandler = null
     }
 
+    private fun readInitialChargingState(context: Context): Boolean {
+        return try {
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (battery != null && battery.hasExtra(BatteryManager.EXTRA_PLUGGED)) {
+                battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            } else {
+                controllerBoolean("mCharging") == true
+            }
+        } catch (_: Throwable) {
+            controllerBoolean("mCharging") == true
+        }
+    }
+
     private fun handleScreenBroadcast(action: String?) {
         if (action == null) return
         if (action == ACTION_WALLPAPER_CHANGED) {
@@ -1359,9 +1638,18 @@ object BroadcastAndDozeHooks {
         when (action) {
             Intent.ACTION_SCREEN_ON -> ForegroundState.setScreenState(true)
             Intent.ACTION_SCREEN_OFF -> ForegroundState.setScreenState(false)
+            Intent.ACTION_POWER_CONNECTED -> lastChargingState = true
+            Intent.ACTION_POWER_DISCONNECTED -> lastChargingState = false
         }
         if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_POWER_CONNECTED) {
-            cancelAndReleaseDoze(if (action == Intent.ACTION_SCREEN_ON) "screen" else "charging")
+            val reason = if (action == Intent.ACTION_SCREEN_ON) "screen" else "charging"
+            cancelAndReleaseDoze(reason)
+            if (!hotReloading) {
+                try {
+                    onStandbyExitedListener?.invoke(reason)
+                } catch (_: Throwable) {
+                }
+            }
         }
         if (hotReloading || !SystemState.isGreezeReady) return
         if (action == Intent.ACTION_POWER_CONNECTED) return
@@ -1398,6 +1686,33 @@ object BroadcastAndDozeHooks {
                         "dualScrOff 未触发: hasUidValid=${SystemState.hasAurogonIsUidValid}, freezeDual=${prefs.freezeDualApp}"
                     )
                 }
+                handler.removeCallbacks(forceFreezeScreenOffPostRunnable)
+                if (prefs.forceFreezeSet.isNotEmpty()) {
+                    val ctx = SystemState.systemContext
+                    var forceAlarmScheduled = false
+                    if (ctx != null) {
+                        try {
+                            val am = ctx.getSystemService(AlarmManager::class.java)
+                            am?.cancel(forceFreezeScreenOffListener)
+                            am?.setExact(
+                                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                                SystemClock.elapsedRealtime() + HookDecisions.FAST_SCREEN_OFF_FREEZE_MS.toLong(),
+                                "XMillet.ForceFreezeScrOff",
+                                forceFreezeScreenOffListener,
+                                handler
+                            )
+                            forceAlarmScheduled = am != null
+                        } catch (t: Throwable) {
+                            Logger.warn("forceFreezeScrOff setExact 回退 postDelayed: ${t.javaClass.simpleName}:${t.message}")
+                        }
+                    }
+                    if (!forceAlarmScheduled) {
+                        handler.postDelayed(
+                            forceFreezeScreenOffPostRunnable,
+                            HookDecisions.FAST_SCREEN_OFF_FREEZE_MS.toLong()
+                        )
+                    }
+                }
                 if (prefs.isLog || prefs.dozeLog) {
                     val batteryPct = queryCurrentBatteryPercent()
                     Logger.doze(Logger.Level.WARN, "========[屏幕关闭,电量$batteryPct%]========")
@@ -1410,9 +1725,12 @@ object BroadcastAndDozeHooks {
 
             Intent.ACTION_SCREEN_ON -> {
                 handler.removeCallbacks(dualScreenOffPostRunnable)
+                handler.removeCallbacks(forceFreezeScreenOffPostRunnable)
                 SystemState.systemContext?.let { ctx ->
                     try {
-                        ctx.getSystemService(AlarmManager::class.java)?.cancel(dualScreenOffFreezeListener)
+                        val am = ctx.getSystemService(AlarmManager::class.java)
+                        am?.cancel(dualScreenOffFreezeListener)
+                        am?.cancel(forceFreezeScreenOffListener)
                     } catch (_: Throwable) {
                     }
                 }
@@ -1445,7 +1763,7 @@ object BroadcastAndDozeHooks {
                         if (SystemState.isUidFrozen(targetUid)) {
                             handler.post {
                                 SystemState.greezeService?.let { greeze ->
-                                    runCatching { XReflect.callMethod(greeze, "thawUid", targetUid, 1000, "screen on") }
+                                    try { XReflect.callMethod(greeze, "thawUid", targetUid, 1000, "screen on") } catch (_: Throwable) {}
                                 }
                             }
                         }
@@ -1509,7 +1827,7 @@ object BroadcastAndDozeHooks {
     }
 
     /**
-     * 在 IO 单线程异步投射活跃消息应用到 `DeviceIdleController.mPowerSaveWhitelistApps`，
+     * 在 IO 单线程异步刷新活跃消息应用的深睡 AppId 投射，
      * 避免在持平台锁的钩子线程或早期启动线程中同步查询 PackageManager。
      */
     fun scheduleMessageDozeSync() {
@@ -1522,9 +1840,11 @@ object BroadcastAndDozeHooks {
     }
 
     /**
-     * 将活跃消息应用（`messageAppSet`）纯内存投射到 `DeviceIdleController.mPowerSaveWhitelistApps`，
-     * 使强制深睡（Deep Doze）期间内核 BPF 防火墙不阻断微信等即时通讯应用的长连接与语音来电包，
-     * 同时不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml` / `MILLET_NO_RESTRICT_APP`，
+     * 将活跃消息应用（`messageAppSet`）以纯内存方式投射到 `DeviceIdleController` 的
+     * `mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray` 运行态 AppId 层，
+     * 使强制深睡（Deep Doze）期间内核 BPF 防火墙与 WakeLock/AMS 不阻断即时通讯应用的长连接与语音来电；
+     * 同时不修改 `mPowerSaveWhitelistApps`（避免 AOSP 电池页将开关置灰为「应设为无限制模式」），
+     * 也不写入 `mPowerSaveWhitelistUserApps` / `deviceidle.xml` / `MILLET_NO_RESTRICT_APP`，
      * 不影响 Millet 正常墓碑冻结，也不产生任何卸载持久化残留。
      */
     internal fun syncMessageAppsToDeviceIdle(
@@ -1549,16 +1869,119 @@ object BroadcastAndDozeHooks {
         return applyMessageDozeProjection(controller, resolvedAppIds)
     }
 
-    /** 回收模块投射进 `DeviceIdleController.mPowerSaveWhitelistApps` 的纯内存条目，保留 ROM 原生项。 */
+    /** 回收模块投射的纯内存深睡 AppId 并触发 `DeviceIdleController` 重建原生白名单。 */
     internal fun clearProjectedMessageDozeWhitelist(controllerOverride: Any? = null): Boolean {
         val controller = controllerOverride ?: SystemState.deviceIdleController ?: return false
         return applyMessageDozeProjection(controller, emptyMap())
     }
 
+    /**
+     * 保留热重载交接槽位（纯 JDK `Array<String>`）。
+     * 当前实现不再改写 `mPowerSaveWhitelistApps`，无需交接包名，返回空数组以兼容既有交接结构。
+     */
+    internal fun snapshotProjectedMessageDozePackages(): Array<String> = emptyArray()
+
+    /**
+     * 接收旧代热重载交接过来的系统白名单包名，用于首次同步时一次性清除旧版写入
+     * `mPowerSaveWhitelistApps` 的残留条目。
+     */
+    internal fun restoreProjectedMessageDozePackages(packages: Array<*>?) {
+        if (packages == null || packages.isEmpty()) return
+        synchronized(projectedMessageDozeLock) {
+            for (item in packages) {
+                val pkg = item as? String
+                if (!pkg.isNullOrBlank()) {
+                    legacySystemWhitelistPackages.add(pkg)
+                }
+            }
+        }
+    }
+
     internal fun resetProjectedMessageDozeForTest() {
         synchronized(projectedMessageDozeLock) {
-            projectedMessageDozePackages.clear()
+            projectedMessageDozeAppIds = IntArray(0)
+            legacySystemWhitelistPackages.clear()
         }
+    }
+
+    /**
+     * 将有序去重的 [projected] AppId 合并进有序的 [current] 数组。
+     * 若 [projected] 已全部存在于 [current] 中则返回 `null`（零分配快路径）。
+     */
+    internal fun mergeSortedAppIds(current: IntArray, projected: IntArray): IntArray? {
+        if (projected.isEmpty()) return null
+        var missingCount = 0
+        for (appId in projected) {
+            if (appId < AppUidUtils.MIN_APP_ID) continue
+            if (java.util.Arrays.binarySearch(current, appId) < 0) {
+                missingCount++
+            }
+        }
+        if (missingCount == 0) return null
+        val merged = IntArray(current.size + missingCount)
+        System.arraycopy(current, 0, merged, 0, current.size)
+        var cursor = current.size
+        for (appId in projected) {
+            if (appId < AppUidUtils.MIN_APP_ID) continue
+            if (java.util.Arrays.binarySearch(current, appId) < 0) {
+                merged[cursor++] = appId
+            }
+        }
+        java.util.Arrays.sort(merged, 0, cursor)
+        return if (cursor == merged.size) merged else merged.copyOf(cursor)
+    }
+
+    /**
+     * 在 `synchronized(controller)` 保护下，将 [projectedAppIds] 合并到
+     * `mPowerSaveWhitelistAllAppIds` 与 `mPowerSaveWhitelistAllAppIdArray`，
+     * 并同步推送至 `mLocalActivityManager` 与 `mLocalPowerManager`。
+     */
+    internal fun applyProjectedAppIdsLocked(controller: Any, projectedAppIds: IntArray): Boolean {
+        if (projectedAppIds.isEmpty()) return false
+        val currentAllArray = runCatching {
+            XReflect.getObjectField(controller, "mPowerSaveWhitelistAllAppIdArray") as? IntArray
+        }.getOrNull() ?: return false
+        val mergedAllArray = mergeSortedAppIds(currentAllArray, projectedAppIds) ?: return false
+
+        val allAppIdsMap = runCatching {
+            XReflect.getObjectField(controller, "mPowerSaveWhitelistAllAppIds")
+        }.getOrNull()
+        if (allAppIdsMap != null) {
+            for (appId in projectedAppIds) {
+                if (appId < AppUidUtils.MIN_APP_ID) continue
+                if (java.util.Arrays.binarySearch(currentAllArray, appId) < 0) {
+                    if (allAppIdsMap is SparseBooleanArray) {
+                        try { allAppIdsMap.put(appId, true) } catch (_: Throwable) {}
+                    } else {
+                        try { XReflect.callMethod(allAppIdsMap, "put", appId, true) } catch (_: Throwable) {}
+                    }
+                }
+            }
+        }
+
+        XReflect.setObjectField(controller, "mPowerSaveWhitelistAllAppIdArray", mergedAllArray)
+
+        val localAm = runCatching {
+            XReflect.getObjectField(controller, "mLocalActivityManager")
+        }.getOrNull()
+        if (localAm != null) {
+            val exceptIdleArray = runCatching {
+                XReflect.getObjectField(controller, "mPowerSaveWhitelistExceptIdleAppIdArray") as? IntArray
+            }.getOrNull() ?: IntArray(0)
+            runCatching {
+                XReflect.callMethod(localAm, "setDeviceIdleAllowlist", mergedAllArray, exceptIdleArray)
+            }.onFailure { Logger.warn("同步 AMS Doze 白名单失败: ${it.message}") }
+        }
+
+        val localPm = runCatching {
+            XReflect.getObjectField(controller, "mLocalPowerManager")
+        }.getOrNull()
+        if (localPm != null) {
+            runCatching {
+                XReflect.callMethod(localPm, "setDeviceIdleWhitelist", mergedAllArray)
+            }.onFailure { Logger.warn("同步 PMS Doze 白名单失败: ${it.message}") }
+        }
+        return true
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -1568,46 +1991,54 @@ object BroadcastAndDozeHooks {
     ): Boolean {
         val token = runCatching { Binder.clearCallingIdentity() }.getOrNull()
         return try {
+            val nextAppIds = desiredAppIds.values
+                .asSequence()
+                .filter { it >= AppUidUtils.MIN_APP_ID }
+                .distinct()
+                .sorted()
+                .toList()
+                .toIntArray()
             synchronized(projectedMessageDozeLock) {
+                val previousAppIds = projectedMessageDozeAppIds
+                var legacyCleaned = false
                 var changed = false
                 synchronized(controller) {
-                    val whitelistMap = XReflect.getObjectField(
-                        controller,
-                        "mPowerSaveWhitelistApps"
-                    ) as? MutableMap<String, Int> ?: return false
-
-                    val it = projectedMessageDozePackages.iterator()
-                    while (it.hasNext()) {
-                        val pkg = it.next()
-                        if (pkg !in desiredAppIds) {
-                            if (whitelistMap.remove(pkg) != null) {
-                                changed = true
+                    if (legacySystemWhitelistPackages.isNotEmpty()) {
+                        val systemWhitelistMap = runCatching {
+                            XReflect.getObjectField(controller, "mPowerSaveWhitelistApps") as? MutableMap<String, Int>
+                        }.getOrNull()
+                        if (systemWhitelistMap != null) {
+                            for (pkg in legacySystemWhitelistPackages) {
+                                if (systemWhitelistMap.remove(pkg) != null) {
+                                    legacyCleaned = true
+                                }
                             }
-                            it.remove()
                         }
+                        legacySystemWhitelistPackages.clear()
                     }
 
-                    for ((pkg, appId) in desiredAppIds) {
-                        if (!whitelistMap.containsKey(pkg)) {
-                            whitelistMap[pkg] = appId
-                            projectedMessageDozePackages.add(pkg)
-                            changed = true
-                        }
-                    }
+                    changed = !nextAppIds.contentEquals(previousAppIds) || legacyCleaned
+                    projectedMessageDozeAppIds = nextAppIds
 
                     if (changed) {
                         runCatching { XReflect.callMethod(controller, "updateWhitelistAppIdsLocked") }
                             .onFailure { Logger.warn("刷新 Doze 白名单 AppId 失败: ${it.message}") }
+                        // 幂等兜底：S46 未挂载或单测环境下同样保证运行态 AppId 阵列出列对齐
+                        if (nextAppIds.isNotEmpty()) {
+                            runCatching { applyProjectedAppIdsLocked(controller, nextAppIds) }
+                                .onFailure { Logger.warn("合并 Doze 白名单 AppId 失败: ${it.message}") }
+                        }
                         runCatching { XReflect.callMethod(controller, "reportPowerSaveWhitelistChangedLocked") }
                             .onFailure { Logger.warn("广播 Doze 白名单变更失败: ${it.message}") }
                     }
                 }
                 if (changed) {
-                    runCatching {
+                    try {
                         Logger.alwaysInfo(
-                            "已同步消息应用深睡网络白名单（纯内存）: 投射=${projectedMessageDozePackages.size} 项"
+                            "已同步消息应用深睡网络白名单（纯内存 AppId 投射）: 投射=${nextAppIds.size} 项" +
+                                if (legacyCleaned) "（已清理旧版系统白名单残留）" else ""
                         )
-                    }
+                    } catch (_: Throwable) {}
                 }
                 changed
             }
@@ -1616,7 +2047,7 @@ object BroadcastAndDozeHooks {
             false
         } finally {
             if (token != null) {
-                runCatching { Binder.restoreCallingIdentity(token) }
+                try { Binder.restoreCallingIdentity(token) } catch (_: Throwable) {}
             }
         }
     }

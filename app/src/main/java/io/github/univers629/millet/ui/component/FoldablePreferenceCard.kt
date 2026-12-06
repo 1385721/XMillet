@@ -31,7 +31,9 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.ChevronForward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
 /**
@@ -39,6 +41,31 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
  * Miuix 没有现成的可折叠卡片组件，这里只组合库里的 Card / BasicComponent / HorizontalDivider，
  * 展开动画用与 Miuix 列表一致的无回弹 spring。
  */
+@Composable
+fun FoldablePreferenceCard(
+    title: String,
+    icon: VariableSymbol,
+    summary: String? = null,
+    modifier: Modifier = Modifier,
+    initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 12.dp),
+    ) {
+        FoldablePreferenceSection(
+            title = title,
+            icon = icon,
+            summary = summary,
+            initiallyExpanded = initiallyExpanded,
+            content = content,
+        )
+    }
+}
+
 @Composable
 fun FoldablePreferenceCard(
     title: String,
@@ -71,9 +98,59 @@ fun FoldablePreferenceCard(
 @Composable
 fun FoldablePreferenceSection(
     title: String,
+    icon: VariableSymbol,
+    summary: String? = null,
+    initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    FoldablePreferenceSectionImpl(
+        title = title,
+        summary = summary,
+        startIcon = {
+            Icon(
+                painter = rememberSymbolPainter(icon),
+                contentDescription = null,
+                modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                tint = colorScheme.onBackground,
+            )
+        },
+        initiallyExpanded = initiallyExpanded,
+        content = content,
+    )
+}
+
+@Composable
+fun FoldablePreferenceSection(
+    title: String,
     summary: String? = null,
     icon: ImageVector? = null,
     initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    FoldablePreferenceSectionImpl(
+        title = title,
+        summary = summary,
+        startIcon = icon?.let {
+            {
+                Icon(
+                    imageVector = it,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                    tint = colorScheme.onBackground,
+                )
+            }
+        },
+        initiallyExpanded = initiallyExpanded,
+        content = content,
+    )
+}
+
+@Composable
+private fun FoldablePreferenceSectionImpl(
+    title: String,
+    summary: String?,
+    startIcon: (@Composable () -> Unit)?,
+    initiallyExpanded: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable(title) { mutableStateOf(initiallyExpanded) }
@@ -87,19 +164,10 @@ fun FoldablePreferenceSection(
     BasicComponent(
         title = title,
         summary = summary,
-        startAction = icon?.let {
-            {
-                Icon(
-                    imageVector = it,
-                    contentDescription = null,
-                    modifier = Modifier.padding(end = 8.dp).size(24.dp),
-                    tint = colorScheme.onBackground,
-                )
-            }
-        },
+        startAction = startIcon,
         endActions = {
             Icon(
-                imageVector = MiuixIcons.Glass.ChevronForward,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
                 contentDescription = if (expanded) "收起" else "展开",
                 tint = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier

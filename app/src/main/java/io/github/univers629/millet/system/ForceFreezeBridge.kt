@@ -39,8 +39,8 @@ object ForceFreezeBridge {
         data class Failed(val error: Throwable) : FreezeOutcome
     }
 
-    /** 名单变化或 Greeze 刚就绪时触发一次异步下发。 */
-    fun applyAsync(force: Boolean = false) {
+    /** 名单变化、Greeze 就绪或息屏兜底时触发一次异步下发。 */
+    fun applyAsync(force: Boolean = false, checkAudioGps: Boolean = false) {
         if (!SystemState.isGreezeReady) return
         val snapshot = PrefReader.systemPrefs.forceFreezeSet
         if (snapshot.isEmpty()) {
@@ -58,7 +58,7 @@ object ForceFreezeBridge {
                         lastApplied = emptySet()
                         break
                     }
-                    if (applyNow(target)) {
+                    if (applyNow(target, checkAudioGps)) {
                         lastApplied = target
                     }
                     // 执行期间名单再次变化则追赶一轮，避免丢最后一次更新
@@ -72,7 +72,7 @@ object ForceFreezeBridge {
         }, "XMillet-ForceFreeze").start()
     }
 
-    private fun applyNow(target: Set<String>): Boolean {
+    private fun applyNow(target: Set<String>, checkAudioGps: Boolean): Boolean {
         val service = SystemState.greezeService ?: return false
         val invoker = resolveInvoker(service.javaClass)
         if (invoker == null) {
@@ -104,27 +104,36 @@ object ForceFreezeBridge {
                 Logger.info("强制冻结 $policyTarget 未解析到目标用户UID")
                 continue
             }
-            if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, pkg, uid) ||
+            val uidPackages = SystemState.getPackagesForUidBlocking(uid).ifEmpty { listOf(pkg) }
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, uidPackages, uid) ||
                 SystemState.isSystemAppUid(uid) ||
                 SystemState.isUidFrozen(uid)
             ) {
                 skipped++
                 continue
             }
-            val protection = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, pkg, uid)
+            var protection = ServiceRoleProtection.NONE
+            for (candidate in uidPackages) {
+                val role = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, candidate, uid)
+                if (role.blocksFreeze) {
+                    protection = role
+                    break
+                }
+            }
             if (protection.blocksFreeze) {
                 if (protection == ServiceRoleProtection.UNKNOWN) complete = false
                 skipped++
                 continue
             }
-            if (SystemState.isPackageCurrentlyForeground(pkg)) {
+            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
                 complete = false
                 skipped++
                 continue
             }
-            when (val outcome = invoker(service, uid, FORCE_FREEZE_REASON, false)) {
+            when (val outcome = invoker(service, uid, FORCE_FREEZE_REASON, checkAudioGps)) {
                 is FreezeOutcome.Done -> if (outcome.accepted) {
                     frozen++
+                    MessageAppNetworkWake.onUidsFrozen(listOf(uid))
                 } else {
                     complete = false
                     Logger.info("强制冻结 $policyTarget($uid) 未被原生接口接受")
@@ -166,27 +175,30 @@ object ForceFreezeBridge {
                         skipDetails.add("$uid:alreadyFrozen")
                         continue
                     }
-                    val pkg = SystemState.getPackageNameForUid(uid) ?: run {
+                    val uidPackages = SystemState.getPackagesForUidBlocking(uid)
+                    val pkg = uidPackages.firstOrNull() ?: run {
                         skipped++
                         skipDetails.add("$uid:pkgNull")
                         continue
                     }
-                    if (AppUidUtils.containsPolicyTarget(latestPrefs.whiteAppSet, pkg, uid) ||
-                        ActiveImeTracker.isProtectedSystemServiceApp(SystemState.systemContext, pkg, latestPrefs, uid) ||
-                        SystemState.isPackageCurrentlyForeground(pkg)
+                    if (AppUidUtils.containsAnyPolicyTarget(latestPrefs.whiteAppSet, uidPackages, uid) ||
+                        uidPackages.any {
+                            ActiveImeTracker.isProtectedSystemServiceApp(SystemState.systemContext, it, latestPrefs, uid) ||
+                                SystemState.isPackageCurrentlyForeground(it)
+                        }
                     ) {
                         skipped++
                         skipDetails.add("$uid($pkg):exempt")
                         continue
                     }
-                    val inForce = AppUidUtils.containsPolicyTarget(latestPrefs.forceFreezeSet, pkg, uid)
+                    val inForce = AppUidUtils.containsAnyPolicyTarget(latestPrefs.forceFreezeSet, uidPackages, uid)
                     if (SystemState.isSystemAppUid(uid)) {
                         skipped++
                         skipDetails.add("$uid($pkg):system")
                         continue
                     }
                     if (!inForce &&
-                        AppUidUtils.containsPolicyTarget(latestPrefs.notFreezeWhenHasFgsSet, pkg, uid) &&
+                        AppUidUtils.containsAnyPolicyTarget(latestPrefs.notFreezeWhenHasFgsSet, uidPackages, uid) &&
                         SystemState.checkAppFgService(uid)
                     ) {
                         skipped++
@@ -197,6 +209,7 @@ object ForceFreezeBridge {
                         is FreezeOutcome.Done -> {
                             if (outcome.accepted) {
                                 frozen++
+                                MessageAppNetworkWake.onUidsFrozen(listOf(uid))
                             } else {
                                 skipped++
                                 skipDetails.add("$uid($pkg):false")
@@ -234,6 +247,39 @@ object ForceFreezeBridge {
             }
         }
         return result
+    }
+
+    /**
+     * 唤醒窗口收尾用的单 UID 原生冻结（仅用于：窗口存在、策略仍命中、应用不可见、当前未冻结）。
+     *
+     * @return 原生是否确认冻结
+     */
+    internal fun freezeSingleUid(uid: Int, reason: String): Boolean {
+        if (!SystemState.isGreezeReady) {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: Greeze 未就绪")
+            return false
+        }
+        val service = SystemState.greezeService ?: run {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: 无 Greeze 服务")
+            return false
+        }
+        val invoker = resolveInvoker(service.javaClass) ?: run {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: 未找到 freeze 方法")
+            return false
+        }
+        return when (val outcome = invoker(service, uid, reason, true)) {
+            is FreezeOutcome.Done -> {
+                if (outcome.accepted) {
+                    MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                }
+                outcome.accepted
+            }
+            is FreezeOutcome.Failed -> {
+                val err = outcome.error
+                Logger.alwaysWarn("唤醒窗口冻结 $uid 失败:${err.javaClass.simpleName}:${err.message}")
+                false
+            }
+        }
     }
 
     private fun resolveInvoker(serviceClass: Class<*>): ((Any, Int, String, Boolean) -> FreezeOutcome)? {

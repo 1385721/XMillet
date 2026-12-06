@@ -31,9 +31,10 @@ import io.github.univers629.millet.ui.util.AppIconCache
 import io.github.univers629.millet.ui.util.StatsPackageMember
 import io.github.univers629.millet.ui.util.canStackStatsMemberIcons
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.GridView
+import top.yukonga.miuix.kmp.icon.symbol.GridView
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
 @Composable
@@ -84,7 +85,7 @@ fun StatsAppIcon(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = MiuixIcons.Glass.GridView,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                     contentDescription = null,
                     tint = colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxSize(0.64f),
@@ -138,7 +139,7 @@ fun StatsAppIcon(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Glass.GridView,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                         contentDescription = null,
                         tint = colorScheme.onSecondaryContainer,
                         modifier = Modifier.fillMaxSize().padding(extent * 0.18f),

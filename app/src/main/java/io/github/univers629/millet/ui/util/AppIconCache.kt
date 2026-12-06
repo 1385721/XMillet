@@ -66,6 +66,10 @@ object AppIconCache {
         }
     }
 
+    fun evictAll() {
+        lruCache.evictAll()
+    }
+
     private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
         val targetSize = sizePx.coerceAtLeast(1)
         if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {

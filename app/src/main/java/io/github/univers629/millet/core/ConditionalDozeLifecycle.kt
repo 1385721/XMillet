@@ -85,7 +85,7 @@ internal class ConditionalDozeLifecycle {
             }
             null -> return false
             true -> {
-                unforce()
+                unforce().let {}
                 // A failed shell call can change the flag; a successful code alone cannot clear ownership.
                 if (readForced() == false) {
                     ownsForce = false

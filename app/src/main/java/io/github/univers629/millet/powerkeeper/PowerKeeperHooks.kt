@@ -1,6 +1,7 @@
 package io.github.univers629.millet.powerkeeper
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.Message
 import android.provider.Settings
@@ -12,6 +13,7 @@ import io.github.univers629.millet.core.GateDecision
 import io.github.univers629.millet.core.ModernHookInstaller
 import io.github.univers629.millet.core.XReflect
 import io.github.univers629.millet.core.HookInstallRegistry
+import io.github.univers629.millet.core.DeoptimizeTarget
 import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
@@ -50,6 +52,7 @@ import io.github.univers629.millet.system.BatteryPolicyApplier
 object PowerKeeperHooks {
 
     private const val CLASS_PK_APPLICATION = "com.miui.powerkeeper.PowerKeeperApplication"
+    private const val CLASS_PK_BACKGROUND_SERVICE = "com.miui.powerkeeper.PowerKeeperBackgroundService"
     private const val CLASS_MILLET_POLICY = "com.miui.powerkeeper.millet.MilletPolicy"
     private const val CLASS_COMMON_ADAPTER = "com.miui.powerkeeper.utils.CommonAdapter"
     private const val CLASS_IDEVICE_IDLE_CONTROLLER = "android.os.IDeviceIdleController"
@@ -173,6 +176,7 @@ object PowerKeeperHooks {
     private fun buildAllSpecs(classLoader: ClassLoader): List<HookSpec> {
         val candidates = listOf(
             buildP1ApplicationOnCreateHook(),
+            buildP38BackgroundServiceStartHook(),
             buildP6DealSleepModeWhiteListHook(),
             buildP27CloudWhiteListWriteHook(),
             buildP30CloudDozeWhiteListReadHook(),
@@ -221,7 +225,7 @@ object PowerKeeperHooks {
     fun installAllModern(xposed: XposedInterface, classLoader: ClassLoader) {
         registerPrefReloadCallback()
         ModernHookInstaller.installAll(xposed, classLoader, buildAllSpecs(classLoader))
-        runCatching { healChargingFreezeGate() }
+        try { healChargingFreezeGate() } catch (_: Throwable) {}
         val prefs = PrefReader.powerKeeperPrefs
         if (PowerKeeperState.milletPolicyInstance != null) {
             PowerKeeperState.applyMessageAndWhiteLists()
@@ -239,6 +243,7 @@ object PowerKeeperHooks {
     fun onHotReloading() {
         ActiveImeTracker.onHotReloading()
         PowerKeeperBinderClient.cancelPendingRetries()
+        PowerKeeperState.onHotReloading()
         PrefReader.onPowerKeeperGroupReloaded = null
     }
 
@@ -297,6 +302,36 @@ object PowerKeeperHooks {
     )
 
     /**
+     * P38（全版本 MIUI 14 ~ OS4）：PowerKeeperBackgroundService#onStartCommand(Intent, int, int)
+     *
+     * 当 `com.miui.powerkeeper` 进程已存活但尚未与 `system_server` 建立回调连接时（如开机握手重试耗尽或
+     * 服务端触发轻量拉起），通过本点位在 IO 线程按节流窗口补发一次双向握手；已连接时零 IPC 直接返回。
+     */
+    private fun buildP38BackgroundServiceStartHook(): HookSpec = HookSpec(
+        id = "P38_PK_BG_SERVICE_START",
+        name = "PowerKeeperBackgroundService#onStartCommand",
+        targetClass = CLASS_PK_BACKGROUND_SERVICE,
+        methodName = "onStartCommand",
+        paramTypes = listOf(
+            Intent::class.java,
+            Int::class.javaPrimitiveType!!,
+            Int::class.javaPrimitiveType!!,
+        ),
+        mode = HookMode.AFTER,
+        after = { param ->
+            val svcCtx = (param.thisObject as? Context)?.applicationContext
+                ?: PowerKeeperState.applicationContext
+                ?: return@HookSpec
+            if (PowerKeeperState.applicationContext == null) {
+                PowerKeeperState.applicationContext = svcCtx
+            }
+            val intent = param.args.getOrNull(0) as? Intent
+            val forceRebind = intent?.action == MilletIpcContract.ACTION_REBIND_POWER_KEEPER
+            PowerKeeperBinderClient.ensurePowerKeeperBoundAsync(svcCtx, force = forceRebind)
+        }
+    )
+
+    /**
      * P2（PA(22)）：MilletPolicy#<init>(Context)
      * - before：提前缓存实例、清空 `musicApp` 静态列表并预设静态 `MESSAGE_APPS` / `BRIGHT_WHITE_APPS`（供构造器内 `checkMessageApp` 与 `getExternalApps` 读取）
      * - after：在构造器填充完内置集合后，以 union 方式合并 6 组白/黑名单（修正缺陷 #3）。
@@ -318,6 +353,7 @@ object PowerKeeperHooks {
             PowerKeeperState.syncDualAppSupport(PrefReader.powerKeeperPrefs.freezeDualApp)
         },
         after = { param ->
+            if (param.throwable != null) return@HookSpec
             val policy = param.thisObject ?: return@HookSpec
             if (PowerKeeperState.milletPolicyInstance == null) {
                 PowerKeeperState.milletPolicyInstance = policy
@@ -330,7 +366,7 @@ object PowerKeeperHooks {
             if (PowerKeeperBinderClient.isSystemServiceReady) {
                 PowerKeeperState.applicationContext?.let { appCtx ->
                     Logger.postIoTask {
-                        runCatching { PowerKeeperBinderClient.bindFromPowerKeeper(appCtx) }
+                        try { PowerKeeperBinderClient.bindFromPowerKeeper(appCtx) } catch (_: Throwable) {}
                     }
                 }
             }
@@ -544,13 +580,28 @@ object PowerKeeperHooks {
             val bundle = param.args.getOrNull(0) as? Bundle ?: return@HookSpec
             val pkg = bundle.getString("App")?.takeIf { it.isNotBlank() } ?: return@HookSpec
             val cfg = bundle.getString("AppConfigure") ?: return@HookSpec
+            val prefs = PrefReader.powerKeeperPrefs
+            if (HookDecisions.shouldBlockAutoPromoteNoRestrict(
+                    packageName = pkg,
+                    config = cfg,
+                    insideGetPowerSaveConfigure = PowerKeeperState.isInsideGetPowerSaveConfigure(),
+                    prefs = prefs,
+                )
+            ) {
+                PowerKeeperState.markAutoPromoteBlockedInGetConfigure()
+                param.result = -1
+                if (prefs.isLog) {
+                    Logger.info("拦截省电配置首次读取自动升格无限制: $pkg")
+                }
+                return@HookSpec
+            }
             val expectAdd = when (cfg) {
                 "no_restrict" -> true
                 "miui_auto", "restrict_bg", "no_bg" -> false
                 else -> return@HookSpec
             }
             PowerKeeperState.recordUserPowerSaveIntent(pkg, expectAdd)
-            if (PrefReader.powerKeeperPrefs.isLog && !PowerKeeperState.isInsideGetPowerSaveConfigure()) {
+            if (prefs.isLog && !PowerKeeperState.isInsideGetPowerSaveConfigure()) {
                 Logger.info("记录系统设置手动省电策略: $pkg -> $cfg")
             }
         },
@@ -596,8 +647,8 @@ object PowerKeeperHooks {
 
     /**
      * P32（全版本 MIUI 14 ~ OS4）：PowerSaveConfigureManager#getPowerSaveAppConfigure(Bundle, Bundle)
-     * 仅标记读取重入深度，防止 `getPowerSaveAppConfigure` 内部自发回退调用 `setPowerSaveAppConfigure`
-     * 被误判为用户手动操作。
+     * 标记读取重入深度，防止 `getPowerSaveAppConfigure` 内部自发回退/升格调用 `setPowerSaveAppConfigure`
+     * 被误判为用户手动操作；若 P31 拦截了首次访问的自动升格无限制，则同步将输出配置还原为 `miui_auto`。
      */
     private fun buildP32GetPowerSaveAppConfigureHook(): HookSpec = HookSpec(
         id = "P32_GET_POWER_SAVE_CONFIG",
@@ -607,7 +658,18 @@ object PowerKeeperHooks {
         paramTypes = listOf(Bundle::class.java, Bundle::class.java),
         mode = HookMode.BEFORE_AND_AFTER,
         before = { PowerKeeperState.enterGetPowerSaveConfigure() },
-        after = { PowerKeeperState.exitGetPowerSaveConfigure() }
+        after = { param ->
+            try {
+                if (PowerKeeperState.consumeAutoPromoteBlockedInGetConfigure() && param.throwable == null) {
+                    val outBundle = param.args.getOrNull(1) as? Bundle
+                    if ((param.result as? Int) == 0 && outBundle?.getString("AppConfigure") == "no_restrict") {
+                        outBundle.putString("AppConfigure", "miui_auto")
+                    }
+                }
+            } finally {
+                PowerKeeperState.exitGetPowerSaveConfigure()
+            }
+        }
     )
 
     /**
@@ -640,8 +702,9 @@ object PowerKeeperHooks {
             val uid = if (msg.arg1 != 0) msg.arg1 else (data?.getInt("uid") ?: 0)
             val prefs = PrefReader.powerKeeperPrefs
 
-            val pkg = PowerKeeperState.getPackageNameForUid(uid)
-            if (pkg != null && AppUidUtils.containsPolicyTarget(prefs.forbidSyncBinderSet, pkg, uid) &&
+            val pkgs = PowerKeeperState.resolvePackagesForUid(uid)
+            val pkg = pkgs.firstOrNull()
+            if (pkgs.isNotEmpty() && AppUidUtils.containsAnyPolicyTarget(prefs.forbidSyncBinderSet, pkgs, uid) &&
                 !isFreezeOrKillExemptPkg(pkg, prefs, uid)
             ) {
                 try {
@@ -801,12 +864,22 @@ object PowerKeeperHooks {
     )
 
     private fun isFreezeOrKillExemptPkg(pkg: String?, prefs: io.github.univers629.millet.core.PrefsSnapshot, uid: Int): Boolean {
-        if (pkg == null) return false
+        val allPackages = PowerKeeperState.resolvePackagesForUid(uid, pkg)
+        if (allPackages.isEmpty()) return false
         val ctx = AppGateContext(
             uid = uid,
-            packageName = pkg,
+            packageName = pkg ?: allPackages.firstOrNull(),
+            packageNames = allPackages,
             serviceRoleProvider = {
-                ActiveImeTracker.resolveServiceRoleProtection(PowerKeeperState.applicationContext, pkg, uid)
+                var resolved = io.github.univers629.millet.core.ServiceRoleProtection.NONE
+                for (candidate in allPackages) {
+                    val role = ActiveImeTracker.resolveServiceRoleProtection(PowerKeeperState.applicationContext, candidate, uid)
+                    if (role.blocksFreeze) {
+                        resolved = role
+                        break
+                    }
+                }
+                resolved
             },
         )
         return GateDecision.isFreezeOrKillExempt(ctx, prefs)
@@ -882,7 +955,7 @@ object PowerKeeperHooks {
             if (PrefReader.powerKeeperPrefs.isLog) {
                 Logger.warn("阻止插电触发的解冻事件")
             }
-            runCatching { healChargingFreezeGate() }
+            try { healChargingFreezeGate() } catch (_: Throwable) {}
         }
     )
 
@@ -1114,6 +1187,14 @@ object PowerKeeperHooks {
         paramTypes = listOf(Int::class.javaPrimitiveType!!),
         gate = { RomCapabilities.hasMethod(CLASS_APP_CLUSTER_CONTROLLER, "isControlApp", classLoader) },
         mode = HookMode.BEFORE,
+        deoptimizeCallers = listOf(
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "checkRunningProcess"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidActive"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "onUidGone"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "setUidPolicy"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateForegroundActivityChanged"),
+            DeoptimizeTarget(CLASS_APP_CLUSTER_CONTROLLER, "updateForegroundServiceChanged"),
+        ),
         before = { param ->
             val uid = param.args.getOrNull(0) as? Int ?: return@HookSpec
             val prefs = PrefReader.powerKeeperPrefs

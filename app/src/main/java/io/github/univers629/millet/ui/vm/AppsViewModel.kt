@@ -137,12 +137,12 @@ class AppsViewModel(
     ): PolicyHubSummary {
         val snapshot = PolicyMembershipSnapshot.fromSnapshot(prefs)
         val flagsByApp = apps.mapNotNull { app ->
-            snapshot.flagsOf(app).takeIf { it.isNotEmpty() }?.let { app to it }
+            snapshot.flagsOf(app).takeIf { it.isNotEmpty() }?.let { Triple(app, it, snapshot.oomLevelOf(app)) }
         }
         val usage = templates.associate { template ->
-            template.id to flagsByApp.count { (_, flags) -> template.matches(flags) }
+            template.id to flagsByApp.count { (_, flags, oom) -> template.matches(flags, oom) }
         }
-        val applied = flagsByApp.count { (_, flags) -> templates.any { it.matches(flags) } }
+        val applied = flagsByApp.count { (_, flags, oom) -> templates.any { it.matches(flags, oom) } }
         val cloudInstalled = apps.asSequence()
             .filter { it.inCloudDozeWhite || it.inCloudFrozenWhite || it.inCloudLaunchAllow }
             .map { it.packageName }

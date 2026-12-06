@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 42 项）
+## 二、`system_server` 作用域 Hook 清单（共 54 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -50,6 +50,9 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S26` | `GreezeManagerService#thawUidAsync` | `BEFORE` | 存在即装 | 异步单 UID 解冻入口 `(int uid, int caller, String reason) -> void`，与 `S20` 共享裁决 |
 | `S27` | `GreezeManagerService#thawAll` | `BEFORE` | 全版本 | 全量解冻入口 `(String reason) -> boolean`；按 `disableCharge` / `disableScreenOnThaw` 拦截全量解冻，并在拦截后异步单独放行白名单与亮屏豁免目标 |
 | `S33_POLICY_ALLOW_FREEZE` | `com.miui.server.greeze.power.PolicyMaker#isAllowFreeze` | `AFTER` | OS4 | OS4 移除 `FrozenAppController` 后，冻结资格判定下沉至 `PolicyMaker`；命中硬保护目标时将 `FREEZE_ABLE` 改写为 `CANNOT_FREEZE` |
+| `S43_LIST_APPS_INIT` | `com.miui.server.greeze.power.ListAppsManager#<init>` | `AFTER` | OS3–OS4 | 构造完成后记录类句柄并将主用户免冻白名单（`whiteAppSet`）差分同步进 `USE_DATA_WHITE_LIST`，按需触发云白名单屏蔽 |
+| `S44_WHITE_LIST_QUERY` | `com.miui.server.greeze.power.ListAppsManager#isInWhiteList` | `AFTER` | OS3–OS4 | 查询层补充主用户免冻白名单，使 `preCheckSystemApp` 与 `checkFilterWhitelist` 的 `WHITE_APP` 原因与模块策略一致 |
+| `S45_AUROGON_FILTER` | `com.miui.server.greeze.AurogonFilterManager#filter` | `BEFORE_AND_AFTER` | OS3–OS4 | `before` 对命中 `forceFreezeSet` 且非硬保护的受管 UID 剥离 `policy` 中的 `MSG_FILTER_NO_RESTRICT_CASE(64)`（仅跳过 `NO_RESTRICT_APP` 豁免，保留音视频/定位/前台等运行态安全位）；`after` 对含 64 位且命中 `whiteAppSet` 的受管 UID 改写为 `false` 并置位 `mContinueReason = 64`（仅对冻结主路径 `537029184` 计入保护统计） |
 
 ### 4. 广播、WakeLock、查杀防护与双开 / 云白名单
 
@@ -77,19 +80,61 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `S34` | `DeviceIdleController#isUpcomingAlarmClock` | `BEFORE` | 全版本 | 强制推进（`mForceIdle == true`）期间全状态短路为 `false`，避免 10 分钟闹钟窗口中断推进 |
 | `S41_ALARM_ADJUST_IDLE_UNTIL` | `AlarmManagerService#adjustIdleUntilTime` | `BEFORE` | 全版本 | 强制深睡期间跳过 `FLAG_IDLE_UNTIL` 提前唤醒裁切，并调用 `restoreRequestedTime` 维持 `IDLE(5)` 直至闹钟准点触发 |
 | `S42_DOZE_CONSTRAINTS` | `DeviceIdleController#updateActiveConstraintsLocked` | `AFTER` | 全版本 | 强制推进经过 `INACTIVE`–`LOCATING`（状态 1..4）时清零 `mNumBlockingConstraints` |
+| `S46_DOZE_WHITELIST_APPIDS` | `DeviceIdleController#updateWhitelistAppIdsLocked` | `AFTER` | 全版本 | 仅在运行态 AppId 层（`mPowerSaveWhitelistAllAppIds` / `mPowerSaveWhitelistAllAppIdArray`）合并活跃消息应用并同步至 AMS/PMS，不修改 `mPowerSaveWhitelistApps`（避免 AOSP 电池页开关变灰）且不落盘 |
 | `S38_DOZE_BECOME_ACTIVE` | `DeviceIdleController#becomeActiveLocked` | `AFTER` | 全版本 | 捕获绕过 `moveToStateLocked` 直接回到 `ACTIVE(0)` 的退出事件 |
 | `S39_DOZE_STEP_IDLE` | `DeviceIdleController#stepIdleStateLocked` | `AFTER` | 全版本 | 在不易被内联的步进入口读取 `mState`，补齐深睡进入与维护观测 |
 | `S40_DOZE_EVENT` | `DeviceIdleController#addEvent` | `AFTER` | 全版本 | 订阅 ROM 事件环写入（`4 -> IDLE`、`5 -> IDLE_MAINTENANCE`、`1 -> ACTIVE`），在 `S14`/`S39` 受 AOT 内联影响时稳定提供实时统计 |
 
+### 6. 冻结态唤醒治理（跨包 Service / 周期 Alarm / Job 与自动同步）
+
+三个运行时对象（`system/BackgroundServiceWakeGate.kt`、`system/FrozenAlarmDeferral.kt`、`system/FrozenJobAndSyncDeferral.kt`）只负责取参数、调用策略与保存待重放数据，全部裁决由 `core/WakeGovernancePolicy.kt` 的纯函数给出。跨包 Service 拦截与冗余广播严格过滤（`S9`/`S9_STATIC`/`S10`）共用开关 `blockBgWake`；Alarm、Job 与自动同步共用开关 `deferFrozenPeriodic`。延后项在亮屏、插电、目标 UID 解冻、开关关闭与热重载时回放。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S49_START_SERVICE` | `ActiveServices#startServiceLocked` | `BEFORE` → `result = null` | 全版本（`A13` 11 参 / `A14+` 14 参，按参数个数 + 类型指纹双路径解析：`intent=1`、`callingUid=4`、`fgRequired=5`、`callingPackage=6`、`userId=8`） | 拦截「后台第三方调用方 → 已冻结托管目标」的普通跨包 `startService`；静默返回 `null`，不抛异常。放行同包调用、带 URI 授权或 data 的 Intent、系统核心 / root / `system` UID、前台 UID、当前输入法、当前动态壁纸、`Bundle` 白名单与受信调用方 |
+| `S50_BIND_SERVICE` | `ActiveServices#bindServiceLocked` | `BEFORE` → `result = 0` | 全版本（12 参，`intent=2`；调用方 UID 取 `Binder.getCallingUid()` 而非参数位） | 与 `S49` 同一豁免矩阵，在绑定入口阻断后台互拉，返回 `0` 视为绑定失败 |
+| `S51_ALARM_DELIVER` | `AlarmManagerService$DeliveryTracker#deliverLocked(Alarm, long)` | `BEFORE` → `result = null` | 全版本（签名一致） | 真实闹钟时钟（`alarmClock != null`）无条件放行；仅在开关开启、息屏、未充电且目标 UID 已冻结时延后 `repeatInterval > 0` 的周期 Alarm、已确认的高频自重排心跳（回调内重排且下次触发 ≤ `60000ms`，或 `180000ms` 内同键投递 ≥ 3 次），以及「禁止后台解冻 / 强制冻结」名单内应用的单次 Alarm，并登记待重放。重排发生在 `triggerAlarmsLocked` 内、早于 `deliverLocked`，故跳过投递只推迟本次而不丢失后续周期 |
+| `S52_ALARM_SET_IMPL` | `AlarmManagerService#setImplLocked(Alarm)` | `AFTER` | 全版本（签名一致） | 为 `AlarmRearmHistory` 补充入队证据：同一键在投递后 `5000ms` 内重新入队且下次触发 ≤ `60000ms` 记为回调内快速自重排（证据保留 `30min`）；不改变原生返回值 |
+| `S53_JOB_READY` | `JobSchedulerService#isReadyToBeExecutedLocked(JobStatus, boolean)` | `BEFORE` → `result = false` | 全版本（签名一致） | 单一入口统一治理普通周期 Job、链式自重排 Job 与自动账号同步（所有同步都经 `com.android.server.content.SyncJobService` 调度）；放行加急、用户发起、`>= PRIORITY_HIGH(400)`、失败重试与手动/加急同步 |
+| `S54_JOB_COMPLETED` | `JobSchedulerService#onJobCompletedLocked(...)` | `AFTER` | 全版本（`A13` 为 `(JobStatus, int, boolean)`，`A14+` 为 `(JobStatus, int stopReason, int debugStopReason, boolean)`，按 `parameterCount` 取最大匹配） | 按 `(uid, jobId)` 记录完成时刻，供 `SelfRescheduledJobHistory` 在完成后 `30000ms` 内同键再次入队时判定链式自重排（证据保留 `30min`）；跳过周期 Job，其节律由 `S53` 直接治理 |
+
+### 7. 消息应用长连接保护
+
+`system/FrozenSocketRetention.kt` 在运行期从 `ServiceManager` 取 `connectivity` 服务实例，钩住其 `handleDestroyFrozenSockets`，只改写「消息应用 UID 且状态为冻结」的那一项销毁理由。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S55_FROZEN_SOCKET_RETENTION` | `ConnectivityService#handleDestroyFrozenSockets(int[] uids, int[] states)`（按实例类层级查找，`Connectivity` 可能来自独立 APEX 类加载器） | `BEFORE` → 改写 `args[1]` | `SDK_INT > 33`（Android 14+；A13 无冻结拆链行为按门控跳过） | 把 `states[i] == UID_FROZEN(1)` 且 UID 属于活跃「消息应用」名单（含双开，排除压制项）的项改写为 `UID_UNFROZEN(2)`，其余销毁理由保持原样；热重载时取消延迟重试 |
+
+### 8. 消息应用唤醒窗口
+
+`system/MessageAppWakeWindow.kt` 监听网络可用事件并观测通知投递：在 `system_server` 注册 `ConnectivityManager.NetworkCallback`（事件驱动，不是 Hook），网络可用时对冻结态消息应用做 3 秒短解冻，窗口结束后满足「仍不可见、仍未冻结、仍在消息应用名单」才交回官方冻结；通知链路上观测到推送到达即视为已交付，把剩余驻留时间收短到 0.8 秒。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S56_NOTIFICATION_POSTED` | `com.android.server.notification.NotificationManagerService#enqueueNotificationInternal(...)`（按 `parameterCount` 选最长内部实现重载：`A13` 9 参 / `A14` 10–11 参 / `A15` 11 参 / `A16–A17` 12 参） | `BEFORE`（只观测，不改返回值） | 全版本（类或方法缺失时降级为未安装） | 直接读取 `args[2]` 的 `callingUid`（零 PM IPC、原生支持双开），仅当该 UID 处于本模块打开的活跃唤醒窗口时在 `XMillet-MemBg` 线程提前收尾；异常完全吞掉不影响系统投递 |
+
+### 9. 密码填充与通行密钥会话保护
+
+`system/AutofillCredentialShield.kt` 监控系统自动填充与通行密钥会话生命周期，会话开始时通过官方 `GreezeManagerService#thawUid` 短时解冻处于冻结态的密码管理器并在冻结闸门（`GateDecision`）授予会话期免冻，会话结束或 5 分钟 TTL 兜底后立即撤回。另 `system/OnDemandDownloadShield.kt` 在冻结闸门内直接读取公开 `TrafficStats` 计数实现按需下载网速防误冻，无需新增 Hook 点。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S57_AUTOFILL_START` | `AutofillManagerServiceImpl#startSessionLocked(...)` | `AFTER` | 全版本（`A13–A16` 12 参 / `A17` 13 参，按返回 `long` 且 `parameterCount` 最大匹配） | 会话成功创建后登记 `(userId, sessionId) -> providerPackage` 并异步解冻冻结态密码管理器 |
+| `S58_AUTOFILL_END` | `AutofillManagerServiceImpl#removeSessionLocked(int)` | `AFTER` | 全版本（签名一致） | 移除会话记录并立即撤回免冻豁免 |
+| `S59_CREDENTIAL_START` | `CredentialManagerServiceImpl#initiateProviderSessionForRequestLocked(RequestSession, List)` | `AFTER` | `SDK_INT > 33`（Android 14+；A13 无 CredentialManager API） | 通行密钥提供方会话创建后登记会话并异步解冻冻结态密码管理器 |
+| `S60_CREDENTIAL_END` | `RequestSession#finishSession(...)` | `BEFORE` | `SDK_INT > 33`（`A14` 1 参 / `A15–A17` 2 参，按 `parameterCount` 最大匹配） | 遍历 `mProviders` 清除该请求关联的全部提供方会话记录并恢复正常冻结 |
+
 ---
 
-## 三、`com.miui.powerkeeper` 作用域 Hook 清单（共 33 项）
+## 三、`com.miui.powerkeeper` 作用域 Hook 清单（共 35 项）
 
 ### 1. 启动链路、旧版 Millet 策略层（MIUI 14–OS2）
 
 | ID | 目标类与方法 | 模式 | 适用代次 | 作用 |
 | --- | --- | --- | --- | --- |
 | `P1` | `PowerKeeperApplication#onCreate` | `BEFORE` | 全版本 | 建立至 `system_server` 的 Binder 双向链路并上报 `MILLET_NO_RESTRICT_APP` |
+| `P38_PK_BG_SERVICE_START` | `PowerKeeperBackgroundService#onStartCommand` | `AFTER` | 全版本 | 进程存活但尚未完成握手时按节流窗口在 IO 线程补发双向握手，已连时零 IPC 返回 |
 | `P2` | `MilletPolicy#<init>(Context)` | `BEFORE_AND_AFTER` | MIUI 14–OS2 | 捕获实例、清空内置 `musicApp` 列表，按 union 方式重放 6 组白/消息/强冻名单 |
 | `P3` | `MilletPolicy#dealCloudWhiteList` | `BEFORE` | MIUI 14–OS2 | 受 `blockCloudFrozenWhitelist` 控制，拦截官方云墓碑白名单载入 |
 | `P4` | `MilletPolicy#onCloudWhiteListChanged` | `BEFORE` | MIUI 14 / OS1（`isLegacyMilletStack`） | 拦截运行期云白名单热更新回调 |
@@ -128,9 +173,9 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `P26_AUDIO_KILL` | `AudioDisguiseController#killApp` | `BEFORE` | OS3–OS4 | 音频欺骗查杀入口守卫 |
 | `P27` | `GlobalFeatureConfigureHelper#updateGlobalConfigure` | `BEFORE` | 全版本 | 按 `blockCloudDozeWhitelist` 与 `blockCloudFrozenWhitelist` 分别过滤 `dozeWhiteListApps` / `FrozenNewWhiteList` / `bright_frozen` 等 Bundle 键 |
 | `P30_CLOUD_DOZE_READ` | `GlobalFeatureConfigureHelper#getDozeWhiteListApps` | `BEFORE` | 全版本 | 开启 `blockCloudDozeWhitelist` 时对宿主返回空列表（模块自身查询读取时绕过） |
-| `P7` / `P8` | `CommonAdapter#addPowerSaveWhitelistApps` / `removePowerSaveWhitelistApps` | `BEFORE` | 全版本 | 拦截 `PowerKeeper` 自动增删 Doze 省电白名单，同时结合 `P31`/`P32` 短时租约与 `userTable.bgControl` 真值放行用户在系统设置中的手动切换 |
-| `P31_USER_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#setPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 记录用户在系统设置「省电策略」手动设置 `no_restrict` / 默认的短时意图；返回 `-1`（缺库行）时调用 `BatteryPolicyApplier` 补写配置行避免界面回弹 |
-| `P32_GET_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#getPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 标记读取重入深度，区分系统内部自发回退写入与用户手动点击 |
+| `P7` / `P8` | `CommonAdapter#addPowerSaveWhitelistApps` / `removePowerSaveWhitelistApps` | `BEFORE` | 全版本 | 拦截 `PowerKeeper` 自动增删持久化 Doze 用户白名单；`P7` 仅放行手动租约、库内 `noRestrict`、免冻白名单与 `com.xiaomi.xmsf`（消息应用深睡网络可达走纯内存 `mPowerSaveWhitelistApps` 投射），`P8` 在手动租约之外仅放行非白名单且非 `noRestrict` 的 `forceFreezeSet` 目标移除 |
+| `P31_USER_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#setPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 记录用户在系统设置「省电策略」手动设置 `no_restrict` / 默认的短时意图；拦截 `getPowerSaveAppConfigure` 内部重入对非 `whiteAppSet` 应用自动升格 `no_restrict`；非重入返回 `-1`（缺库行）时调用 `BatteryPolicyApplier` 补写配置行避免界面回弹 |
+| `P32_GET_POWER_SAVE_CONFIG` | `PowerSaveConfigureManager#getPowerSaveAppConfigure` | `BEFORE_AND_AFTER` | 全版本 | 标记读取重入深度，区分系统内部自发回退/升格写入与用户手动点击；若 `P31` 拦截了重入自动升格，则在返回前将输出 Bundle 中的 `AppConfigure` 还原为 `miui_auto` |
 
 ---
 
@@ -146,4 +191,6 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
    - 核心系统 UID（`appId < 10000`）、免冻白名单、当前前台/可见应用、输入法/无障碍服务、当前动态壁纸、当前自动填充服务、前台 Binder 关联 UID 无条件随亮屏放行；
    - 未配置后台解冻压制（`blockThawSet` / `ignoreNetworkWakeSet`）且未强制冻结的桌面小组件应用及活跃前台服务豁免应用同样随亮屏放行。
 3. **热重载清理与安全边界**：
-   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 闹钟、停止后台线程并清空 `HookInstallRegistry`，`PowerKeeperHooks.ensureBinderLink()` 在热重载后补建 Binder 链路。
+   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 与息屏强制冻结闹钟、停止后台线程并清空 `HookInstallRegistry`，并通过纯 JDK `Array<String>` 跨代交接纯内存深睡投射名单；
+   - `ModernHookEntry.onHotReloaded()` 重装 Hook 后主动补齐 `Aurogon`、`DeviceIdleController.mPowerSaveWhitelistApps`、`ListAppsManager` 与 `PowerKeeper` 内存名单同步及 Binder 链路重建；
+   - `ModernHookInstaller` 的 `BEFORE_AND_AFTER` 模式在 `chain.proceed()` 抛出异常时写入 `param.throwable`、保证 `after` 配对清理执行后再原样重抛异常，避免重入深度与统计计数泄漏。

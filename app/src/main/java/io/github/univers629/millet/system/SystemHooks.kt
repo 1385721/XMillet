@@ -77,15 +77,42 @@ object SystemHooks {
                     if (changedKey == PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST) {
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
                     }
+                    if (changedKey == PrefsKeys.POST_FREEZE_COMPACT) {
+                        PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
+                    }
+                    if (changedKey == PrefsKeys.DEFER_FROZEN_PERIODIC) {
+                        FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                        FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                    }
                     if (changedKey == "*") {
                         SystemState.syncDualAppSupportToAurogon(snapshot.freezeDualApp)
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
+                        PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
+                        FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                        FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                     }
                 }
 
                 PrefGroup.DOZE_FLAGS -> BroadcastAndDozeHooks.onDozeConfigChanged()
 
                 PrefGroup.APP_SETS -> {
+                    if (changedKey == PrefsKeys.WHITE_APP_SET || changedKey == "*") {
+                        // 白名单变更时同步刷新 S44 快照并对 ListAppsManager.USE_DATA_WHITE_LIST 做差分增删，
+                        // 同时立即解冻此前已处于冻结态的新增白名单 UID。
+                        runCatching { SystemState.syncUserWhiteListToListAppsManager() }
+                            .onFailure { Logger.error("热同步 ListAppsManager 免冻白名单失败", it) }
+                        runCatching { SystemState.thawWhitelistedFrozenUids(snapshot.whiteAppSet) }
+                            .onFailure { Logger.error("解冻免冻白名单应用失败", it) }
+                    }
+                    if (changedKey == PrefsKeys.OOM_PROTECT_SET ||
+                        changedKey == PrefsKeys.WHITE_APP_SET ||
+                        changedKey == "*"
+                    ) {
+                        OomRetentionController.onConfigReloaded(snapshot)
+                    }
+                    if (changedKey == PrefsKeys.BLOCK_THAW_SET || changedKey == "*") {
+                        FrozenAlarmDeferral.onBlockThawSetChanged()
+                    }
                     when (changedKey) {
                         PrefsKeys.MESSAGE_APP_SET,
                         PrefsKeys.FORCE_FREEZE_SET,
@@ -96,6 +123,9 @@ object SystemHooks {
                             SystemState.syncMessageAppsToAurogon()
                             BroadcastAndDozeHooks.scheduleMessageDozeSync()
                         }
+                    }
+                    if (changedKey == PrefsKeys.MESSAGE_APP_SET || changedKey == "*") {
+                        MessageAppNetworkWake.syncAsync()
                     }
                     if (changedKey == PrefsKeys.FORCE_FREEZE_SET) {
                         // 名单变化后立刻重下发，不必等下一次亮灭屏或重启
@@ -134,8 +164,14 @@ object SystemHooks {
         FreezeGateHooks.buildS31AurogonUpdateTargetListHook(classLoader),
         FreezeGateHooks.buildS32CloudFrozenWhiteListHook(),
         FreezeGateHooks.buildS33PolicyMakerAllowFreezeHook(),
+        // fork：关闭 greezer LaunchMode 批量冻结重试环
         FreezeGateHooks.buildS43KeepLaunchModeHook(),
+        // OS3/OS4：ListAppsManager 免冻白名单同步与查询、AurogonFilterManager NO_RESTRICT 过滤收紧
+        FreezeGateHooks.buildS43ListAppsManagerInitHook(),
+        FreezeGateHooks.buildS44WhiteListQueryHook(),
+        FreezeGateHooks.buildS45AurogonFilterHook(),
         BroadcastAndDozeHooks.buildS9BroadcastSkipPolicyHook(),
+        BroadcastAndDozeHooks.buildS9StaticBroadcastSkipHook(),
         BroadcastAndDozeHooks.buildS10BroadcastQueueDeliverHook(),
         FreezeGateHooks.buildS24AllowBroadcastHook(),
         FreezeGateHooks.buildS25DeferBroadcastHook(),
@@ -151,6 +187,19 @@ object SystemHooks {
         BroadcastAndDozeHooks.buildS40DeviceIdleEventHook(),
         BroadcastAndDozeHooks.buildS41AlarmAdjustIdleUntilHook(),
         BroadcastAndDozeHooks.buildS42DeviceIdleConstraintsHook(),
+        BroadcastAndDozeHooks.buildS46DeviceIdleWhitelistAppIdsHook(),
+        OomRetentionController.buildS47OomAdjusterHook(classLoader),
+        PostFreezeCompactor.buildS48CachedAppOptimizerInitHook(),
+        BackgroundServiceWakeGate.buildS49StartServiceHook(),
+        BackgroundServiceWakeGate.buildS50BindServiceHook(),
+        FrozenAlarmDeferral.buildS51AlarmDeliverHook(),
+        FrozenAlarmDeferral.buildS52AlarmSetImplHook(),
+        FrozenJobAndSyncDeferral.buildS53JobReadyHook(),
+        FrozenJobAndSyncDeferral.buildS54JobCompletedHook(),
+        AutofillCredentialShield.buildS57AutofillStartHook(),
+        AutofillCredentialShield.buildS58AutofillEndHook(),
+        AutofillCredentialShield.buildS59CredentialStartHook(),
+        AutofillCredentialShield.buildS60CredentialEndHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -166,6 +215,10 @@ object SystemHooks {
             classLoader
         )
         registerPrefReloadCallback()
+        BroadcastAndDozeHooks.onStandbyExitedListener = { reason ->
+            FrozenAlarmDeferral.onStandbyExited(reason)
+            FrozenJobAndSyncDeferral.onStandbyExited(reason)
+        }
 
         // 1. 安装 S1..S4, S15, S16..S18
         ModernHookInstaller.installAll(
@@ -176,6 +229,13 @@ object SystemHooks {
 
         // 2. 安装 S19
         AnrAndProcessHooks.installS19AnrHelperHooksModern(xposed, classLoader)
+
+        // 2.5 安装 S55（消息应用冻结期长连接保护，需运行期取得 ConnectivityService 实例）
+        FrozenSocketRetention.install(xposed, classLoader)
+
+        // 2.6 唤醒窗口：切网短解冻与推送到达提前收尾
+        MessageAppWakeWindow.installNetworkMonitor()
+        MessageAppWakeWindow.installNotificationHook(xposed, classLoader)
 
         // 3. 安装 S5..S14, S20, S28..S31, 以及 S2_Gate
         ModernHookInstaller.installAll(
@@ -191,9 +251,20 @@ object SystemHooks {
         if (PrefReader.systemPrefs.blockCloudFrozenWhitelist) {
             SystemState.syncCloudFrozenWhiteListToListAppsManager(block = true, classLoader = classLoader)
         }
+        // OS3/OS4：ListAppsManager 可能早于 Hook 完成构造，启动期补同步一次主用户免冻白名单
+        SystemState.refreshPrimaryUserWhitePackageSnapshot()
+        runCatching { SystemState.syncUserWhiteListToListAppsManager(loader = classLoader) }
+            .onSuccess { delta ->
+                if (delta != null && (delta.first > 0 || delta.second > 0)) {
+                    Logger.alwaysInfo("ListAppsManager 免冻白名单同步：+${delta.first}/-${delta.second}")
+                }
+            }
+            .onFailure { Logger.error("ListAppsManager 免冻白名单同步失败", it) }
         if (SystemState.isGreezeReady) {
             SystemState.syncMessageAppsToAurogon()
             BroadcastAndDozeHooks.scheduleMessageDozeSync()
+            // 热重载后 Greeze 已存在的场景不会重走 S2_Gate，这里补一次消息应用网络唤醒关注表同步
+            MessageAppNetworkWake.syncAsync()
         }
 
         Logger.alwaysWarn("Hook 安装结果[系统侧]: ${HookInstallRegistry.summary()}")
@@ -203,13 +274,29 @@ object SystemHooks {
      * 热重载卸载前回收 system_server 侧的输入法观察者、亮灭屏/电量广播接收器、定时统计及 Binder 客户端回调。
      */
     fun onHotReloading() {
-        runCatching { ModuleCleanupManager.unregisterUninstallReceiver() }
-        runCatching { FreezeStatsRecorder.onHotReloading() }
-        runCatching { ActiveImeTracker.onHotReloading() }
-        runCatching { BroadcastAndDozeHooks.onHotReloading() }
-        runCatching { SystemBinderService.onHotReloading() }
-        runCatching { ForegroundState.stop() }
-        runCatching { io.github.univers629.millet.core.UidPackageCache.shutdown() }
+        try { ModuleCleanupManager.unregisterUninstallReceiver() } catch (_: Throwable) {}
+        try { FreezeStatsRecorder.onHotReloading() } catch (_: Throwable) {}
+        try { ActiveImeTracker.onHotReloading() } catch (_: Throwable) {}
+        try { BroadcastAndDozeHooks.onHotReloading() } catch (_: Throwable) {}
+        try { SystemBinderService.onHotReloading() } catch (_: Throwable) {}
+        try { ForegroundState.stop() } catch (_: Throwable) {}
+        try { FreezeRejectionTracker.clear() } catch (_: Throwable) {}
+        try { OomRetentionController.onHotReloading() } catch (_: Throwable) {}
+        try { PostFreezeCompactor.onHotReloading() } catch (_: Throwable) {}
+        // 延后中的 Alarm / Job 必须先于后台线程回收同步交回系统，否则随旧代 ClassLoader 一起丢失
+        try { FrozenAlarmDeferral.onHotReloading() } catch (_: Throwable) {}
+        try { FrozenJobAndSyncDeferral.onHotReloading() } catch (_: Throwable) {}
+        try { MessageAppNetworkWake.onHotReloading() } catch (_: Throwable) {}
+        try { FrozenSocketRetention.onHotReloading() } catch (_: Throwable) {}
+        try { MessageAppWakeWindow.onHotReloading() } catch (_: Throwable) {}
+        try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
+        try { OnDemandDownloadShield.onHotReloading() } catch (_: Throwable) {}
+        try { AutofillCredentialShield.onHotReloading() } catch (_: Throwable) {}
+        try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
+        try { io.github.univers629.millet.core.ModernInvokerCache.clear() } catch (_: Throwable) {}
+        try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
+        try { SystemState.onHotReloading() } catch (_: Throwable) {}
+        BroadcastAndDozeHooks.onStandbyExitedListener = null
         PrefReader.onSystemGroupReloaded = null
     }
 

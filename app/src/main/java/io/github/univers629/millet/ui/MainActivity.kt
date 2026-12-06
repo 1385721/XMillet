@@ -26,8 +26,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigationevent.NavigationEventInfo
@@ -87,6 +88,9 @@ import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.MainShellViewModel
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -199,8 +203,10 @@ class MainActivity : ComponentActivity() {
         val container = appUiContainer
         migrateRemovedThemedIconAlias(container.uiPrefs)
 
-        // 尝试建立跨进程双向 Binder 连接
-        PowerKeeperBinderClient.bindFromApp(this)
+        // 在 IO 线程异步建立跨进程双向 Binder 连接，避免阻塞冷启动主线程
+        lifecycleScope.launch(Dispatchers.IO) {
+            PowerKeeperBinderClient.bindFromApp(applicationContext)
+        }
 
         setContent {
             val shellVm: MainShellViewModel = viewModel {
@@ -339,12 +345,16 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(lifecycleOwner, isProvisioned) {
             if (!isProvisioned) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                shellVm.onForegroundStart()
-                AppUpdateController.checkOnAppLaunch(
-                    prefs = container.uiPrefs,
-                    currentVersionCode = BuildConfig.VERSION_CODE,
-                    currentVersionName = BuildConfig.VERSION_NAME,
-                )
+                launch { shellVm.runForegroundStart() }
+                // 延迟触发更新检查，避免冷启动首帧动画与 Binder/PackageManager 初始化期间叠加 HTTPS/TLS 建连开销。
+                launch {
+                    delay(800L)
+                    AppUpdateController.checkOnAppLaunch(
+                        prefs = container.uiPrefs,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                    )
+                }
                 shellVm.runForegroundPolling()
             }
         }
@@ -368,7 +378,14 @@ class MainActivity : ComponentActivity() {
         val blurBackdrop = rememberBlurBackdrop(enableBlur)
         val backdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
         val popupBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
-        SideEffect { PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null }
+        DisposableEffect(popupBackdrop, enableBlur) {
+            PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null
+            onDispose {
+                if (PopupBackdropHolder.current === popupBackdrop) {
+                    PopupBackdropHolder.current = null
+                }
+            }
+        }
 
         // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
         // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加

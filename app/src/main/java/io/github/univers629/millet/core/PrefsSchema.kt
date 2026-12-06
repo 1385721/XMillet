@@ -10,7 +10,10 @@ import java.util.Locale
  */
 object PrefsSchema {
 
-    const val CURRENT_VERSION = 1
+    /** v2：云免冻与云墓碑白默认统一为屏蔽（界面开关默认关闭），旧版升级一次性收敛。 */
+    const val VERSION_CLOUD_WHITELIST_DEFAULT_OFF = 2
+
+    const val CURRENT_VERSION = VERSION_CLOUD_WHITELIST_DEFAULT_OFF
 
     /** 仅存储在 UI 本地 SharedPreferences 中的结构版本号，不进入 RemotePreferences。 */
     const val KEY_SCHEMA_VERSION = "prefsSchemaVersion"
@@ -45,12 +48,15 @@ object PrefsSchema {
             PrefsKeys.FORBID_SYNC_BINDER_SET to raw.forbidSyncBinderSet,
             PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET to raw.notFreezeWhenHasFgsSet,
             PrefsKeys.IGNORE_NETWORK_WAKE_SET to raw.ignoreNetworkWakeSet,
+            PrefsKeys.DOWNLOAD_PROTECT_SET to raw.downloadProtectSet,
         )
         val (cleanSets, setsModified) = PolicyRules.sanitizePolicySets(rawSets)
+        val cleanOomProtect = OomRetentionPolicy.sanitizeEntries(raw.oomProtectSet)
+        val oomModified = cleanOomProtect != raw.oomProtectSet
         val cleanLogType = normalizeLogType(raw.logType)
         val cleanLogLevel = normalizeLogLevel(raw.logLevel)
         val logModified = cleanLogType != raw.logType || cleanLogLevel != raw.logLevel
-        if (!setsModified && !logModified) {
+        if (!setsModified && !oomModified && !logModified) {
             return SanitizeResult(raw, modified = false)
         }
         val cleaned = raw.copy(
@@ -61,6 +67,8 @@ object PrefsSchema {
             forbidSyncBinderSet = cleanSets.getValue(PrefsKeys.FORBID_SYNC_BINDER_SET),
             notFreezeWhenHasFgsSet = cleanSets.getValue(PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
             ignoreNetworkWakeSet = cleanSets.getValue(PrefsKeys.IGNORE_NETWORK_WAKE_SET),
+            oomProtectSet = cleanOomProtect,
+            downloadProtectSet = cleanSets.getValue(PrefsKeys.DOWNLOAD_PROTECT_SET),
             logType = cleanLogType,
             logLevel = cleanLogLevel,
         )

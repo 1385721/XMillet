@@ -1,5 +1,7 @@
 package io.github.univers629.millet.ipc
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Handler
 import android.os.HandlerThread
@@ -7,6 +9,7 @@ import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
+import io.github.univers629.millet.core.AppFreezeDiagnosisCodec
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.DozeDiagnostics
 import io.github.univers629.millet.core.FreezeStatsCodec
@@ -18,6 +21,7 @@ import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.RomCapabilities
 import io.github.univers629.millet.core.StatsWindow
+import io.github.univers629.millet.system.AppFreezeDiagnoser
 import io.github.univers629.millet.system.BatteryPolicyApplier
 import io.github.univers629.millet.system.BroadcastAndDozeHooks
 import io.github.univers629.millet.system.FreezeStatsRecorder
@@ -205,6 +209,21 @@ class SystemBinderService : Binder() {
                     reply?.writeString(report.mode)
                     reply?.writeString(report.evidence)
                     reply?.writeString(report.backend)
+                    reply?.writeString(report.backendDetail)
+                    true
+                }
+
+                MilletIpcContract.TX_ENSURE_POWER_KEEPER -> {
+                    data.enforceInterface(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+                    if (!isAuthorizedModuleCaller()) {
+                        Logger.alwaysWarn("拒绝未授权进程调用 TX_ENSURE_POWER_KEEPER: uid=${Binder.getCallingUid()}")
+                        reply?.writeException(SecurityException("Unauthorized caller"))
+                        return true
+                    }
+                    // 尾部可选参数：默认 true（手动点击恢复时允许重新启用）；false 表示仅在已启用时拉起，不改写用户禁用状态。
+                    val allowEnable = if (data.dataAvail() >= 4) data.readInt() != 0 else true
+                    reply?.writeNoException()
+                    reply?.writeInt(ensurePowerKeeperAlive(allowEnable))
                     true
                 }
 
@@ -290,12 +309,80 @@ class SystemBinderService : Binder() {
                     true
                 }
 
+                MilletIpcContract.TX_DIAGNOSE_APP_FREEZE -> {
+                    data.enforceInterface(MilletIpcContract.DESCRIPTOR_SYSTEM_SERVICE)
+                    val uid = data.readInt()
+                    val pkg = data.readString().orEmpty()
+                    val report = AppFreezeDiagnoser.diagnose(uid, pkg)
+                    reply?.writeNoException()
+                    reply?.writeString(AppFreezeDiagnosisCodec.encode(report))
+                    true
+                }
+
                 else -> super.onTransact(code, data, reply, flags)
             }
         } catch (t: Throwable) {
             Logger.error("SystemBinderService onTransact(code=$code) failed", t)
             false
         }
+    }
+
+    /**
+     * 启用并拉起「电量与性能（com.miui.powerkeeper）」。
+     *
+     * 当宿主包被 `pm disable` 禁用时，进程不会创建，电量侧 Hook 无法注入。
+     * 此处由 `system_server` 以自身身份检查组件启用状态，必要时恢复为默认并拉起常驻服务。
+     *
+     * @return 位掩码（[MilletIpcContract.ENSURE_PK_BIT_ENABLED] /
+     *   [MilletIpcContract.ENSURE_PK_BIT_STARTED] / [MilletIpcContract.ENSURE_PK_BIT_CONNECTED]）。
+     */
+    private fun ensurePowerKeeperAlive(allowEnable: Boolean = true): Int {
+        if (clientCallbacks[MilletIpcContract.CLIENT_POWER_KEEPER]?.binder?.isBinderAlive == true) {
+            return MilletIpcContract.ENSURE_PK_BIT_CONNECTED
+        }
+        val ctx = SystemState.systemContext ?: return 0
+        val pkg = MilletIpcContract.PACKAGE_POWER_KEEPER
+        var bits = 0
+        val token = Binder.clearCallingIdentity()
+        try {
+            val pm = ctx.packageManager
+            val state = runCatching { pm.getApplicationEnabledSetting(pkg) }
+                .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+            ) {
+                if (!allowEnable) {
+                    return 0
+                }
+                runCatching {
+                    pm.setApplicationEnabledSetting(pkg, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 0)
+                }.onSuccess {
+                    bits = bits or MilletIpcContract.ENSURE_PK_BIT_ENABLED
+                    Logger.alwaysWarn("电量与性能处于禁用状态（state=$state），已由系统侧重新启用")
+                }.onFailure {
+                    Logger.error("重新启用 $pkg 失败: ${it.message}", it)
+                }
+            }
+            // startService 对已运行的常驻服务是幂等的，附带自定义动作以在 P38 中强制补连回调且避免重复触发 onBootCompleted。
+            runCatching {
+                ctx.startService(
+                    Intent(MilletIpcContract.ACTION_REBIND_POWER_KEEPER)
+                        .setClassName(pkg, MilletIpcContract.POWER_KEEPER_BACKGROUND_SERVICE)
+                )
+            }.onSuccess {
+                bits = bits or MilletIpcContract.ENSURE_PK_BIT_STARTED
+                Logger.alwaysWarn("已向 $pkg 发起 PowerKeeperBackgroundService 启动请求")
+            }.onFailure {
+                Logger.error("拉起 $pkg 失败: ${it.message}", it)
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        if (clientCallbacks[MilletIpcContract.CLIENT_POWER_KEEPER]?.binder?.isBinderAlive == true) {
+            bits = bits or MilletIpcContract.ENSURE_PK_BIT_CONNECTED
+        }
+        return bits
     }
 
     /**
@@ -352,7 +439,7 @@ class SystemBinderService : Binder() {
 
         val previous = clientCallbacks.put(clientName, entry)
         if (previous != null) {
-            runCatching { previous.binder.unlinkToDeath(previous.deathRecipient, 0) }
+            try { previous.binder.unlinkToDeath(previous.deathRecipient, 0) } catch (_: Throwable) {}
         }
 
         if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
@@ -422,7 +509,7 @@ class SystemBinderService : Binder() {
     private fun unregisterClient(clientName: String?) {
         if (clientName.isNullOrEmpty()) return
         val removed = clientCallbacks.remove(clientName) ?: return
-        runCatching { removed.binder.unlinkToDeath(removed.deathRecipient, 0) }
+        try { removed.binder.unlinkToDeath(removed.deathRecipient, 0) } catch (_: Throwable) {}
         if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
             clearPowerKeeperReports()
         }
@@ -511,7 +598,7 @@ class SystemBinderService : Binder() {
             binderMap.clear()
             for (key in clientCallbacks.keys.toList()) {
                 val removed = clientCallbacks.remove(key) ?: continue
-                runCatching { removed.binder.unlinkToDeath(removed.deathRecipient, 0) }
+                try { removed.binder.unlinkToDeath(removed.deathRecipient, 0) } catch (_: Throwable) {}
             }
             clearPowerKeeperReports()
             val thread: HandlerThread?
@@ -537,7 +624,7 @@ class SystemBinderService : Binder() {
 
         private fun invalidateClientEntry(clientName: String, entry: ClientRegistration) {
             if (clientCallbacks.remove(clientName, entry)) {
-                runCatching { entry.binder.unlinkToDeath(entry.deathRecipient, 0) }
+                try { entry.binder.unlinkToDeath(entry.deathRecipient, 0) } catch (_: Throwable) {}
                 if (clientName == MilletIpcContract.CLIENT_POWER_KEEPER) {
                     clearPowerKeeperReports()
                 }

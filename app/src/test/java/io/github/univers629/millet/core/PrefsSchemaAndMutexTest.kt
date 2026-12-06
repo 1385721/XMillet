@@ -90,6 +90,37 @@ class PrefsSchemaAndMutexTest {
         assertEquals(setOf("com.example.app"), snap.whiteAppSet)
         assertTrue(snap.forceFreezeSet.isEmpty())
         assertEquals("warn", snap.logLevel)
+        assertTrue(snap.blockCloudDozeWhitelist)
+        assertTrue(snap.blockCloudFrozenWhitelist)
+    }
+
+    @Test
+    fun `PrefReader ensureUiPrefsSchema upgrades v1 cloud switches to blocked once without overriding v2 manual choices`() {
+        val v1Prefs = InMemorySharedPreferences()
+        v1Prefs.edit()
+            .putInt(PrefsSchema.KEY_SCHEMA_VERSION, 1)
+            .putBoolean(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST, false)
+            .putBoolean(PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST, false)
+            .apply()
+
+        PrefReader.ensureUiPrefsSchema(v1Prefs)
+        assertEquals(PrefsSchema.CURRENT_VERSION, v1Prefs.getInt(PrefsSchema.KEY_SCHEMA_VERSION, 0))
+        val migrated = PrefReader.readUiSnapshot(v1Prefs)
+        assertTrue(migrated.blockCloudDozeWhitelist)
+        assertTrue(migrated.blockCloudFrozenWhitelist)
+
+        // 升级到 v2 后若用户再次手动开启官方云名单，下次进程冷启动不再覆盖用户的显式选择
+        val v2ManualPrefs = InMemorySharedPreferences()
+        v2ManualPrefs.edit()
+            .putInt(PrefsSchema.KEY_SCHEMA_VERSION, PrefsSchema.VERSION_CLOUD_WHITELIST_DEFAULT_OFF)
+            .putBoolean(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST, false)
+            .putBoolean(PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST, false)
+            .apply()
+
+        PrefReader.ensureUiPrefsSchema(v2ManualPrefs)
+        val preserved = PrefReader.readUiSnapshot(v2ManualPrefs)
+        assertFalse(preserved.blockCloudDozeWhitelist)
+        assertFalse(preserved.blockCloudFrozenWhitelist)
     }
 
     @Test

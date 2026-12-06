@@ -38,9 +38,14 @@ class HookIdTargetHintsTest {
             "S29" to "GreezeManagerService#checkStateForScrOff",
             "S32_CLOUD_FROZEN_WL" to "ListAppsManager#dealCloudWhiteList",
             "S33_POLICY_ALLOW_FREEZE" to "PolicyMaker#isAllowFreeze",
+            "S43_LIST_APPS_INIT" to "ListAppsManager#<init>",
+            "S44_WHITE_LIST_QUERY" to "ListAppsManager#isInWhiteList",
+            "S45_AUROGON_FILTER" to "AurogonFilterManager#filter",
             "S41_ALARM_ADJUST_IDLE_UNTIL" to "AlarmManagerService#adjustIdleUntilTime",
             "S42_DOZE_CONSTRAINTS" to "DeviceIdleController#updateActiveConstraintsLocked",
-            "P28_NO_RESTRICT" to "ActiveStateController#dealNoRestrictApp"
+            "S46_DOZE_WHITELIST_APPIDS" to "DeviceIdleController#updateWhitelistAppIdsLocked",
+            "P28_NO_RESTRICT" to "ActiveStateController#dealNoRestrictApp",
+            "P38_PK_BG_SERVICE_START" to "PowerKeeperBackgroundService#onStartCommand"
         )
 
         expected.forEach { (id, target) ->

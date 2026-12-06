@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +75,9 @@ import io.github.univers629.millet.ui.util.AppUpdateStatus
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.BugreportHelper
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import io.github.univers629.millet.ui.vm.SettingsUiState
 import io.github.univers629.millet.ui.vm.SettingsViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,7 +87,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -91,40 +94,41 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Widget
-import top.yukonga.miuix.kmp.icon.glass.Timer
-import top.yukonga.miuix.kmp.icon.glass.Refresh
-import top.yukonga.miuix.kmp.icon.glass.Send
-import top.yukonga.miuix.kmp.icon.glass.Report
-import top.yukonga.miuix.kmp.icon.glass.RecordingTape
-import top.yukonga.miuix.kmp.icon.glass.Prohibit
 import io.github.univers629.millet.ui.component.XMilletIcons
-import top.yukonga.miuix.kmp.icon.glass.Power
-import top.yukonga.miuix.kmp.icon.glass.Slideshow
-import top.yukonga.miuix.kmp.icon.glass.LockOutline
-import top.yukonga.miuix.kmp.icon.glass.JumpPrevious
-import top.yukonga.miuix.kmp.icon.glass.OutdoorSports
-import top.yukonga.miuix.kmp.icon.glass.NotesOutline
-import top.yukonga.miuix.kmp.icon.glass.Battery100
-import top.yukonga.miuix.kmp.icon.glass.DisplayBrightness
-import top.yukonga.miuix.kmp.icon.glass.QuietMode
-import top.yukonga.miuix.kmp.icon.glass.Save
-import top.yukonga.miuix.kmp.icon.glass.Share
-import top.yukonga.miuix.kmp.icon.glass.Theme
-import top.yukonga.miuix.kmp.icon.glass.Update
-import top.yukonga.miuix.kmp.icon.extended.Backup
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.glass.Backup
-import top.yukonga.miuix.kmp.icon.glass.Clear
-import top.yukonga.miuix.kmp.icon.glass.Download
-import top.yukonga.miuix.kmp.icon.glass.Import
-import top.yukonga.miuix.kmp.icon.glass.Reset
-import top.yukonga.miuix.kmp.icon.extended.Reset
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassDialog
-import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Backup
+import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
+import top.yukonga.miuix.kmp.icon.symbol.Clear
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.DisplayBrightness
+import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Import
+import top.yukonga.miuix.kmp.icon.symbol.Info
+import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
+import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
+import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
+import top.yukonga.miuix.kmp.icon.symbol.Power
+import top.yukonga.miuix.kmp.icon.symbol.Prohibit
+import top.yukonga.miuix.kmp.icon.symbol.QuietMode
+import top.yukonga.miuix.kmp.icon.symbol.RecordingTape
+import top.yukonga.miuix.kmp.icon.symbol.Report
+import top.yukonga.miuix.kmp.icon.symbol.Reset
+import top.yukonga.miuix.kmp.icon.symbol.Save
+import top.yukonga.miuix.kmp.icon.symbol.Security2
+import top.yukonga.miuix.kmp.icon.symbol.Send
+import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.icon.symbol.Slideshow
+import top.yukonga.miuix.kmp.icon.symbol.Theme
+import top.yukonga.miuix.kmp.icon.symbol.Timer
+import top.yukonga.miuix.kmp.icon.symbol.Update
+import top.yukonga.miuix.kmp.icon.symbol.ViewWatchOnWrist
+import top.yukonga.miuix.kmp.icon.symbol.Waiting
+import top.yukonga.miuix.kmp.icon.symbol.Widget
+import top.yukonga.miuix.kmp.icon.symbol.Xiaomi
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
@@ -210,6 +214,9 @@ fun SettingsContent(
     val disableScreenOnThaw = prefs.disableScreenOnThaw
     val blockPowerSaveWhitelist = prefs.blockAddPowerSaveWhitelistApps
     val freezeDualApp = prefs.freezeDualApp
+    val postFreezeCompact = prefs.postFreezeCompact
+    val blockBgWake = prefs.blockBgWake
+    val deferFrozenPeriodic = prefs.deferFrozenPeriodic
     val isLog = prefs.isLog
     // 日志等级：off/error/warn/info/debug，与「开启详细运行日志」开关联动。
     val logLevel = prefs.logLevel
@@ -339,7 +346,7 @@ fun SettingsContent(
                         GlassDropdownPreference(backdrop = backdrop, 
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Theme,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -356,7 +363,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Widget,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Widget),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -372,6 +379,7 @@ fun SettingsContent(
 
                     if (isActivated) {
                         SmallTitle(text = "全局策略")
+                        val isAndroid14Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -379,14 +387,21 @@ fun SettingsContent(
                                 .padding(bottom = 12.dp)
                         ) {
                             FoldablePreferenceSection(
-                                title = "Millet 墓碑冻结全局策略",
-                                summary = "已开启 ${listOf(disableKill, disableCharge, disableScreenOnThaw, blockPowerSaveWhitelist, freezeDualApp).count { it }}/5 项",
-                                icon = XMilletIcons.Snowflake,
+                                title = "Millet 墓碑策略",
+                                summary = "已开启 ${listOf(
+                                    disableKill,
+                                    disableCharge,
+                                    disableScreenOnThaw,
+                                    blockPowerSaveWhitelist,
+                                    freezeDualApp,
+                                    postFreezeCompact,
+                                ).count { it }}/6 项",
+                                icon = MiuixIcons.Symbol.Xiaomi,
                             ) {
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.Battery100,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.BatteryNew100Normal),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -402,7 +417,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.Power,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Power),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -418,7 +433,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.DisplayBrightness,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DisplayBrightness),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -434,7 +449,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.Prohibit,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Prohibit),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -452,7 +467,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.Slideshow,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Slideshow),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -465,16 +480,73 @@ fun SettingsContent(
                                 checked = freezeDualApp,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.FREEZE_DUAL_APP, it) }
                             )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Clear),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "冻结后原生内存压缩",
+                                summary = "进程冻结 4 秒后调用系统原生压缩将冷页压入 ZRAM（零轮询）",
+                                checked = postFreezeCompact,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.POST_FREEZE_COMPACT, it) }
+                            )
                             }
                             FoldablePreferenceSection(
-                                title = "Doze 深度睡眠策略",
-                                summary = "已开启 ${listOf(enableDoze, skipStateCheck, disableMotionListener).count { it }}/3 项",
-                                icon = MiuixIcons.Glass.QuietMode,
+                                title = "Greeze 唤醒策略",
+                                summary = "已开启 ${listOf(
+                                    blockBgWake,
+                                    deferFrozenPeriodic,
+                                ).count { it }}/2 项",
+                                icon = XMilletIcons.Snowflake,
                             ) {
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.Timer,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.MediaMuted),
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                title = "拦截后台互拉与冗余广播",
+                                summary = if (isAndroid14Plus) {
+                                    "阻止后台应用通过服务或静态广播互拉已冻结应用，并过滤第三方推送 SDK 与消息应用自发心跳广播；保留官方推送、网络切换和前台交互"
+                                } else {
+                                    "阻止后台应用通过服务互拉已冻结应用，并过滤消息应用自发心跳与无关系统广播；保留官方推送、网络切换和前台交互"
+                                },
+                                checked = blockBgWake,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.BLOCK_BG_WAKE, it) },
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Waiting),
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
+                                        tint = colorScheme.onBackground,
+                                    )
+                                },
+                                title = "冻结时延后周期任务",
+                                summary = "延后息屏未充电时周期 Alarm、链式 Job 与自动同步；禁止后台解冻或强制冻结的应用，其单次 Alarm 也一并延后，避免心跳闹钟反复唤醒",
+                                checked = deferFrozenPeriodic,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.DEFER_FROZEN_PERIODIC, it) },
+                            )
+                            }
+                            FoldablePreferenceSection(
+                                title = "Doze 深度睡眠策略",
+                                summary = "已开启 ${listOf(enableDoze, skipStateCheck, disableMotionListener).count { it }}/3 项",
+                                icon = MiuixIcons.Symbol.QuietMode,
+                            ) {
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Timer),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -490,7 +562,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.JumpPrevious,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.JumpPrevious),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -506,7 +578,7 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        imageVector = MiuixIcons.Glass.OutdoorSports,
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.OutdoorSports),
                                         contentDescription = null,
                                         modifier = Modifier
                                             .padding(end = 8.dp)
@@ -527,12 +599,12 @@ fun SettingsContent(
                     FoldablePreferenceCard(
                         title = "运行日志与诊断",
                         summary = "已开启 ${listOf(isLog, simplifyLog).count { it }}/2 项",
-                        icon = MiuixIcons.Glass.NotesOutline,
+                        icon = MiuixIcons.Symbol.ViewWatchOnWrist,
                     ) {
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Report,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Report),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -586,7 +658,7 @@ fun SettingsContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.RecordingTape,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.RecordingTape),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -605,7 +677,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Send,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Send),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -629,7 +701,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Backup,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Backup),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -644,7 +716,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.LockOutline,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -670,7 +742,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Update,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Update),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -685,7 +757,7 @@ fun SettingsContent(
                         ArrowPreference(
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Info,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Info),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -770,7 +842,7 @@ fun SettingsContent(
                                     Intent.ACTION_DELETE,
                                     Uri.parse("package:${context.packageName}")
                                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(uninstallIntent) }
+                                try { context.startActivity(uninstallIntent) } catch (_: Throwable) {}
                             }
                         } finally {
                             isLoading = false
@@ -953,7 +1025,7 @@ private fun SaveShareActionDialog(
                 title = saveTitle,
                 startAction = {
                     Icon(
-                        imageVector = MiuixIcons.Glass.Save,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Save),
                         contentDescription = null,
                         modifier = Modifier.padding(end = 16.dp),
                         tint = colorScheme.onSurface
@@ -969,7 +1041,7 @@ private fun SaveShareActionDialog(
                 title = shareTitle,
                 startAction = {
                     Icon(
-                        imageVector = MiuixIcons.Glass.Share,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Share),
                         contentDescription = null,
                         modifier = Modifier.padding(end = 16.dp),
                         tint = colorScheme.onSurface
@@ -1028,27 +1100,30 @@ private fun ConfigActionsDialog(
     val screenHeight = configuration.screenHeightDp.dp
     val bodyMaxHeight = (screenHeight * 0.66f).coerceIn(280.dp, 580.dp)
     val scrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) scrollState.scrollTo(0)
+    }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
-    GlassBottomSheet(backdrop = PopupBackdropHolder.current,
+    GlassBottomSheet(
+        backdrop = backdrop,
         show = show,
         title = "配置与备份",
         // 20dp：标题、右上关闭按钮与整段行内容都跟着向内收，不再贴屏幕边缘。
         insideMargin = DpSize(20.dp, 8.dp),
-        // 与运行环境检测面板一致：progressiveBlur 关闭后顶栏为栈式排布，不再以浅色带覆盖正文
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
                     onDismissRequest()
                     dismissState?.invoke()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Close,
-                    contentDescription = "关闭",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         onDismissRequest = {
             onDismissRequest()
@@ -1064,32 +1139,32 @@ private fun ConfigActionsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
                     .verticalScroll(scrollState)
                     .padding(innerPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ConfigActionRow("备份配置", MiuixIcons.Glass.Backup) {
+                ConfigActionRow("备份配置", MiuixIcons.Symbol.Backup) {
                     onDismissRequest()
                     onBackup()
                 }
-                ConfigActionRow("恢复配置", MiuixIcons.Glass.Import) {
+                ConfigActionRow("恢复配置", MiuixIcons.Symbol.Import) {
                     onDismissRequest()
                     onRestore()
                 }
-                ConfigActionRow("分享备份", MiuixIcons.Glass.Share) {
+                ConfigActionRow("分享备份", MiuixIcons.Symbol.Share) {
                     onDismissRequest()
                     onShare()
                 }
-                ConfigActionRow("导出到下载目录", MiuixIcons.Glass.Download) {
+                ConfigActionRow("导出到下载目录", MiuixIcons.Symbol.Download) {
                     onDismissRequest()
                     onExport()
                 }
-                ConfigActionRow("恢复默认配置", MiuixIcons.Glass.Reset) {
+                ConfigActionRow("恢复默认配置", MiuixIcons.Symbol.Reset) {
                     onDismissRequest()
                     onReset()
                 }
-                ConfigActionRow("清理系统残留（卸载前）", MiuixIcons.Glass.Clear) {
+                ConfigActionRow("清理系统残留（卸载前）", MiuixIcons.Symbol.Clear) {
                     onDismissRequest()
                     onCleanupResidue()
                 }
@@ -1127,29 +1202,32 @@ private fun CleanupResidueSheet(
     }
     var revertBattery by remember(show) { mutableStateOf(trackedBatteryCount > 0) }
     val scrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) scrollState.scrollTo(0)
+    }
     val configuration = LocalConfiguration.current
     val bodyMaxHeight = (configuration.screenHeightDp.dp * 0.56f).coerceIn(220.dp, 460.dp)
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
     GlassBottomSheet(
-        backdrop = PopupBackdropHolder.current,
+        backdrop = backdrop,
         show = show,
         title = "清理系统残留",
         insideMargin = DpSize(20.dp, 8.dp),
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
             val dismissState = LocalDismissState.current
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
                     onDismissRequest()
                     dismissState?.invoke()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Close,
-                    contentDescription = "关闭",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         onDismissRequest = onDismissRequest,
     ) { innerPadding ->
@@ -1163,7 +1241,7 @@ private fun CleanupResidueSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
                     .verticalScroll(scrollState)
                     .padding(innerPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1220,14 +1298,14 @@ private fun CleanupResidueSheet(
 @Composable
 private fun ConfigActionRow(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: VariableSymbol,
     onClick: () -> Unit,
 ) {
     ArrowPreference(
         title = title,
         startAction = {
             Icon(
-                imageVector = icon,
+                painter = rememberSymbolPainter(icon),
                 contentDescription = null,
                 modifier = Modifier.padding(end = 16.dp).size(24.dp),
                 tint = colorScheme.onSurface,

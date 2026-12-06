@@ -1,5 +1,8 @@
 package io.github.univers629.millet.ui.component
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,11 +22,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
@@ -34,18 +47,20 @@ import io.github.univers629.millet.core.AppUpdateVersionParser
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateDownloadState
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.SheetHeaderIconButton
+import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+
+private val UPDATE_NOTES_EDGE_FADE_HEIGHT = 24.dp
 
 /**
  * 新版本更新底部面板（与「运行环境与服务检测」「配置与备份」同款 `GlassBottomSheet`）：
@@ -91,28 +106,50 @@ fun AppUpdateDialogMiuix(
     val configuration = LocalConfiguration.current
     val bodyMaxHeight = (configuration.screenHeightDp.dp * 0.56f).coerceIn(220.dp, 460.dp)
     val scrollState = rememberScrollState()
+    val notesScrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) {
+            scrollState.scrollTo(0)
+            notesScrollState.scrollTo(0)
+        }
+    }
+    val showNotesTopFade by remember(notesScrollState) {
+        derivedStateOf { notesScrollState.canScrollBackward }
+    }
+    val showNotesBottomFade by remember(notesScrollState) {
+        derivedStateOf { notesScrollState.canScrollForward }
+    }
+    val notesTopFadeAlpha = animateFloatAsState(
+        targetValue = if (showNotesTopFade) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "update_notes_top_edge_fade",
+    )
+    val notesBottomFadeAlpha = animateFloatAsState(
+        targetValue = if (showNotesBottomFade) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "update_notes_bottom_edge_fade",
+    )
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
     GlassBottomSheet(
-        backdrop = PopupBackdropHolder.current,
+        backdrop = backdrop,
         show = show,
         title = "发现新版本",
         insideMargin = DpSize(20.dp, 8.dp),
-        // 与运行环境检测 / 配置与备份面板一致：顶栏栈式排布，不以浅色带覆盖正文
-        progressiveBlur = false,
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
         endAction = {
             val dismissState = LocalDismissState.current
-            IconButton(
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
                     onDismiss()
                     dismissState?.invoke()
                 },
-            ) {
-                Icon(
-                    imageVector = MiuixIcons.Close,
-                    contentDescription = "关闭",
-                    tint = colorScheme.onBackground,
-                )
-            }
+            )
         },
         onDismissRequest = onDismiss,
     ) { innerPadding ->
@@ -126,7 +163,7 @@ fun AppUpdateDialogMiuix(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = bodyMaxHeight)
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
                     .verticalScroll(scrollState)
                     .padding(innerPadding),
             ) {
@@ -175,18 +212,64 @@ fun AppUpdateDialogMiuix(
                         .fillMaxWidth()
                         .heightIn(min = 56.dp, max = 240.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(colorScheme.surfaceContainerHigh)
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
+                        .background(colorScheme.surfaceContainerHigh),
                 ) {
-                    Text(
-                        text = formattedNotes.ifEmpty {
-                            "点击下方按钮更新，或前往 GitHub 发布页查看完整变更说明。"
-                        },
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        color = colorScheme.onSurfaceVariantSummary,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                val fadePx = UPDATE_NOTES_EDGE_FADE_HEIGHT.toPx()
+                                    .coerceAtMost(size.height * 0.35f)
+                                if (fadePx <= 0f) return@drawWithContent
+                                val topStrength = notesTopFadeAlpha.value
+                                if (topStrength > 0.001f) {
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Black.copy(alpha = 1f - topStrength),
+                                            1f to Color.Black,
+                                            startY = 0f,
+                                            endY = fadePx,
+                                        ),
+                                        topLeft = Offset.Zero,
+                                        size = Size(size.width, fadePx),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                                val bottomStrength = notesBottomFadeAlpha.value
+                                if (bottomStrength > 0.001f) {
+                                    val startY = size.height - fadePx
+                                    drawRect(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Black,
+                                            1f to Color.Black.copy(alpha = 1f - bottomStrength),
+                                            startY = startY,
+                                            endY = size.height,
+                                        ),
+                                        topLeft = Offset(0f, startY),
+                                        size = Size(size.width, fadePx),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(notesScrollState, overscrollEffect = null)
+                                .padding(12.dp),
+                        ) {
+                            Text(
+                                text = formattedNotes.ifEmpty {
+                                    "点击下方按钮更新，或前往 GitHub 发布页查看完整变更说明。"
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
                 }
 
                 if (downloading != null) {

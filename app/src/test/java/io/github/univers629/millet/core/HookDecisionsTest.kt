@@ -175,10 +175,10 @@ class HookDecisionsTest {
             blockThawSet = setOf("com.example.blocked"),
             ignoreNetworkWakeSet = setOf("com.tencent.mobileqq"),
         )
-        // 主用户微信、双开 QQ（未被双开压制）与同时开启强制冻结的消息应用均保留纯内存深睡可达；
-        // 仅被禁止后台解冻或忽略网络唤醒压制的条目被剔除。
+        // 主用户微信、双开 QQ（未被双开压制）、强冻消息与强冻+禁后台解冻消息应用均保留纯内存深睡可达；
+        // 仅被「忽略网络唤醒」压制的条目被剔除。
         assertEquals(
-            setOf("com.tencent.mm", "com.tencent.mobileqq", "com.example.forcedmsg"),
+            setOf("com.tencent.mm", "com.tencent.mobileqq", "com.example.forcedmsg", "com.example.blocked"),
             HookDecisions.resolveMessageDozePackages(prefs),
         )
         // 持久化用户白名单仅保留系统推送与免冻白名单，不再纳入仅消息应用包。
@@ -202,7 +202,8 @@ class HookDecisionsTest {
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.example.white", 10200, isSystemApp = false, prefs = prefs))
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 10201, isSystemApp = false, prefs = prefs))
         assertTrue(HookDecisions.isFrozenBroadcastExempt("com.tencent.mm", 99910201, isSystemApp = false, prefs = prefs))
-        assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.blocked", 10202, isSystemApp = false, prefs = prefs))
+        // 强冻消息唤醒（MESSAGE + BLOCK_THAW，不含 IGNORE_NETWORK_WAKE）仍保留活跃消息广播豁免（交由 blockBgWake 精滤推送）
+        assertTrue(HookDecisions.isFrozenBroadcastExempt("com.example.blocked", 10202, isSystemApp = false, prefs = prefs))
         assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.muted", 10204, isSystemApp = false, prefs = prefs))
         assertFalse(HookDecisions.isFrozenBroadcastExempt("com.example.normal", 10203, isSystemApp = false, prefs = prefs))
     }

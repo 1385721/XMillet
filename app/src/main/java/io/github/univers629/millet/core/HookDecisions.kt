@@ -138,14 +138,14 @@ object HookDecisions {
 
     /**
      * 计算应保持深睡网络可达（仅投射进 `DeviceIdleController` 内存白名单、不写入系统无限制键）的
-     * 活跃消息应用包名集合：支持主用户与双开实例，仅剔除同一实例被禁后台解冻或忽略网络唤醒压制的条目。
-     * 同时开启「消息应用 + 强制冻结」时保留深睡网络可达性，与 UI 策略组合规则保持一致。
+     * 活跃消息应用包名集合：支持主用户与双开实例，仅剔除同一实例被「忽略网络唤醒」压制的条目。
+     * 同时开启「消息应用 + 强制冻结 / 禁止后台解冻」时保留深睡网络可达性，保障强冻消息模板在深睡下秒收消息与来电。
      */
     fun resolveMessageDozePackages(prefs: PrefsSnapshot): LinkedHashSet<String> {
         val result = LinkedHashSet<String>()
         for (raw in prefs.messageAppSet) {
             if (!AppUidUtils.validPolicyTarget(raw)) continue
-            if (raw in prefs.blockThawSet || raw in prefs.ignoreNetworkWakeSet) {
+            if (raw in prefs.ignoreNetworkWakeSet) {
                 continue
             }
             val (pkg, _) = AppUidUtils.decodeQueryTarget(raw)
@@ -169,8 +169,8 @@ object HookDecisions {
 
     /**
      * S9 / S10：目标冻结进程是否应豁免「跳过动态广播」：
-     * 系统应用、免冻白名单，以及未被禁后台解冻或忽略网络唤醒压制的活跃消息应用，
-     * 交回系统原路径（再由 S24 `isAllowBroadcast` 统一裁决），避免冻结态丢失推送或语音来电广播。
+     * 系统应用、免冻白名单，以及未被「忽略网络唤醒」压制的活跃消息应用，
+     * 交回系统原路径（再由 S24 `isAllowBroadcast` 与 `blockBgWake` 统一裁决），避免冻结态丢失推送或语音来电广播。
      */
     fun isFrozenBroadcastExempt(
         packageName: String?,
@@ -181,9 +181,8 @@ object HookDecisions {
         if (isSystemApp) return true
         if (packageName.isNullOrEmpty()) return false
         if (AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid)) return true
-        val suppressed = AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, uid) ||
-            AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid)
-        return !suppressed && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid)
+        val muted = AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, uid)
+        return !muted && AppUidUtils.containsPolicyTarget(prefs.messageAppSet, packageName, uid)
     }
 
     /**

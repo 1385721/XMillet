@@ -1,6 +1,7 @@
 package io.github.univers629.millet.system
 
 import android.os.SystemClock
+import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.BuiltinProtect
 import io.github.univers629.millet.core.HookMode
@@ -15,6 +16,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 冻结态后台 OOM 优先级留存与 TOP-adj 解冻兜底控制器（S47）。
@@ -37,8 +39,12 @@ object OomRetentionController {
     private const val MAX_FROZEN_UID_TRACK = 512
     private const val MAX_ACTIVE_TARGETS = 256
     private const val MAX_FIELD_CACHE = 64
+    private const val MAX_TOP_UID_TRACK = 32
+    private const val FAST_BG_FREEZE_DELAY_MS = 2_500L
+    private const val FAST_BG_FREEZE_REASON = "XMillet force bg"
 
     private val OOM_TOKEN = Any()
+    private val FAST_BG_FREEZE_TOKEN = Any()
 
     private class MaxAdjHandle(
         targetObj: Any,
@@ -69,6 +75,15 @@ object OomRetentionController {
 
     /** 已知当前处于官方冻结态的受管 UID 快速集合（无锁读，供 applyOomAdjLSP 热路径过滤）。 */
     private val knownFrozenUids = ConcurrentHashMap.newKeySet<Int>()
+
+    /** 当前正处于 PROCESS_STATE_TOP 的受管 UID 集合（有界），用于离开前台瞬间为强制冻结应用触发快速回冻。 */
+    private val activeTopUids = ConcurrentHashMap.newKeySet<Int>()
+
+    /** uid -> 退后台快速冻结代际号（回到前台立即递增作废旧定时任务）。 */
+    private val fastBgFreezeGenerations = ConcurrentHashMap<Int, AtomicInteger>()
+
+    @Volatile
+    private var hotReloading: Boolean = false
 
     /** packed(uid, pid) -> requestedAdj */
     private val activeTargetsByKey = ConcurrentHashMap<Long, Int>()
@@ -280,8 +295,12 @@ object OomRetentionController {
      * 热重载卸载前恢复全部活跃 `mMaxAdj` 覆写并清空所有缓存与字段引用。
      */
     fun onHotReloading() {
+        hotReloading = true
+        try { BackgroundMemoryExecutor.removeCallbacksAndMessages(FAST_BG_FREEZE_TOKEN) } catch (_: Throwable) {}
         restoreAllOverrides(writeBackLmkd = false)
         knownFrozenUids.clear()
+        activeTopUids.clear()
+        fastBgFreezeGenerations.clear()
         lastLmkdWriteAt.clear()
         lastTopAdjThawAt.clear()
         topAdjThawTimes.clear()
@@ -309,22 +328,31 @@ object OomRetentionController {
     }
 
     private fun handleApplyOomAdjAfterHot(proc: Any) {
+        if (hotReloading) return
         val uid = readUidFast(proc)
         if (uid < 10000) return
         val curAdj = readCurAdjFast(proc)
 
-        // 1. TOP-adj 解冻兜底：亮屏下仅当已冻结 UID 真实进入顶层前台（mCurAdj == 0 且 mCurProcState == PROCESS_STATE_TOP）
-        //    才异步核验并官方解冻，排除小组件/前台绑定服务（BOUND_TOP=3 / FGS=4）导致的误解冻乒乓
-        if (curAdj == OomRetentionPolicy.ADJ_FOREGROUND &&
-            uid in knownFrozenUids &&
-            !ForegroundState.isScreenOff
-        ) {
+        // 1. 前台进出观测：
+        //    - 真实进入顶层前台（curAdj == 0 且 curProcState == PROCESS_STATE_TOP）：登记 TOP 状态、取消待执行快冻，
+        //      若仍滞留冻结态则触发 TOP-adj 解冻兜底；
+        //    - 离开顶层前台：对命中「强制冻结」的应用投递单次 2.5 秒延迟官方冻结（原生 checkAudioGps=true 保护通话与音频）。
+        if (curAdj == OomRetentionPolicy.ADJ_FOREGROUND) {
             val curProcState = readCurProcStateFast(proc)
             if (curProcState == OomRetentionPolicy.PROC_STATE_TOP) {
-                restoreOverridesForUid(uid, writeBackLmkd = false)
-                scheduleTopAdjThaw(uid, curProcState)
-                return
+                if (activeTopUids.size >= MAX_TOP_UID_TRACK && uid !in activeTopUids) {
+                    activeTopUids.clear()
+                }
+                activeTopUids.add(uid)
+                bumpFastBgGeneration(uid)
+                if (uid in knownFrozenUids && !ForegroundState.isScreenOff) {
+                    restoreOverridesForUid(uid, writeBackLmkd = false)
+                    scheduleTopAdjThaw(uid, curProcState)
+                    return
+                }
             }
+        } else if (curAdj > OomRetentionPolicy.ADJ_FOREGROUND && activeTopUids.remove(uid)) {
+            maybeScheduleFastBgFreeze(uid)
         }
 
         if (activeTargetsByKey.isEmpty()) return
@@ -406,6 +434,56 @@ object OomRetentionController {
                     Logger.alwaysInfo("TOP-adj 解冻兜底已解冻前台滞留冻结 UID=$uid")
                 }
             }
+        }
+    }
+
+    private fun bumpFastBgGeneration(uid: Int): Int {
+        if (fastBgFreezeGenerations.size >= MAX_TOP_UID_TRACK * 2 && !fastBgFreezeGenerations.containsKey(uid)) {
+            fastBgFreezeGenerations.clear()
+        }
+        return fastBgFreezeGenerations.computeIfAbsent(uid) { AtomicInteger(0) }.incrementAndGet()
+    }
+
+    private fun maybeScheduleFastBgFreeze(uid: Int) {
+        if (hotReloading || !SystemState.isGreezeReady) return
+        val prefs = PrefReader.systemPrefs
+        if (prefs.forceFreezeSet.isEmpty()) return
+        if (!AppUidUtils.isManagedAppUid(uid, prefs.freezeDualApp)) return
+        val cachedPkgs = SystemState.getPackagesForUid(uid)
+        if (cachedPkgs.isNotEmpty()) {
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, cachedPkgs, uid)) return
+            if (!AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, cachedPkgs, uid)) return
+        }
+        val capturedGen = bumpFastBgGeneration(uid)
+        BackgroundMemoryExecutor.postDelayed(FAST_BG_FREEZE_TOKEN, FAST_BG_FREEZE_DELAY_MS) {
+            executeFastBgFreeze(uid, capturedGen)
+        }
+    }
+
+    private fun executeFastBgFreeze(uid: Int, capturedGen: Int) {
+        if (hotReloading || !SystemState.isGreezeReady) return
+        if ((fastBgFreezeGenerations[uid]?.get() ?: 0) != capturedGen) return
+        if (uid in activeTopUids) return
+        val prefs = PrefReader.systemPrefs
+        if (!AppUidUtils.isManagedAppUid(uid, prefs.freezeDualApp)) return
+        val pkgs = SystemState.getPackagesForUidBlocking(uid)
+        if (pkgs.isEmpty()) return
+        if (!AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, uid)) return
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, uid)) return
+        if (SystemState.isSystemAppUid(uid)) return
+        if (SystemState.isUidFrozen(uid)) return
+        if (SystemState.isUidGreezeForegroundForThaw(uid)) return
+        if (ForegroundState.isUidVisible(uid) == true) return
+        if (pkgs.any { SystemState.isPackageCurrentlyForeground(it) }) return
+        if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) return
+        val ctx = SystemState.systemContext
+        if (pkgs.any { ActiveImeTracker.isProtectedSystemServiceApp(ctx, it, prefs, uid) }) return
+        if (pkgs.any { SystemState.isActiveLiveWallpaper(uid, it) }) return
+        if (AutofillCredentialShield.isUidInActiveSession(uid, pkgs)) return
+
+        val frozen = ForceFreezeBridge.freezeSingleUid(uid, FAST_BG_FREEZE_REASON)
+        if (frozen && prefs.isLog) {
+            Logger.info("离开前台快速强制冻结: ${pkgs.first()}($uid)")
         }
     }
 

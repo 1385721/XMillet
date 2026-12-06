@@ -571,11 +571,15 @@ object SystemState {
         val aurogon = aurogonService ?: return
         // ROM 消息名单按包名生效，双开策略不能投影为主用户包名。
         val prefs = PrefReader.systemPrefs
+        val primaryMessageApps = AppUidUtils.policyPackagesForUser(prefs.messageAppSet, AppUidUtils.PRIMARY_USER_ID)
+        val primaryIgnoreNet = AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID)
+        val primaryBlockThawOnly = AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID)
+            .filterTo(LinkedHashSet()) { it !in primaryMessageApps }
         val suppressMessageApps = LinkedHashSet<String>().apply {
-            addAll(AppUidUtils.policyPackagesForUser(prefs.blockThawSet, AppUidUtils.PRIMARY_USER_ID))
-            addAll(AppUidUtils.policyPackagesForUser(prefs.ignoreNetworkWakeSet, AppUidUtils.PRIMARY_USER_ID))
+            addAll(primaryBlockThawOnly)
+            addAll(primaryIgnoreNet)
         }.filterTo(LinkedHashSet()) { canRestrictMessagePackage(it, prefs) }
-        val messageApps = AppUidUtils.policyPackagesForUser(prefs.messageAppSet, AppUidUtils.PRIMARY_USER_ID)
+        val messageApps = primaryMessageApps
             .filterTo(LinkedHashSet()) { it !in suppressMessageApps }
         try {
             val list = XReflect.getStaticObjectField(aurogon.javaClass, "mMessageApp") as? MutableList<String>

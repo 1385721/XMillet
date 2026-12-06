@@ -133,6 +133,7 @@ object ForceFreezeBridge {
             when (val outcome = invoker(service, uid, FORCE_FREEZE_REASON, checkAudioGps)) {
                 is FreezeOutcome.Done -> if (outcome.accepted) {
                     frozen++
+                    MessageAppNetworkWake.onUidsFrozen(listOf(uid))
                 } else {
                     complete = false
                     Logger.info("强制冻结 $policyTarget($uid) 未被原生接口接受")
@@ -208,6 +209,7 @@ object ForceFreezeBridge {
                         is FreezeOutcome.Done -> {
                             if (outcome.accepted) {
                                 frozen++
+                                MessageAppNetworkWake.onUidsFrozen(listOf(uid))
                             } else {
                                 skipped++
                                 skipDetails.add("$uid($pkg):false")
@@ -266,7 +268,12 @@ object ForceFreezeBridge {
             return false
         }
         return when (val outcome = invoker(service, uid, reason, true)) {
-            is FreezeOutcome.Done -> outcome.accepted
+            is FreezeOutcome.Done -> {
+                if (outcome.accepted) {
+                    MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                }
+                outcome.accepted
+            }
             is FreezeOutcome.Failed -> {
                 val err = outcome.error
                 Logger.alwaysWarn("唤醒窗口冻结 $uid 失败:${err.javaClass.simpleName}:${err.message}")

@@ -368,8 +368,7 @@ object BroadcastAndDozeHooks {
                 return@HookSpec param.invokeOriginal()
             }
 
-            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, procState.uid) ||
-                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
             val isActiveMessageApp = !suppressed &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
 
@@ -467,8 +466,7 @@ object BroadcastAndDozeHooks {
             val targetIsProtected = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, targetUid) ||
                 BuiltinProtect.FREEZE_EXEMPT_PACKAGES.contains(targetPkg) ||
                 SystemState.isActiveLiveWallpaper(targetUid, targetPkg)
-            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, targetUid) ||
-                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, targetUid)
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, targetUid)
             val targetIsMessageApp = !suppressed &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, targetUid)
             val targetIsActiveIme = ActiveImeTracker.isProtectedSystemServiceApp(
@@ -557,8 +555,7 @@ object BroadcastAndDozeHooks {
                 return@HookSpec param.invokeOriginal()
             }
 
-            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, procState.uid) ||
-                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
             val isActiveMessageApp = !suppressed &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
             if (isActiveMessageApp && !prefs.blockBgWake) {

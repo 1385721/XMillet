@@ -1,6 +1,7 @@
 package io.github.univers629.millet.system
 
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.PowerManager
@@ -14,6 +15,7 @@ import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.WakeWindowPolicy
 import io.github.univers629.millet.core.XReflect
 import java.util.LinkedHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 消息应用的「网络唤醒窗口」。
@@ -32,18 +34,22 @@ object MessageAppWakeWindow {
 
     private const val WINDOW_MS = WakeWindowPolicy.WINDOW_MS
     private const val DELIVERED_GRACE_MS = 800L
+    private const val FAST_MESSAGE_REFREEZE_MS = 1_500L
     private const val REGISTER_ECHO_SUPPRESS_MS = 2_000L
     private const val MAX_TRACKED_UIDS = 128
 
     private const val THAW_REASON = "XMillet network switch"
     private const val FREEZE_REASON = "XMillet wake window"
+    private const val FAST_MSG_FREEZE_REASON = "XMillet msg done"
 
     private const val ID_NOTIFICATION = "S56_NOTIFICATION_POSTED"
     private const val NAME_NOTIFICATION = "NotificationManagerService#enqueueNotificationInternal"
 
     private val TOKEN = Any()
+    private val FAST_MSG_TOKEN = Any()
     private val MONITOR_RETRY_TOKEN = Any()
     private val lock = Any()
+    private val pendingFastRefreezeUids = ConcurrentHashMap.newKeySet<Int>()
 
     /** 框架启动早期 Context / 连接服务可能尚未就绪，按有界延迟重试注册，不做轮询。 */
     private val MONITOR_RETRY_DELAYS_MS = longArrayOf(10_000L, 30_000L, 90_000L)
@@ -173,11 +179,30 @@ object MessageAppWakeWindow {
                 try {
                     val uid = (param.args.getOrNull(2) as? Int) ?: return@installOnExecutable
                     if (uid < AppUidUtils.MIN_APP_ID) return@installOnExecutable
-                    // 热路径先查窗口表，仅在存在由本模块打开的活跃窗口时才继续解析包名与策略
-                    val hasWindow = synchronized(lock) { windows.containsKey(uid) }
-                    if (!hasWindow) return@installOnExecutable
                     val packageName = (param.args.getOrNull(0) as? String).orEmpty()
-                    onNotificationPosted(uid, packageName)
+                    val hasWindow = synchronized(lock) { windows.containsKey(uid) }
+                    if (hasWindow) {
+                        onNotificationPosted(uid, packageName)
+                        return@installOnExecutable
+                    }
+                    // 对同时开启「强制冻结 + 消息应用」的后台非通话普通通知，投递后 1.5 秒快速回冻（秒冻秒解）
+                    val prefs = PrefReader.systemPrefs
+                    if (prefs.forceFreezeSet.isEmpty() || prefs.messageAppSet.isEmpty()) return@installOnExecutable
+                    if (!AppUidUtils.isManagedAppUid(uid, prefs.freezeDualApp)) return@installOnExecutable
+                    val notification = param.args.getOrNull(6) as? Notification ?: return@installOnExecutable
+                    if (isOngoingOrCallNotification(notification)) return@installOnExecutable
+                    val pkgs = SystemState.resolvePackagesForUid(uid, packageName)
+                    if (pkgs.isEmpty()) return@installOnExecutable
+                    if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, uid) ||
+                        AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, uid)
+                    ) {
+                        return@installOnExecutable
+                    }
+                    if (AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, uid) &&
+                        AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, uid)
+                    ) {
+                        scheduleFastMessageRefreeze(uid)
+                    }
                 } catch (_: Throwable) {
                     // 通知链路上任何异常都不能影响系统投递
                 }
@@ -210,7 +235,6 @@ object MessageAppWakeWindow {
             val packages = SystemState.getPackagesForUidBlocking(uid)
             if (!AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, uid)) continue
             if (AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, uid)) continue
-            if (AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, uid)) continue
             if (!tryBeginWindow(uid, now)) continue
             val thawed = try {
                 XReflect.callMethod(service, "thawUid", uid, 1000, THAW_REASON)
@@ -338,6 +362,49 @@ object MessageAppWakeWindow {
         }
     }
 
+    private fun isOngoingOrCallNotification(notification: Notification): Boolean {
+        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return true
+        if (notification.category == Notification.CATEGORY_CALL) return true
+        if (notification.fullScreenIntent != null) return true
+        return false
+    }
+
+    private fun scheduleFastMessageRefreeze(uid: Int) {
+        if (hotReloading) return
+        if (pendingFastRefreezeUids.size >= MAX_TRACKED_UIDS && uid !in pendingFastRefreezeUids) return
+        if (!pendingFastRefreezeUids.add(uid)) return
+        val posted = BackgroundMemoryExecutor.postDelayed(FAST_MSG_TOKEN, FAST_MESSAGE_REFREEZE_MS) {
+            pendingFastRefreezeUids.remove(uid)
+            executeFastMessageRefreeze(uid)
+        }
+        if (!posted) {
+            pendingFastRefreezeUids.remove(uid)
+        }
+    }
+
+    private fun executeFastMessageRefreeze(uid: Int) {
+        if (hotReloading || !SystemState.isGreezeReady) return
+        val prefs = PrefReader.systemPrefs
+        val context = SystemState.systemContext ?: return
+        val packages = SystemState.getPackagesForUidBlocking(uid)
+        if (packages.isEmpty()) return
+        if (!AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, packages, uid)) return
+        if (!AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, uid)) return
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)) return
+        if (ForegroundState.isUidVisible(uid) != false) return
+        if (SystemState.isUidGreezeForegroundForThaw(uid)) return
+        if (packages.any { SystemState.isPackageCurrentlyForeground(it) }) return
+        if (SystemState.isUidFrozen(uid)) return
+        if (SystemState.isSystemAppUid(uid)) return
+        if (packages.any { ActiveImeTracker.isProtectedSystemServiceApp(context, it, prefs, uid) }) return
+        if (AutofillCredentialShield.isUidInActiveSession(uid, packages)) return
+
+        val frozen = ForceFreezeBridge.freezeSingleUid(uid, FAST_MSG_FREEZE_REASON)
+        if (frozen && prefs.isLog) {
+            Logger.info("强冻消息通知已交付，快速回冻: uid=$uid, packages=$packages")
+        }
+    }
+
     fun onHotReloading() {
         hotReloading = true
         try {
@@ -351,7 +418,9 @@ object MessageAppWakeWindow {
         } catch (_: Throwable) {
         }
         try { BackgroundMemoryExecutor.removeCallbacksAndMessages(TOKEN) } catch (_: Throwable) {}
+        try { BackgroundMemoryExecutor.removeCallbacksAndMessages(FAST_MSG_TOKEN) } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.removeCallbacksAndMessages(MONITOR_RETRY_TOKEN) } catch (_: Throwable) {}
+        pendingFastRefreezeUids.clear()
         synchronized(lock) {
             windows.clear()
             lastThawAt.clear()

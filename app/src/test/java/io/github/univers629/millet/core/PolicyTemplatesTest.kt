@@ -187,7 +187,16 @@ class PolicyTemplatesTest {
     @Test
     fun `download protect mutex rules and new presets work properly`() {
         assertEquals(7, PolicyTemplatePresets.ALL.size)
-        assertNotNull(PolicyTemplatePresets.find("builtin_force_message"))
+        val forceMessage = requireNotNull(PolicyTemplatePresets.find("builtin_force_message"))
+        assertEquals(
+            setOf(
+                PolicyFlag.FORCE_FREEZE,
+                PolicyFlag.BLOCK_THAW,
+                PolicyFlag.FORBID_SYNC,
+                PolicyFlag.MESSAGE,
+            ),
+            forceMessage.flags,
+        )
         assertNotNull(PolicyTemplatePresets.find("builtin_download"))
         assertEquals(
             setOf(PolicyFlag.DOWNLOAD_PROTECT),

@@ -348,6 +348,35 @@ class GateDecisionTest {
             ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW),
             GateDecision.decideThaw(ctx, "mipush", blockOnlyPrefs),
         )
+
+        // 强冻消息唤醒（FORCE_FREEZE + BLOCK_THAW + FORBID_SYNC + MESSAGE）：
+        // 压制后台服务与同步 Binder，同时保留 mipush / alarm / packet 消息与来电通道。
+        val forceMsgPrefs = PrefsSnapshot(
+            forceFreezeSet = setOf("com.example.app"),
+            blockThawSet = setOf("com.example.app"),
+            forbidSyncBinderSet = setOf("com.example.app"),
+            messageAppSet = setOf("com.example.app"),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "mipush", forceMsgPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "alarm", forceMsgPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY),
+            GateDecision.decideThaw(ctx, "PACKET", forceMsgPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW),
+            GateDecision.decideThaw(ctx, "execute_service", forceMsgPrefs),
+        )
+        assertEquals(
+            ThawGateVerdict.Intercept(InterceptRule.FORBID_SYNC_BINDER),
+            GateDecision.decideThaw(ctx, "sync_binder0", forceMsgPrefs),
+        )
     }
 
     @Test
@@ -398,7 +427,7 @@ class GateDecisionTest {
             ),
         )
         assertEquals(
-            BroadcastGateVerdict.DelegateToRom,
+            BroadcastGateVerdict.AllowExempt,
             GateDecision.decideBroadcastAllow(
                 AppGateContext(10152, "com.example.blocked", isUidFrozen = { true }),
                 prefs,

@@ -261,6 +261,10 @@ internal object GateDecision {
         if (!ctx.isUidFrozen()) {
             return ThawGateVerdict.Allow(ThawAllowReason.NOT_FROZEN)
         }
+        val isActiveMessageApp = !AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid) &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid)
+        val normReason = FreezeReasonClassifier.normalizeReason(reason)
+        val allowedForActiveMessage = isActiveMessageApp && (normReason == "mipush" || normReason == "alarm")
         val rule = when {
             "com.tencent.mobileqq" in pkgs && reason.trim().equals("broadcast", ignoreCase = true) ->
                 InterceptRule.HARD_RULE
@@ -275,6 +279,7 @@ internal object GateDecision {
             prefs.disableScreenOnThaw && FreezeReasonClassifier.isScreenOnThawReason(reason) ->
                 InterceptRule.NO_SCREEN_ON_THAW
             AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) &&
+                !allowedForActiveMessage &&
                 !FreezeReasonClassifier.isAllowedThawReason(reason) ->
                 InterceptRule.BLOCK_THAW
             else -> null
@@ -301,9 +306,9 @@ internal object GateDecision {
         if (thawVerdict is ThawGateVerdict.Intercept) {
             return BroadcastGateVerdict.Intercept(thawVerdict.rule)
         }
-        val suppressMessageExemption = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) ||
-            AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid)
+        val suppressMessageExemption = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, pkgs, ctx.uid)
         val suppressFgsExemption = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid) ||
+            AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) ||
             suppressMessageExemption
         val exempt = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid) ||
             ctx.serviceRoleProtection().blocksFreeze ||

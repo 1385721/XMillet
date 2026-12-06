@@ -18,7 +18,9 @@ import java.util.concurrent.ConcurrentHashMap
  * - MIUI 14 / HyperOS 1–2（A13–A14）为 `GreezeManagerService.nAddConcernedUid(int)`（`private static native`）；
  * - 统一通过 `declaredMethods` 探测并经由 API 102 `ModernInvokerCache.invokeOrigin` 调用；
  * - 撤销走 `clearMonitorNet(int)`；只做差分增删，记录常驻内存且无轮询；
- * - 仅同步活跃消息应用（排除已被 `ignoreNetworkWakeSet` / `blockThawSet` 压制的条目，且主/双开隔离）；
+ * - 仅同步活跃消息应用（排除已被 `ignoreNetworkWakeSet` 压制的条目，且主/双开隔离）；
+ * - 内核 `millet_pkg` 的 `uid_rec[256]` 为一次性消费（命中一次即 `cas` 摘除），因此在每次冻结成功后
+ *   经 [onUidsFrozen] 重新下发 `nAddConcernedUid(uid)`，确保 `XMillet` 主动冻结及任意链路冻结后都能收包唤醒；
  * - 热重载时先撤销旧一代注册的 UID 再清本地记录，避免原生侧残留旧名单。
  */
 object MessageAppNetworkWake {
@@ -28,6 +30,8 @@ object MessageAppNetworkWake {
     private const val METHOD_CLEAR = "clearMonitorNet"
     private const val MAX_TRACKED_UIDS = 256
     private const val ERROR_LOG_THROTTLE_MS = 60_000L
+    internal const val REARM_COOLDOWN_MS = 300L
+    private val REARM_TOKEN = Any()
 
     private data class ResolvedMethod(
         val method: Method,
@@ -37,15 +41,13 @@ object MessageAppNetworkWake {
     private data class ActiveUidCache(
         val messageAppSet: Set<String>,
         val ignoreNetworkWakeSet: Set<String>,
-        val blockThawSet: Set<String>,
         val freezeDualApp: Boolean,
         val uids: Set<Int>,
     ) {
         fun matches(prefs: PrefsSnapshot): Boolean =
             freezeDualApp == prefs.freezeDualApp &&
                 messageAppSet == prefs.messageAppSet &&
-                ignoreNetworkWakeSet == prefs.ignoreNetworkWakeSet &&
-                blockThawSet == prefs.blockThawSet
+                ignoreNetworkWakeSet == prefs.ignoreNetworkWakeSet
     }
 
     @Volatile
@@ -70,10 +72,88 @@ object MessageAppNetworkWake {
     private var lastErrorLogAt: Long = 0L
 
     private val concernedUids = ConcurrentHashMap<Int, Boolean>()
+    private val lastRearmAt = ConcurrentHashMap<Int, Long>()
 
     fun syncAsync() {
         if (hotReloading) return
         BackgroundMemoryExecutor.post { syncNow() }
+    }
+
+    /**
+     * 冻结成功后重装内核网络唤醒关注表。
+     *
+     * 内核 `millet_pkg` 的 `uid_rec[256]` 在命中首个入站 TCP 包后即被一次性摘除，
+     * 且 `ForceFreezeBridge` 直接调用 `freezeUids` 会绕过 `ActionExecute#setPkgData`。
+     * 在冻结完成后对命中的活跃消息应用 UID 重新调用 `nAddConcernedUid(uid)`（带 300ms 短窗口去重），
+     * 避免同一次冻结经 `S18 -> S6 -> ForceFreezeBridge` 重复下发，同时保证每次重新冻结后恢复收包唤醒。
+     */
+    fun onUidsFrozen(uids: Collection<Int>) {
+        if (hotReloading || uids.isEmpty() || !SystemState.isGreezeReady) return
+        val prefs = PrefReader.systemPrefs
+        if (prefs.messageAppSet.isEmpty()) return
+        val activeUids = getCachedActiveMessageAppUids(prefs)
+        if (activeUids.isEmpty()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val targets = selectRearmCandidates(uids, activeUids, now, lastRearmAt)
+        if (targets.isEmpty()) return
+        BackgroundMemoryExecutor.post(REARM_TOKEN) {
+            rearmNow(targets)
+        }
+    }
+
+    private fun rearmNow(targets: List<Int>) {
+        if (hotReloading || targets.isEmpty()) return
+        val greeze = SystemState.greezeService ?: return
+        if (!SystemState.isGreezeReady) return
+        val addTarget = resolveAddMethod(greeze) ?: return
+        val prefs = PrefReader.systemPrefs
+        val activeUids = getCachedActiveMessageAppUids(prefs)
+        if (activeUids.isEmpty()) return
+
+        var rearmed = 0
+        for (uid in targets) {
+            if (uid !in activeUids) continue
+            if (callAdd(addTarget, greeze, uid)) {
+                concernedUids[uid] = true
+                rearmed += 1
+            }
+        }
+        if (prefs.isLog && rearmed > 0) {
+            Logger.info("冻结后重装消息应用网络唤醒关注 UID: 数量=$rearmed, uids=$targets")
+        }
+    }
+
+    internal fun selectRearmCandidates(
+        uids: Collection<Int>,
+        activeUids: Set<Int>,
+        nowMs: Long,
+        lastRearmMap: MutableMap<Int, Long>,
+        cooldownMs: Long = REARM_COOLDOWN_MS,
+        maxEntries: Int = MAX_TRACKED_UIDS,
+    ): List<Int> {
+        if (uids.isEmpty() || activeUids.isEmpty()) return emptyList()
+        var result: ArrayList<Int>? = null
+        for (uid in uids) {
+            if (uid !in activeUids) continue
+            val prev = lastRearmMap[uid]
+            if (prev != null && nowMs - prev in 0 until cooldownMs) continue
+            if (lastRearmMap.size >= maxEntries && !lastRearmMap.containsKey(uid)) {
+                val it = lastRearmMap.entries.iterator()
+                while (it.hasNext()) {
+                    val entry = it.next()
+                    if (nowMs - entry.value !in 0 until cooldownMs) {
+                        it.remove()
+                    }
+                }
+                if (lastRearmMap.size >= maxEntries) {
+                    lastRearmMap.clear()
+                }
+            }
+            lastRearmMap[uid] = nowMs
+            val list = result ?: ArrayList<Int>(4).also { result = it }
+            list.add(uid)
+        }
+        return result ?: emptyList()
     }
 
     /**
@@ -88,7 +168,6 @@ object MessageAppNetworkWake {
         activeUidCache = ActiveUidCache(
             messageAppSet = prefs.messageAppSet,
             ignoreNetworkWakeSet = prefs.ignoreNetworkWakeSet,
-            blockThawSet = prefs.blockThawSet,
             freezeDualApp = prefs.freezeDualApp,
             uids = desired,
         )
@@ -110,6 +189,7 @@ object MessageAppNetworkWake {
             if (uid in desired) continue
             callClear(greeze, uid)
             concernedUids.remove(uid)
+            lastRearmAt.remove(uid)
             removed += 1
         }
 
@@ -120,6 +200,10 @@ object MessageAppNetworkWake {
 
     fun onHotReloading() {
         hotReloading = true
+        try {
+            BackgroundMemoryExecutor.removeCallbacksAndMessages(REARM_TOKEN)
+        } catch (_: Throwable) {
+        }
         // 旧一代注册进原生 uid_rec 关注表的 UID 必须主动撤销，否则热重载后原生侧仍保留旧名单
         val greeze = SystemState.greezeService
         var revoked = 0
@@ -136,6 +220,7 @@ object MessageAppNetworkWake {
             Logger.info("热重载撤销网络唤醒关注 UID=$revoked")
         }
         concernedUids.clear()
+        lastRearmAt.clear()
         activeUidCache = null
         resolvedAdd = null
         addProbed = false
@@ -154,7 +239,6 @@ object MessageAppNetworkWake {
         activeUidCache = ActiveUidCache(
             messageAppSet = prefs.messageAppSet,
             ignoreNetworkWakeSet = prefs.ignoreNetworkWakeSet,
-            blockThawSet = prefs.blockThawSet,
             freezeDualApp = prefs.freezeDualApp,
             uids = resolved,
         )
@@ -162,7 +246,7 @@ object MessageAppNetworkWake {
     }
 
     /**
-     * 解析当前活跃消息应用（未被 `ignoreNetworkWakeSet` / `blockThawSet` 压制）的受管 UID 列表。
+     * 解析当前活跃消息应用（未被 `ignoreNetworkWakeSet` 压制）的受管 UID 列表。
      * 主用户条目仅映射到主用户 UID，`#999` 条目仅在 `freezeDualApp == true` 时映射到双开 UID。
      */
     internal fun resolveActiveMessageAppUids(prefs: PrefsSnapshot): List<Int> {
@@ -170,7 +254,7 @@ object MessageAppNetworkWake {
         val uids = LinkedHashSet<Int>()
         for (target in prefs.messageAppSet) {
             if (!AppUidUtils.validPolicyTarget(target)) continue
-            if (target in prefs.ignoreNetworkWakeSet || target in prefs.blockThawSet) continue
+            if (target in prefs.ignoreNetworkWakeSet) continue
             val (packageName, targetUser) = AppUidUtils.decodeQueryTarget(target)
             if (targetUser == AppUidUtils.DUAL_APP_USER_ID && !prefs.freezeDualApp) continue
             val token = Binder.clearCallingIdentity()

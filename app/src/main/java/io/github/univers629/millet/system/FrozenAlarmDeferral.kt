@@ -205,8 +205,9 @@ object FrozenAlarmDeferral {
             val packages = SystemState.resolvePackagesForUid(creatorUid, sourcePackage)
             val targetIsSystem = isSystemPackageCached(sourcePackage) ||
                 BuiltinProtect.FREEZE_EXEMPT_PACKAGES.contains(sourcePackage)
-            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, creatorUid)
-            val isActiveMessage = !suppressed &&
+            val inBlockThaw = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, creatorUid)
+            val inIgnoreNet = AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, creatorUid)
+            val isActiveMessage = !inIgnoreNet &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, creatorUid)
             val targetIsExempt = AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, creatorUid) ||
                 isActiveMessage ||
@@ -215,8 +216,7 @@ object FrozenAlarmDeferral {
                 ) ||
                 SystemState.isActiveLiveWallpaper(creatorUid, sourcePackage)
 
-            val inBlockThaw = suppressed
-            // 用户明确要求「禁止后台解冻」的应用在冻结期间全天候（含亮屏与充电）延后非闹钟 Alarm，
+            // 非消息应用开启「禁止后台解冻」后在冻结期间全天候（含亮屏与充电）延后非闹钟 Alarm，
             // 仅在应用被实际解冻时交还回放；「强制冻结」应用在息屏未充电时同样延后单次 Alarm。
             val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(
                 prefs.forceFreezeSet, packages, creatorUid,
@@ -235,7 +235,7 @@ object FrozenAlarmDeferral {
                 repeatIntervalMs = repeatInterval,
                 isRapidSelfRearm = isKnownSelfRearm,
                 deferSingleShot = deferSingleShot,
-                alwaysDeferWhenFrozen = inBlockThaw,
+                alwaysDeferWhenFrozen = inBlockThaw && !isActiveMessage,
             )
             if (!shouldDefer) {
                 rearmHistory.recordDelivery(key, nowElapsed)

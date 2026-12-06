@@ -374,6 +374,7 @@ object FreezeGateHooks {
             if (SystemState.isGreezeReady && accepted.isNotEmpty()) {
                 OomRetentionController.onUidsFrozen(accepted)
                 PostFreezeCompactor.onUidsFrozen(accepted)
+                MessageAppNetworkWake.onUidsFrozen(accepted)
             }
 
             val needLog = prefs.isLog || prefs.simplifyLog
@@ -522,6 +523,7 @@ object FreezeGateHooks {
             if (accepted.isNotEmpty()) {
                 OomRetentionController.onUidsFrozen(accepted)
                 PostFreezeCompactor.onUidsFrozen(accepted)
+                MessageAppNetworkWake.onUidsFrozen(accepted)
             }
             val prefs = PrefReader.systemPrefs
             if (!prefs.freezeStats) return@HookSpec
@@ -890,6 +892,7 @@ object FreezeGateHooks {
                 }
                 if (uidsForMaintenance.isNotEmpty()) {
                     OomRetentionController.onUidsFrozen(uidsForMaintenance)
+                    MessageAppNetworkWake.onUidsFrozen(uidsForMaintenance)
                 }
                 PostFreezeCompactor.onPidsFrozen(frozenPids)
             }

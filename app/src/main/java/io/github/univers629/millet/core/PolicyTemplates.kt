@@ -342,8 +342,13 @@ object PolicyTemplatePresets {
         PolicyTemplate(
             id = "builtin_force_message",
             name = "强冻消息唤醒",
-            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.MESSAGE),
-            description = "后台强制推入墓碑并剥离常规豁免，仅在收到网络推送包时短暂解冻。适合钉钉、飞书、购物、银行等希望平时强冻但仍需接收消息的应用。",
+            flags = setOf(
+                PolicyFlag.FORCE_FREEZE,
+                PolicyFlag.BLOCK_THAW,
+                PolicyFlag.FORBID_SYNC,
+                PolicyFlag.MESSAGE,
+            ),
+            description = "离开前台快速冻结，压制同步 Binder、后台服务等非消息唤醒；保留深睡网络、长连接保活、内核网络包与官方推送唤醒，保障息屏与深睡下消息和来电秒冻秒解。",
             builtIn = true,
         ),
         PolicyTemplate(

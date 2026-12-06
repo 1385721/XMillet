@@ -19,7 +19,9 @@ enum class GateReason(
     DEFAULT_IME("default_ime", "当前默认输入法", blocksFreeze = true, recordsProtectStat = false),
     ACCESSIBILITY_SERVICE("accessibility", "已启用无障碍服务", blocksFreeze = true, recordsProtectStat = false),
     UNKNOWN_SERVICE_ROLES("unknown_service_roles", "服务角色未就绪保守保护", blocksFreeze = true, recordsProtectStat = false),
+    AUTOFILL_CREDENTIAL_SESSION("autofill_credential_session", "自动填充/通行密钥会话", blocksFreeze = true, recordsProtectStat = false),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
+    ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
 
@@ -72,6 +74,8 @@ internal class AppGateContext(
     private val hasForegroundService: () -> Boolean = { false },
     private val isActiveLiveWallpaper: () -> Boolean = { false },
     private val isActiveAutofillService: () -> Boolean = { false },
+    private val isInActiveAutofillOrCredentialSession: () -> Boolean = { false },
+    private val isActiveNetworkTransfer: () -> Boolean = { false },
     private val isForegroundBinderBound: () -> Boolean = { false },
     private val isWidgetApp: () -> Boolean = { false },
 ) {
@@ -89,6 +93,8 @@ internal class AppGateContext(
     private var cachedFgs: Boolean? = null
     private var cachedLiveWallpaper: Boolean? = null
     private var cachedAutofillService: Boolean? = null
+    private var cachedAutofillOrCredentialSession: Boolean? = null
+    private var cachedNetworkTransfer: Boolean? = null
     private var cachedForegroundBinder: Boolean? = null
     private var cachedWidgetApp: Boolean? = null
 
@@ -109,6 +115,13 @@ internal class AppGateContext(
 
     fun isActiveAutofillService(): Boolean =
         cachedAutofillService ?: isActiveAutofillService.invoke().also { cachedAutofillService = it }
+
+    fun isInActiveAutofillOrCredentialSession(): Boolean =
+        cachedAutofillOrCredentialSession
+            ?: isInActiveAutofillOrCredentialSession.invoke().also { cachedAutofillOrCredentialSession = it }
+
+    fun isActiveNetworkTransfer(): Boolean =
+        cachedNetworkTransfer ?: isActiveNetworkTransfer.invoke().also { cachedNetworkTransfer = it }
 
     fun isForegroundBinderBound(): Boolean =
         cachedForegroundBinder ?: isForegroundBinderBound.invoke().also { cachedForegroundBinder = it }
@@ -151,13 +164,24 @@ internal object GateDecision {
             ServiceRoleProtection.UNKNOWN -> return GateReason.UNKNOWN_SERVICE_ROLES
             ServiceRoleProtection.NONE -> Unit
         }
+        if (prefs.protectAutofillCredentialSession && ctx.isInActiveAutofillOrCredentialSession()) {
+            return GateReason.AUTOFILL_CREDENTIAL_SESSION
+        }
+        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (checkFgs &&
             ctx.uid >= 10000 &&
-            !AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid) &&
+            !inForceFreeze &&
             AppUidUtils.containsAnyPolicyTarget(prefs.notFreezeWhenHasFgsSet, pkgs, ctx.uid) &&
             ctx.hasForegroundService()
         ) {
             return GateReason.FOREGROUND_SERVICE
+        }
+        if (ctx.uid >= 10000 &&
+            !inForceFreeze &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.downloadProtectSet, pkgs, ctx.uid) &&
+            ctx.isActiveNetworkTransfer()
+        ) {
+            return GateReason.ACTIVE_NETWORK_TRANSFER
         }
         return GateReason.ALLOW_FREEZE
     }

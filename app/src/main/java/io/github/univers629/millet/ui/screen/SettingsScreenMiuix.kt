@@ -212,6 +212,7 @@ fun SettingsContent(
     val strictFrozenBroadcast = prefs.strictFrozenBroadcast
     val blockBgServiceWake = prefs.blockBgServiceWake
     val deferFrozenPeriodic = prefs.deferFrozenPeriodic
+    val protectAutofillCredentialSession = prefs.protectAutofillCredentialSession
     val isLog = prefs.isLog
     val simplifyLog = prefs.simplifyLog
     val enableDoze = prefs.enableDoze
@@ -387,10 +388,11 @@ fun SettingsContent(
                                     blockPowerSaveWhitelist,
                                     freezeDualApp,
                                     postFreezeCompact,
+                                    protectAutofillCredentialSession,
                                     strictFrozenBroadcast,
                                     blockBgServiceWake,
                                     deferFrozenPeriodic,
-                                ).count { it }}/9 项",
+                                ).count { it }}/10 项",
                                 icon = XMilletIcons.Snowflake,
                             ) {
                             SwitchPreference(
@@ -494,6 +496,24 @@ fun SettingsContent(
                             SwitchPreference(
                                 startAction = {
                                     Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "密码填充与通行密钥会话保护",
+                                summary = "自动填充（A13+）或通行密钥（A14+）会话期间临时解冻并防误冻密码管理器，结束后立即恢复",
+                                checked = protectAutofillCredentialSession,
+                                onCheckedChange = {
+                                    onSetBooleanPref(PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION, it)
+                                }
+                            )
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
                                         painter = rememberSymbolPainter(MiuixIcons.Symbol.Prohibit),
                                         contentDescription = null,
                                         modifier = Modifier.padding(end = 8.dp).size(24.dp),
@@ -501,7 +521,7 @@ fun SettingsContent(
                                     )
                                 },
                                 title = "严格过滤冻结广播",
-                                summary = "跳过机械静态广播与消息应用普通动态广播，保留官方推送、网络恢复和前台交互",
+                                summary = "收窄冻结消息应用的动态广播豁免（A13+）并跳过被动静态广播（A14+），保留官方推送、网络恢复和前台交互",
                                 checked = strictFrozenBroadcast,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.STRICT_FROZEN_BROADCAST, it) },
                             )

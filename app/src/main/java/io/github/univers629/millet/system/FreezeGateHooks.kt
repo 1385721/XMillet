@@ -230,6 +230,12 @@ object FreezeGateHooks {
             isActiveAutofillService = {
                 allPackages.any { ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, it, uid) }
             },
+            isInActiveAutofillOrCredentialSession = {
+                AutofillCredentialShield.isUidInActiveSession(uid, allPackages)
+            },
+            isActiveNetworkTransfer = {
+                OnDemandDownloadShield.isActivelyTransferring(uid)
+            },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
             isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
         )
@@ -484,12 +490,23 @@ object FreezeGateHooks {
                     param.blockSafely()
                 }
                 GateReason.UNKNOWN_SERVICE_ROLES -> param.blockSafely()
+                GateReason.AUTOFILL_CREDENTIAL_SESSION -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}正处于自动填充/通行密钥会话，免予冻结")
+                    param.blockSafely()
+                }
                 GateReason.FOREGROUND_SERVICE -> {
                     if (prefs.freezeStats && uid >= 10000) {
                         FreezeStatsRecorder.recordProtect(uid, reason, pkg)
                     }
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}具有前台服务,禁止冻结")
                     Logger.logEvent(Logger.Level.INFO, "FAH判断具有前台服务阻断冻结", pkg, uid, reason)
+                    param.blockSafely()
+                }
+                GateReason.ACTIVE_NETWORK_TRANSFER -> {
+                    if (prefs.freezeStats && uid >= 10000) {
+                        FreezeStatsRecorder.recordProtect(uid, reason, pkg)
+                    }
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}处于活跃下载传输中,暂缓冻结")
                     param.blockSafely()
                 }
                 GateReason.ALLOW_FREEZE -> Unit

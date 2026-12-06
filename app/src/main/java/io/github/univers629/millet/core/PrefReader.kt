@@ -142,6 +142,15 @@ object PrefReader {
                     updated
                 )
             }
+            if (changedKey == PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION ||
+                prev.protectAutofillCredentialSession != updated.protectAutofillCredentialSession
+            ) {
+                dispatchSystemReloadCallback(
+                    PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
+                    PrefGroup.MILLET_FLAGS,
+                    updated
+                )
+            }
         }
         if (group == null || group == PrefGroup.DOZE_FLAGS) {
             if (changedKey == PrefsKeys.ENABLE_DOZE || prev.enableDoze != updated.enableDoze) {
@@ -317,7 +326,11 @@ object PrefReader {
                 postFreezeCompact = getBooleanOrDefault(raw, PrefsKeys.POST_FREEZE_COMPACT),
                 strictFrozenBroadcast = getBooleanOrDefault(raw, PrefsKeys.STRICT_FROZEN_BROADCAST),
                 blockBgServiceWake = getBooleanOrDefault(raw, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
-                deferFrozenPeriodic = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_PERIODIC)
+                deferFrozenPeriodic = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_PERIODIC),
+                protectAutofillCredentialSession = getBooleanOrDefault(
+                    raw,
+                    PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION
+                )
             )
 
             PrefGroup.DOZE_FLAGS -> base.copy(
@@ -337,6 +350,7 @@ object PrefReader {
                     notFreezeWhenHasFgsSet = getStringSetOrDefault(raw, PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
                     ignoreNetworkWakeSet = getStringSetOrDefault(raw, PrefsKeys.IGNORE_NETWORK_WAKE_SET),
                     oomProtectSet = getStringSetOrDefault(raw, PrefsKeys.OOM_PROTECT_SET),
+                    downloadProtectSet = getStringSetOrDefault(raw, PrefsKeys.DOWNLOAD_PROTECT_SET),
                 )
             ).snapshot
 
@@ -504,6 +518,7 @@ object PrefReader {
         strictFrozenBroadcast = readUiBoolean(prefs, PrefsKeys.STRICT_FROZEN_BROADCAST),
         blockBgServiceWake = readUiBoolean(prefs, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
         deferFrozenPeriodic = readUiBoolean(prefs, PrefsKeys.DEFER_FROZEN_PERIODIC),
+        protectAutofillCredentialSession = readUiBoolean(prefs, PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION),
         dozeLog = readUiBoolean(prefs, PrefsKeys.DOZE_LOG),
         enableDoze = readUiBoolean(prefs, PrefsKeys.ENABLE_DOZE),
         skipStateCheck = readUiBoolean(prefs, PrefsKeys.SKIP_STATE_CHECK),
@@ -516,6 +531,7 @@ object PrefReader {
         notFreezeWhenHasFgsSet = readUiStringSet(prefs, PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
         ignoreNetworkWakeSet = readUiStringSet(prefs, PrefsKeys.IGNORE_NETWORK_WAKE_SET),
         oomProtectSet = readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET),
+        downloadProtectSet = readUiStringSet(prefs, PrefsKeys.DOWNLOAD_PROTECT_SET),
         logType = prefs.getString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE) ?: PrefsDefaults.LOG_TYPE,
         logLevel = prefs.getString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL) ?: PrefsDefaults.LOG_LEVEL,
     )

@@ -150,14 +150,25 @@ object SystemState {
 
     // ==================== 1. GreezeManagerService 反射方法封装 ====================
 
+    @Volatile
+    private var isUidFrozenMethod: java.lang.reflect.Method? = null
+
     /**
      * 查询指定 uid 当前是否处于冻结态。
      * 真机声明：`com.miui.server.greeze.GreezeManagerService#isUidFrozen(int) : boolean`
+     * 热路径优先走 LibXposed API 102 `Invoker.Type.ORIGIN` 缓存调用器。
      */
     fun isUidFrozen(uid: Int): Boolean {
         val service = greezeService ?: return false
         return try {
-            (XReflect.callMethod(service, "isUidFrozen", uid) as? Boolean) ?: false
+            val cached = isUidFrozenMethod
+            val method = if (cached != null && cached.declaringClass.isInstance(service)) {
+                cached
+            } else {
+                XReflect.findMethodExact(service.javaClass, "isUidFrozen", Int::class.javaPrimitiveType!!)
+                    .also { isUidFrozenMethod = it }
+            }
+            (io.github.univers629.millet.core.ModernInvokerCache.invokeOrigin(method, service, uid) as? Boolean) ?: false
         } catch (t: Throwable) {
             Logger.error("call isUidFrozen($uid) failed", t)
             false
@@ -1635,6 +1646,7 @@ object SystemState {
         widgetBoundCache.clear()
         appLabelCache.clear()
         processCacheByName.clear()
+        isUidFrozenMethod = null
         pidFreezeLock.lock()
         try {
             uidPidFreezeTable.clear()

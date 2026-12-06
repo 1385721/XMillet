@@ -186,6 +186,24 @@ class PolicyRepository(
         _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
     }
 
+    /**
+     * 设置单应用实例是否启用「按需下载网速防误冻」。
+     */
+    fun setDownloadProtect(
+        packageName: String,
+        uid: Int,
+        enabled: Boolean,
+    ) {
+        val target = AppUidUtils.encodeQueryTarget(packageName, uid)
+        if (!AppUidUtils.validPolicyTarget(target)) return
+        val current = PrefReader.readUiStringSet(prefs, PrefsKeys.DOWNLOAD_PROTECT_SET)
+        val updated = LinkedHashSet(current)
+        val changed = if (enabled) updated.add(target) else updated.remove(target)
+        if (!changed) return
+        writer.putStringSets(mapOf(PrefsKeys.DOWNLOAD_PROTECT_SET to updated), PrefsKeys.DOWNLOAD_PROTECT_SET)
+        _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
+    }
+
     fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate? {
         val saved = writer.saveCustomTemplate(id, name, flags)
         if (saved != null) {

@@ -710,6 +710,7 @@ class RuntimeAndAppsRepository(
                     pkg,
                     uid,
                 ),
+                inDownloadProtectSet = AppUidUtils.containsPolicyTarget(prefs.downloadProtectSet, pkg, uid),
             )
         }
 

@@ -90,6 +90,7 @@ import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
 import top.yukonga.miuix.kmp.icon.symbol.Blocklist
 import top.yukonga.miuix.kmp.icon.symbol.ControlCenter
 import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
+import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
 import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
@@ -140,6 +141,7 @@ fun AppProfileRoute(
         onSetWhiteList = vm::setWhiteList,
         onSetMessageApp = vm::setMessageApp,
         onSetNotFreezeWhenHasFgs = vm::setNotFreezeWhenHasFgs,
+        onSetDownloadProtect = vm::setDownloadProtect,
         onSetOomProtectLevel = vm::setOomProtectLevel,
         onSetForceFreeze = vm::setForceFreeze,
         onSetBlockThaw = vm::setBlockThaw,
@@ -157,6 +159,7 @@ fun AppProfileContent(
     onSetWhiteList: (Boolean) -> Unit,
     onSetMessageApp: (Boolean) -> Unit,
     onSetNotFreezeWhenHasFgs: (Boolean) -> Unit,
+    onSetDownloadProtect: (Boolean) -> Unit = {},
     onSetOomProtectLevel: (OomProtectLevel) -> Unit = {},
     onSetForceFreeze: (Boolean) -> Unit,
     onSetBlockThaw: (Boolean) -> Unit,
@@ -675,6 +678,27 @@ fun AppProfileContent(
                             summary = "当 Aurogon 检测到活跃 ForegroundService 时阻止冻结（与免冻结白名单、强制冻结互斥）",
                             checked = inNotFreezeFgs,
                             onCheckedChange = onSetNotFreezeWhenHasFgs
+                        )
+                        val downloadProtectSummary = when {
+                            inWhite -> "当前已加入免冻结白名单，无需重复开启"
+                            inForceFreeze -> "当前已开启强制冻结，下载防误冻不会阻止强冻"
+                            else -> "仅在准备冻结时按需采样双向网速（零轮询），超过 100 KB/s 时暂缓冻结，避免网盘/浏览器/游戏更新断流"
+                        }
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Download),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "按需下载网速防误冻",
+                            summary = downloadProtectSummary,
+                            checked = uiState.inDownloadProtect,
+                            onCheckedChange = onSetDownloadProtect
                         )
                         val oomLevel = uiState.oomProtectLevel
                         val oomSummary = when {

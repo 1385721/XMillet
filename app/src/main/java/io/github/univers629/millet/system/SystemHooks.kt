@@ -83,12 +83,16 @@ object SystemHooks {
                         FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                         FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                     }
+                    if (changedKey == PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION) {
+                        AutofillCredentialShield.onEnabledChanged(snapshot.protectAutofillCredentialSession)
+                    }
                     if (changedKey == "*") {
                         SystemState.syncDualAppSupportToAurogon(snapshot.freezeDualApp)
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
                         PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
                         FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                         FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
+                        AutofillCredentialShield.onEnabledChanged(snapshot.protectAutofillCredentialSession)
                     }
                 }
 
@@ -190,6 +194,10 @@ object SystemHooks {
         FrozenAlarmDeferral.buildS52AlarmSetImplHook(),
         FrozenJobAndSyncDeferral.buildS53JobReadyHook(),
         FrozenJobAndSyncDeferral.buildS54JobCompletedHook(),
+        AutofillCredentialShield.buildS57AutofillStartHook(),
+        AutofillCredentialShield.buildS58AutofillEndHook(),
+        AutofillCredentialShield.buildS59CredentialStartHook(),
+        AutofillCredentialShield.buildS60CredentialEndHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -277,9 +285,13 @@ object SystemHooks {
         try { FrozenAlarmDeferral.onHotReloading() } catch (_: Throwable) {}
         try { FrozenJobAndSyncDeferral.onHotReloading() } catch (_: Throwable) {}
         try { MessageAppNetworkWake.onHotReloading() } catch (_: Throwable) {}
+        try { FrozenSocketRetention.onHotReloading() } catch (_: Throwable) {}
         try { MessageAppWakeWindow.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
+        try { OnDemandDownloadShield.onHotReloading() } catch (_: Throwable) {}
+        try { AutofillCredentialShield.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
+        try { io.github.univers629.millet.core.ModernInvokerCache.clear() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         try { SystemState.onHotReloading() } catch (_: Throwable) {}
         BroadcastAndDozeHooks.onStandbyExitedListener = null

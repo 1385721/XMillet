@@ -52,10 +52,12 @@ object PrefsSchema {
         val (cleanSets, setsModified) = PolicyRules.sanitizePolicySets(rawSets)
         val cleanOomProtect = OomRetentionPolicy.sanitizeEntries(raw.oomProtectSet)
         val oomModified = cleanOomProtect != raw.oomProtectSet
+        val cleanDownloadProtect = raw.downloadProtectSet.filterTo(LinkedHashSet()) { AppUidUtils.validPolicyTarget(it) }
+        val downloadModified = cleanDownloadProtect != raw.downloadProtectSet
         val cleanLogType = normalizeLogType(raw.logType)
         val cleanLogLevel = normalizeLogLevel(raw.logLevel)
         val logModified = cleanLogType != raw.logType || cleanLogLevel != raw.logLevel
-        if (!setsModified && !oomModified && !logModified) {
+        if (!setsModified && !oomModified && !downloadModified && !logModified) {
             return SanitizeResult(raw, modified = false)
         }
         val cleaned = raw.copy(
@@ -67,6 +69,7 @@ object PrefsSchema {
             notFreezeWhenHasFgsSet = cleanSets.getValue(PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET),
             ignoreNetworkWakeSet = cleanSets.getValue(PrefsKeys.IGNORE_NETWORK_WAKE_SET),
             oomProtectSet = cleanOomProtect,
+            downloadProtectSet = cleanDownloadProtect,
             logType = cleanLogType,
             logLevel = cleanLogLevel,
         )

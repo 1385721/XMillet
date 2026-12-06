@@ -11,8 +11,10 @@ import io.github.univers629.millet.core.FrozenAlarmPolicy
 import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.ModernInvokerCache
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.XReflect
+import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -54,6 +56,9 @@ object FrozenAlarmDeferral {
     private var alarmServiceInstance: Any? = null
 
     @Volatile
+    private var deliverLockedMethod: Method? = null
+
+    @Volatile
     private var hotReloading: Boolean = false
 
     private val replayingOnThread = ThreadLocal<Boolean>()
@@ -73,6 +78,7 @@ object FrozenAlarmDeferral {
         systemPackageCache.clear()
         deferLogAt.clear()
         alarmServiceInstance = null
+        deliverLockedMethod = null
     }
 
     fun onEnabledChanged(enabled: Boolean) {
@@ -140,6 +146,9 @@ object FrozenAlarmDeferral {
         successLog = "冻结态 Alarm 延后钩子注册成功",
         before = { param ->
             if (hotReloading || replayingOnThread.get() == true) return@HookSpec
+            if (deliverLockedMethod == null) {
+                deliverLockedMethod = param.method as? Method
+            }
             val prefs = PrefReader.systemPrefs
             if (!prefs.deferFrozenPeriodic || !SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec
@@ -372,12 +381,21 @@ object FrozenAlarmDeferral {
             val mLock = service?.let { readObjectField(it, "mLock") }
             try {
                 replayingOnThread.set(true)
+                val deliverMethod = deliverLockedMethod
                 if (mLock != null) {
                     synchronized(mLock) {
-                        XReflect.callMethod(entry.deliveryTracker, "deliverLocked", entry.alarm, nowElapsed)
+                        if (deliverMethod != null) {
+                            ModernInvokerCache.invokeOrigin(deliverMethod, entry.deliveryTracker, entry.alarm, nowElapsed)
+                        } else {
+                            XReflect.callMethod(entry.deliveryTracker, "deliverLocked", entry.alarm, nowElapsed)
+                        }
                     }
                 } else {
-                    XReflect.callMethod(entry.deliveryTracker, "deliverLocked", entry.alarm, nowElapsed)
+                    if (deliverMethod != null) {
+                        ModernInvokerCache.invokeOrigin(deliverMethod, entry.deliveryTracker, entry.alarm, nowElapsed)
+                    } else {
+                        XReflect.callMethod(entry.deliveryTracker, "deliverLocked", entry.alarm, nowElapsed)
+                    }
                 }
                 replayed++
             } catch (t: Throwable) {

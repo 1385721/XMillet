@@ -144,6 +144,7 @@ data class AppProfileUiState(
     val inNotFreezeFgs: Boolean = false,
     val inIgnoreNetworkWake: Boolean = false,
     val oomProtectLevel: OomProtectLevel = OomProtectLevel.OFF,
+    val inDownloadProtect: Boolean = false,
     val postFreezeCompactEnabled: Boolean = false,
     val appProcesses: List<RootHelper.ProcessRawEntry> = emptyList(),
     val isScanningProcesses: Boolean = false,
@@ -327,6 +328,10 @@ class AppProfileViewModel(
         policyRepo.setOomProtectLevel(packageName, uid, level)
     }
 
+    fun setDownloadProtect(enabled: Boolean) {
+        policyRepo.setDownloadProtect(packageName, uid, enabled)
+    }
+
     fun setForceFreeze(checked: Boolean) {
         policyRepo.toggleAppPolicy(packageName, uid, PolicyFlag.FORCE_FREEZE, checked)
     }
@@ -433,6 +438,7 @@ class AppProfileViewModel(
             oomProtectLevel = OomProtectLevel.fromAdj(
                 OomRetentionPolicy.resolveTargetAdj(prefs.oomProtectMap, packageName, uid)
             ),
+            inDownloadProtect = AppUidUtils.containsPolicyTarget(prefs.downloadProtectSet, packageName, uid),
             postFreezeCompactEnabled = prefs.postFreezeCompact,
             appProcesses = local.appProcesses,
             isScanningProcesses = local.isScanningProcesses,

@@ -59,6 +59,9 @@ object PrefsKeys {
      */
     const val DEFER_FROZEN_PERIODIC = "deferFrozenPeriodic"
 
+    /** 自动填充（Autofill）与通行密钥（Passkey / CredentialManager）会话期间自动解冻并短时防误冻。 */
+    const val PROTECT_AUTOFILL_CREDENTIAL_SESSION = "protectAutofillCredentialSession"
+
     // 2. 应用策略目标集合：主用户包名或双开包名#999
     const val WHITE_APP_SET = "whiteAppSet"
     const val MESSAGE_APP_SET = "messageAppSet"
@@ -77,6 +80,11 @@ object PrefsKeys {
      * 冻结态后台 OOM 优先级留存映射集合，条目格式 `<policyTarget>=<adj>`（如 `com.tencent.mm=500`）。
      */
     const val OOM_PROTECT_SET = "oomProtectSet"
+
+    /**
+     * 按需下载网速防误冻集合：冻结闸门触发时仅对名单内应用按需采样双向吞吐，活跃下载期间暂缓冻结。
+     */
+    const val DOWNLOAD_PROTECT_SET = "downloadProtectSet"
 
     // 3. 两个 String 日志配置项
     const val LOG_TYPE = "logType"
@@ -107,6 +115,7 @@ object PrefsKeys {
         STRICT_FROZEN_BROADCAST,
         BLOCK_BG_SERVICE_WAKE,
         DEFER_FROZEN_PERIODIC,
+        PROTECT_AUTOFILL_CREDENTIAL_SESSION,
         WHITE_APP_SET,
         MESSAGE_APP_SET,
         FORCE_FREEZE_SET,
@@ -115,6 +124,7 @@ object PrefsKeys {
         NOT_FREEZE_WHEN_HAS_FGS_SET,
         IGNORE_NETWORK_WAKE_SET,
         OOM_PROTECT_SET,
+        DOWNLOAD_PROTECT_SET,
         LOG_TYPE,
         LOG_LEVEL
     )
@@ -145,6 +155,7 @@ object PrefsDefaults {
     const val STRICT_FROZEN_BROADCAST = false
     const val BLOCK_BG_SERVICE_WAKE = false
     const val DEFER_FROZEN_PERIODIC = false
+    const val PROTECT_AUTOFILL_CREDENTIAL_SESSION = true
 
     // Set<String> 默认值（保持 LinkedHashSet 顺序语义）
     val WHITE_APP_SET: Set<String> = emptySet()
@@ -155,6 +166,7 @@ object PrefsDefaults {
     val NOT_FREEZE_WHEN_HAS_FGS_SET: Set<String> = emptySet()
     val IGNORE_NETWORK_WAKE_SET: Set<String> = emptySet()
     val OOM_PROTECT_SET: Set<String> = emptySet()
+    val DOWNLOAD_PROTECT_SET: Set<String> = emptySet()
 
     // String 默认值
     const val LOG_TYPE = "xposed"
@@ -184,6 +196,7 @@ object PrefsDefaults {
         PrefsKeys.STRICT_FROZEN_BROADCAST -> STRICT_FROZEN_BROADCAST
         PrefsKeys.BLOCK_BG_SERVICE_WAKE -> BLOCK_BG_SERVICE_WAKE
         PrefsKeys.DEFER_FROZEN_PERIODIC -> DEFER_FROZEN_PERIODIC
+        PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION -> PROTECT_AUTOFILL_CREDENTIAL_SESSION
         else -> false
     }
 
@@ -219,6 +232,7 @@ enum class PrefGroup(val keys: Set<String>) {
             PrefsKeys.STRICT_FROZEN_BROADCAST,
             PrefsKeys.BLOCK_BG_SERVICE_WAKE,
             PrefsKeys.DEFER_FROZEN_PERIODIC,
+            PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
 
         )
     ),
@@ -239,7 +253,8 @@ enum class PrefGroup(val keys: Set<String>) {
             PrefsKeys.FORBID_SYNC_BINDER_SET,
             PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET,
             PrefsKeys.IGNORE_NETWORK_WAKE_SET,
-            PrefsKeys.OOM_PROTECT_SET
+            PrefsKeys.OOM_PROTECT_SET,
+            PrefsKeys.DOWNLOAD_PROTECT_SET
         )
     ),
     LOG_CONFIG(
@@ -277,6 +292,7 @@ data class PrefsSnapshot(
     val strictFrozenBroadcast: Boolean = PrefsDefaults.STRICT_FROZEN_BROADCAST,
     val blockBgServiceWake: Boolean = PrefsDefaults.BLOCK_BG_SERVICE_WAKE,
     val deferFrozenPeriodic: Boolean = PrefsDefaults.DEFER_FROZEN_PERIODIC,
+    val protectAutofillCredentialSession: Boolean = PrefsDefaults.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
 
     // 4 个 Doze 布尔开关
     val dozeLog: Boolean = PrefsDefaults.DOZE_LOG,
@@ -293,6 +309,7 @@ data class PrefsSnapshot(
     val notFreezeWhenHasFgsSet: Set<String> = PrefsDefaults.NOT_FREEZE_WHEN_HAS_FGS_SET,
     val ignoreNetworkWakeSet: Set<String> = PrefsDefaults.IGNORE_NETWORK_WAKE_SET,
     val oomProtectSet: Set<String> = PrefsDefaults.OOM_PROTECT_SET,
+    val downloadProtectSet: Set<String> = PrefsDefaults.DOWNLOAD_PROTECT_SET,
 
     // 2 个日志属性
     val logType: String = PrefsDefaults.LOG_TYPE,

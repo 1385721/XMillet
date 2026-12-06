@@ -545,13 +545,23 @@ object BroadcastAndDozeHooks {
                 ?: return@HookSpec param.invokeOriginal()
 
             val prefs = PrefReader.systemPrefs
-            if (HookDecisions.isFrozenBroadcastExempt(
-                    packageName = procState.packageName,
-                    uid = procState.uid,
-                    isSystemApp = procState.isSystemApp,
-                    prefs = prefs,
+            if (procState.isSystemApp ||
+                ActiveImeTracker.isProtectedSystemServiceApp(
+                    SystemState.systemContext, procState.packageName, prefs, procState.uid,
                 )
             ) {
+                return@HookSpec param.invokeOriginal()
+            }
+            val packages = SystemState.resolvePackagesForUid(procState.uid, procState.packageName)
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, procState.uid)) {
+                return@HookSpec param.invokeOriginal()
+            }
+
+            val suppressed = AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, procState.uid) ||
+                AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
+            val isActiveMessageApp = !suppressed &&
+                AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
+            if (isActiveMessageApp && !prefs.strictFrozenBroadcast) {
                 return@HookSpec param.invokeOriginal()
             }
 
@@ -559,12 +569,30 @@ object BroadcastAndDozeHooks {
             var clearedReceiverApp = false
             try {
                 if (SystemState.greezeService != null && SystemState.isUidFrozen(procState.uid)) {
-                    val action = extractBroadcastAction(broadcastRecord)
-                    if (HookDecisions.shouldSkipFrozenBroadcast(action)) {
+                    val meta = extractBroadcastMeta(broadcastRecord)
+                    val shouldSkip = if (isActiveMessageApp) {
+                        BroadcastGovernancePolicy.shouldSkipFrozenMessageDynamicBroadcast(
+                            strictEnabled = true,
+                            action = meta.action,
+                            callerUid = meta.callingUid,
+                            targetUid = procState.uid,
+                            callerPackage = meta.callerPackage,
+                            callerIsForeground = isBroadcastCallerForeground(meta.callingUid, meta.callerPackage),
+                        )
+                    } else {
+                        HookDecisions.shouldSkipFrozenBroadcast(meta.action) &&
+                            !(prefs.strictFrozenBroadcast &&
+                                (meta.callerPackage == "com.android.systemui" ||
+                                    BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage)))
+                    }
+                    if (shouldSkip) {
                         XReflect.setObjectField(receiverList, "app", null)
                         clearedReceiverApp = true
                         if (prefs.isLog) {
-                            Logger.info("屏蔽进程[${procState.processName}]冻结时收到的广播[${action ?: "unknown"}]")
+                            logSkippedBroadcastThrottled(
+                                "s10:${procState.processName}",
+                                "屏蔽进程[${procState.processName}]冻结时收到的广播[${meta.action ?: "unknown"}]（60 秒内同进程不再重复记录）"
+                            )
                         }
                     }
                 }

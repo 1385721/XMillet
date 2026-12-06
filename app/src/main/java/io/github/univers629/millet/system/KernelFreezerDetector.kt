@@ -15,7 +15,14 @@ object KernelFreezerDetector {
     private const val PROC_SCAN_LIMIT = 4096
     private const val SAMPLE_LIMIT = 400
 
-    data class Report(val mode: String, val evidence: String, val backend: String = "UNCONFIRMED")
+    data class Report(
+        val mode: String,
+        val evidence: String,
+        val backend: String = "UNCONFIRMED",
+        val backendDetail: String = "",
+    )
+
+    private data class BackendSnapshot(val state: String, val detail: String = "")
 
     /** 保留旧调用方的类型字段；新调用方同时读取证据来源。 */
     fun detect(): String = detectEvidence().mode
@@ -33,7 +40,7 @@ object KernelFreezerDetector {
         val backend = readMilletBackend()
         val frozenUids = SystemState.getFrozenUidsArray()
             .filter { AppUidUtils.isManagedAppUid(it) }.toSet()
-        if (frozenUids.isEmpty()) return Report("UNKNOWN", "UNCONFIRMED", backend)
+        if (frozenUids.isEmpty()) return Report("UNKNOWN", "UNCONFIRMED", backend.state, backend.detail)
         val mounts = ProcessFreezeReader.mounts(readText("/proc/self/mountinfo").orEmpty())
         val pids = runCatching {
             File("/proc").list()?.asSequence()
@@ -71,34 +78,43 @@ object KernelFreezerDetector {
                 readText("/proc/$pid/cgroup") != cgroup ||
                 uid !in SystemState.getFrozenUidsArray()) continue
             // 仅说明官方记账与该进程冻结状态共现，不证明冻结原因或后续自动调度。
-            return report.copy(backend = readMilletBackend())
+            val latestBackend = readMilletBackend()
+            return report.copy(backend = latestBackend.state, backendDetail = latestBackend.detail)
         }
         // 无关联样本、权限受限或采样未覆盖，都不能证明内核不支持冻结。
-        return Report("UNKNOWN", "UNCONFIRMED", backend)
+        return Report("UNKNOWN", "UNCONFIRMED", backend.state, backend.detail)
     }
 
     /** 读取 ROM 后端的启用与 monitor 注册状态，不把模块构造器闸门当作后端就绪。 */
-    private fun readMilletBackend(): String {
-        val service = SystemState.greezeService ?: return "UNCONFIRMED"
+    private fun readMilletBackend(): BackendSnapshot {
+        val service = SystemState.greezeService ?: return BackendSnapshot("UNCONFIRMED")
         return runCatching {
             val serviceClass = Class.forName(
                 "com.miui.server.greeze.GreezeManagerService", false, service.javaClass.classLoader
             )
-            if (!serviceClass.isInstance(service)) return@runCatching "UNCONFIRMED"
+            if (!serviceClass.isInstance(service)) return@runCatching BackendSnapshot("UNCONFIRMED")
             val configClass = runCatching {
                 Class.forName("com.miui.server.greeze.GreezeManagerDebugConfig", false, service.javaClass.classLoader)
             }.getOrNull() ?: serviceClass
             // MIUI 14/OS1 将配置放在服务中；OS2–OS4 使用 DebugConfig 的静态字段。
             val configReceiver = if (configClass == serviceClass) service else null
-            classifyBackend(
-                readField(configClass, configReceiver, "milletEnable", Boolean::class.javaPrimitiveType!!) as? Boolean,
-                readField(configClass, configReceiver, "sEnable", Boolean::class.javaPrimitiveType!!) as? Boolean,
-                readField(configClass, configReceiver, "mPowerMilletEnable", Boolean::class.javaPrimitiveType!!) as? Boolean,
-                readField(serviceClass, service, "mRegisteredMonitor", Int::class.javaPrimitiveType!!) as? Int,
-                readField(serviceClass, null, "MILLET_MONITOR_ALL", Int::class.javaPrimitiveType!!) as? Int
+            val milletEnabled = readField(configClass, configReceiver, "milletEnable", Boolean::class.javaPrimitiveType!!) as? Boolean
+            val greezeEnabled = readField(configClass, configReceiver, "sEnable", Boolean::class.javaPrimitiveType!!) as? Boolean
+            val powerEnabled = readField(configClass, configReceiver, "mPowerMilletEnable", Boolean::class.javaPrimitiveType!!) as? Boolean
+            val registeredMonitor = readField(serviceClass, service, "mRegisteredMonitor", Int::class.javaPrimitiveType!!) as? Int
+            val requiredMask = readField(serviceClass, null, "MILLET_MONITOR_ALL", Int::class.javaPrimitiveType!!) as? Int
+            BackendSnapshot(
+                state = classifyBackend(milletEnabled, greezeEnabled, powerEnabled, registeredMonitor, requiredMask),
+                detail = formatBackendDetail(milletEnabled, greezeEnabled, powerEnabled, registeredMonitor, requiredMask),
             )
-        }.getOrDefault("UNCONFIRMED")
+        }.getOrDefault(BackendSnapshot("UNCONFIRMED"))
     }
+
+    internal fun formatBackendDetail(
+        milletEnabled: Boolean?, greezeEnabled: Boolean?, powerEnabled: Boolean?,
+        registeredMonitor: Int?, requiredMask: Int?,
+    ): String =
+        "milletEnable=${milletEnabled ?: "?"}, powerMillet=${powerEnabled ?: "?"}, sEnable=${greezeEnabled ?: "?"}, monitor=${registeredMonitor ?: "?"}/${requiredMask ?: "?"}"
 
     internal fun classifyBackend(
         milletEnabled: Boolean?, greezeEnabled: Boolean?, powerEnabled: Boolean?,

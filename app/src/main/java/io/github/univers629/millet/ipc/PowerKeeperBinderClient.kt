@@ -582,7 +582,8 @@ object PowerKeeperBinderClient {
         val mode: io.github.univers629.millet.core.RootHelper.KernelFreezer =
             io.github.univers629.millet.core.RootHelper.KernelFreezer.UNKNOWN,
         val evidence: String = "UNCONFIRMED",
-        val backend: String = "UNCONFIRMED"
+        val backend: String = "UNCONFIRMED",
+        val backendDetail: String = "",
     ) {
         val confirmed: Boolean
             get() = when (mode) {
@@ -613,7 +614,8 @@ object PowerKeeperBinderClient {
             }
             val evidence = if (reply.dataAvail() > 0) reply.readString().orEmpty() else "UNCONFIRMED"
             val backend = if (reply.dataAvail() > 0) reply.readString().orEmpty() else "UNCONFIRMED"
-            KernelFreezerReport(mode, evidence, backend)
+            val backendDetail = if (reply.dataAvail() > 0) reply.readString().orEmpty() else ""
+            KernelFreezerReport(mode, evidence, backend, backendDetail)
         } catch (t: Throwable) {
             Logger.error("queryKernelFreezer failed", t)
             null

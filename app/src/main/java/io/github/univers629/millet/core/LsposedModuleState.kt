@@ -63,12 +63,23 @@ object LsposedModuleReader {
     }
 
     private fun copyFromDevice(target: File): Boolean {
+        val walTarget = File("${target.absolutePath}-wal")
+        val shmTarget = File("${target.absolutePath}-shm")
+        // 由应用自身先建空文件，确保文件属主与 SELinux 标签归属当前应用，避免 cp 遗留 root/adb_data_file 标签
+        try { target.createNewFile() } catch (_: Throwable) {}
+        try { walTarget.createNewFile() } catch (_: Throwable) {}
+        try { shmTarget.createNewFile() } catch (_: Throwable) {}
         val path = target.absolutePath
         val command = buildString {
-            append("cp \"").append(DB_PATH).append("\" \"").append(path).append("\" 2>/dev/null; ")
-            append("cp \"").append(DB_PATH).append("-wal\" \"").append(path).append("-wal\" 2>/dev/null; ")
-            append("cp \"").append(DB_PATH).append("-shm\" \"").append(path).append("-shm\" 2>/dev/null; ")
-            append("chmod 666 \"").append(path).append("\"*")
+            append("if [ -f \"").append(DB_PATH).append("\" ]; then ")
+            append("cat \"").append(DB_PATH).append("\" > \"").append(path).append("\" 2>/dev/null; ")
+            append("else rm -f \"").append(path).append("\"; fi; ")
+            append("if [ -f \"").append(DB_PATH).append("-wal\" ]; then ")
+            append("cat \"").append(DB_PATH).append("-wal\" > \"").append(path).append("-wal\" 2>/dev/null; ")
+            append("else rm -f \"").append(path).append("-wal\"; fi; ")
+            append("if [ -f \"").append(DB_PATH).append("-shm\" ]; then ")
+            append("cat \"").append(DB_PATH).append("-shm\" > \"").append(path).append("-shm\" 2>/dev/null; ")
+            append("else rm -f \"").append(path).append("-shm\"; fi")
         }
         // 与云端配置库一致：必须走全局挂载命名空间，否则读不到 /data/adb 下的数据
         RootHelper.execSu(command, mountMaster = true)
@@ -76,18 +87,70 @@ object LsposedModuleReader {
     }
 
     private fun parse(target: File): Map<String, LsposedModuleState>? {
-        val result = LinkedHashMap<String, LsposedModuleState>()
-        SQLiteDatabase.openDatabase(target.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            val enabled = LinkedHashMap<String, Boolean>()
-            db.rawQuery("SELECT module_pkg_name, enabled FROM modules_state", null).use { cursor ->
+        // 对私有缓存副本优先以读写模式打开，使 SQLite 能映射 -shm 并重放 -wal 中的最新停用状态；
+        // 原始 /data/adb/lspd/config/ 始终只读不改动，读取结束后立即删除临时副本。
+        val db = runCatching {
+            SQLiteDatabase.openDatabase(target.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        }.getOrElse {
+            SQLiteDatabase.openDatabase(target.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        }
+        return db.use { database ->
+            val tables = readTableNames(database)
+            when {
+                "modules_state" in tables -> parseModernSchema(database, hasModulesTable = "modules" in tables, hasScopeTable = "scope" in tables)
+                "modules" in tables -> parseLegacySchema(database, hasScopeTable = "scope" in tables)
+                else -> null
+            }
+        }
+    }
+
+    private fun readTableNames(db: SQLiteDatabase): Set<String> {
+        val names = HashSet<String>()
+        db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                cursor.getString(0)?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add)
+            }
+        }
+        return names
+    }
+
+    private fun readColumnNames(db: SQLiteDatabase, table: String): Set<String> {
+        val cols = HashSet<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                val col = if (nameIdx >= 0) cursor.getString(nameIdx) else cursor.getString(1)
+                col?.trim()?.takeIf { it.isNotEmpty() }?.let(cols::add)
+            }
+        }
+        return cols
+    }
+
+    /** LSPosed 2.x（API 102）：`modules_state(module_pkg_name, enabled)` + `scope(module_pkg_name, app_pkg_name)`。 */
+    private fun parseModernSchema(
+        db: SQLiteDatabase,
+        hasModulesTable: Boolean,
+        hasScopeTable: Boolean,
+    ): Map<String, LsposedModuleState> {
+        val enabled = LinkedHashMap<String, Boolean>()
+        if (hasModulesTable) {
+            db.rawQuery("SELECT module_pkg_name FROM modules", null).use { cursor ->
                 while (cursor.moveToNext()) {
                     val pkg = cursor.getString(0)?.trim().orEmpty()
-                    if (pkg.isEmpty()) continue
-                    val on = cursor.getInt(1) != 0
-                    enabled[pkg] = (enabled[pkg] == true) || on
+                    if (pkg.isNotEmpty()) enabled.putIfAbsent(pkg, false)
                 }
             }
-            val scopes = HashMap<String, MutableSet<String>>()
+        }
+        db.rawQuery("SELECT module_pkg_name, enabled FROM modules_state", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val pkg = cursor.getString(0)?.trim().orEmpty()
+                if (pkg.isEmpty()) continue
+                val on = cursor.getInt(1) != 0
+                enabled[pkg] = (enabled[pkg] == true) || on
+            }
+        }
+        val scopes = HashMap<String, MutableSet<String>>()
+        if (hasScopeTable) {
             db.rawQuery("SELECT module_pkg_name, app_pkg_name FROM scope", null).use { cursor ->
                 while (cursor.moveToNext()) {
                     val pkg = cursor.getString(0)?.trim().orEmpty()
@@ -96,12 +159,60 @@ object LsposedModuleReader {
                     scopes.getOrPut(pkg) { LinkedHashSet() }.add(app)
                 }
             }
-            for ((pkg, on) in enabled) {
-                result[pkg] = LsposedModuleState(enabled = on, scope = scopes[pkg].orEmpty())
+        }
+        return assembleStates(enabled, scopes)
+    }
+
+    /** 旧版 LSPosed 1.9.x / JingMatrix：`modules(mid, module_pkg_name, enabled)` + `scope(mid, app_pkg_name)`。 */
+    private fun parseLegacySchema(
+        db: SQLiteDatabase,
+        hasScopeTable: Boolean,
+    ): Map<String, LsposedModuleState>? {
+        val modCols = readColumnNames(db, "modules")
+        if ("module_pkg_name" !in modCols || "enabled" !in modCols) return null
+        val enabled = LinkedHashMap<String, Boolean>()
+        db.rawQuery("SELECT module_pkg_name, enabled FROM modules", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val pkg = cursor.getString(0)?.trim().orEmpty()
+                if (pkg.isEmpty()) continue
+                val on = cursor.getInt(1) != 0
+                enabled[pkg] = (enabled[pkg] == true) || on
             }
-            for ((pkg, apps) in scopes) {
-                if (pkg !in result) result[pkg] = LsposedModuleState(enabled = false, scope = apps)
+        }
+        val scopes = HashMap<String, MutableSet<String>>()
+        if (hasScopeTable) {
+            val scopeCols = readColumnNames(db, "scope")
+            val scopeSql = when {
+                "mid" in modCols && "mid" in scopeCols && "app_pkg_name" in scopeCols ->
+                    "SELECT m.module_pkg_name, s.app_pkg_name FROM scope s JOIN modules m ON s.mid = m.mid"
+                "module_pkg_name" in scopeCols && "app_pkg_name" in scopeCols ->
+                    "SELECT module_pkg_name, app_pkg_name FROM scope"
+                else -> null
             }
+            if (scopeSql != null) {
+                db.rawQuery(scopeSql, null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val pkg = cursor.getString(0)?.trim().orEmpty()
+                        val app = cursor.getString(1)?.trim().orEmpty()
+                        if (pkg.isEmpty() || app.isEmpty()) continue
+                        scopes.getOrPut(pkg) { LinkedHashSet() }.add(app)
+                    }
+                }
+            }
+        }
+        return assembleStates(enabled, scopes)
+    }
+
+    private fun assembleStates(
+        enabled: Map<String, Boolean>,
+        scopes: Map<String, Set<String>>,
+    ): Map<String, LsposedModuleState> {
+        val result = LinkedHashMap<String, LsposedModuleState>()
+        for ((pkg, on) in enabled) {
+            result[pkg] = LsposedModuleState(enabled = on, scope = scopes[pkg].orEmpty())
+        }
+        for ((pkg, apps) in scopes) {
+            if (pkg !in result) result[pkg] = LsposedModuleState(enabled = false, scope = apps)
         }
         return result
     }

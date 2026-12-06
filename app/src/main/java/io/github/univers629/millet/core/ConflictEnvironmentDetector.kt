@@ -10,8 +10,11 @@ enum class ConflictSeverity {
     /** 明确关闭官方 Greeze / Millet 或启用互斥冻结守护进程，会直接导致 XMillet 失效。 */
     CRITICAL,
 
-    /** 已安装并发墓碑或重叠 Hook 模块，同时启用容易争抢冻结权或产生策略冲突。 */
+    /** 已确认并发运行的墓碑或重叠 Hook 模块，同时启用容易争抢冻结权或产生策略冲突。 */
     WARNING,
+
+    /** 已安装但当前未获 Root 授权无法核验 LSPosed 启用状态的模块提示，不阻断必要检测。 */
+    INFO,
 }
 
 /**
@@ -41,9 +44,11 @@ data class ConflictItem(
 data class ConflictReport(
     val items: List<ConflictItem> = emptyList(),
     val scannedRootModules: Boolean = false,
+    val lsposedStateVerified: Boolean = false,
 ) {
     val hasCritical: Boolean get() = items.any { it.severity == ConflictSeverity.CRITICAL }
     val hasWarning: Boolean get() = items.any { it.severity == ConflictSeverity.WARNING }
+    val hasInfo: Boolean get() = items.any { it.severity == ConflictSeverity.INFO }
     val isClean: Boolean get() = items.isEmpty()
 
     companion object {
@@ -93,6 +98,7 @@ object ConflictEnvironmentDetector {
         val packageName: String,
         val displayName: String,
         val severity: ConflictSeverity,
+        val isLsposedModule: Boolean,
         val detail: String,
         val suggestion: String,
     )
@@ -110,6 +116,7 @@ object ConflictEnvironmentDetector {
             packageName = "nep.timeline.cfreezer",
             displayName = "CFreezer",
             severity = ConflictSeverity.WARNING,
+            isLsposedModule = true,
             detail = "第三方独立墓碑（直接操作 cgroup 冻结），同时启用会与官方 Millet 争抢进程冻结权",
             suggestion = "使用 XMillet 时请在 LSPosed 中停用 CFreezer 并卸载其附加模块",
         ),
@@ -117,6 +124,7 @@ object ConflictEnvironmentDetector {
             packageName = "nep.timeline.cirno",
             displayName = "Cirno",
             severity = ConflictSeverity.WARNING,
+            isLsposedModule = true,
             detail = "第三方独立墓碑（直接写入 cgroup.freeze），同时启用会与官方 Millet 争抢进程冻结权",
             suggestion = "使用 XMillet 时请在 LSPosed 中停用 Cirno 并确认未残留墓碑附加模块",
         ),
@@ -124,6 +132,7 @@ object ConflictEnvironmentDetector {
             packageName = "cn.myflv.noactive",
             displayName = "NoActive",
             severity = ConflictSeverity.WARNING,
+            isLsposedModule = true,
             detail = "第三方独立墓碑（通过 GreezeHook 接管并自行冻结进程），与官方 Millet 互斥",
             suggestion = "使用 XMillet 时请在 LSPosed 中停用 NoActive 并检查是否残留墓碑附加模块",
         ),
@@ -131,6 +140,7 @@ object ConflictEnvironmentDetector {
             packageName = "io.github.jark006.freezeit",
             displayName = "Freezeit (冻它)",
             severity = ConflictSeverity.WARNING,
+            isLsposedModule = false,
             detail = "第三方独立墓碑控制端，与其底层冻结守护进程共用时会禁用并替代官方 Millet",
             suggestion = "使用 XMillet 时建议停用或卸载 Freezeit 及其 Root 模块",
         ),
@@ -200,6 +210,7 @@ object ConflictEnvironmentDetector {
                     append("；同时检测到 $PROP_MILLET_HANDSHAKE=true（典型墓碑附加模块改写特征）")
                 }
             }
+            val deleteCmd = disabledProps.joinToString(" && ") { "resetprop --delete ${it.first}" }
             items.add(
                 ConflictItem(
                     id = "prop_millet_disabled",
@@ -207,7 +218,7 @@ object ConflictEnvironmentDetector {
                     severity = ConflictSeverity.CRITICAL,
                     title = "官方 Millet / Greeze 系统属性被关闭（${disabledProps.size} 项）",
                     detail = detail,
-                    suggestion = "检查并卸载「墓碑附加模块 (lib_tombstone)」或其他修改 persist.sys.gz / powmillet 属性的 Root 模块，然后重启设备",
+                    suggestion = "先卸载「墓碑附加模块 (lib_tombstone)」等修改属性的 Root 模块；仅卸载或软重启不会清除已持久化的 persist.sys.* 残留，请用 Root 执行「$deleteCmd」（无 resetprop 时逐项 setprop <键> true）后完整重启设备",
                 )
             )
         }
@@ -250,22 +261,49 @@ object ConflictEnvironmentDetector {
         }
 
         // 3. 已安装且未禁用的第三方冲突模块 App 检测。
-        // 读到 LSPosed 状态时以「模块是否启用 + 是否注入 system_server」为准：停用后残留的安装、
-        // 或启用但从未注入系统进程的模块都不再算冲突，避免用户停用后仍被反复提示。
+        // - LSPosed 墓碑模块：成功读取 LSPosed 配置库后，仅在确认已启用且勾选 system/android 作用域时报错
+        //   （停用、未勾选系统作用域或库中无记录均放行）；未获 Root 无法核验时降级为不阻断必要检测的信息提示。
+        // - 非 LSPosed 独立守护进程控制端（如 Freezeit）：保持原有告警判定。
         for (rule in KNOWN_CONFLICT_APPS) {
             if (rule.packageName !in enabledPackages) continue
-            val lsposed = lsposedModules?.get(rule.packageName)
-            if (lsposed != null && !lsposed.hooksFrozenPipeline) continue
-            items.add(
-                ConflictItem(
-                    id = "app_${rule.packageName}",
-                    category = ConflictCategory.APP_PACKAGE,
-                    severity = rule.severity,
-                    title = "${rule.displayName} (${rule.packageName})",
-                    detail = rule.detail,
-                    suggestion = rule.suggestion,
+            if (rule.isLsposedModule) {
+                if (lsposedModules != null) {
+                    val lsposed = lsposedModules[rule.packageName]
+                    if (lsposed == null || !lsposed.hooksFrozenPipeline) continue
+                    items.add(
+                        ConflictItem(
+                            id = "app_${rule.packageName}",
+                            category = ConflictCategory.APP_PACKAGE,
+                            severity = rule.severity,
+                            title = "${rule.displayName} (${rule.packageName})",
+                            detail = rule.detail,
+                            suggestion = rule.suggestion,
+                        )
+                    )
+                } else {
+                    items.add(
+                        ConflictItem(
+                            id = "app_${rule.packageName}",
+                            category = ConflictCategory.APP_PACKAGE,
+                            severity = ConflictSeverity.INFO,
+                            title = "${rule.displayName} (${rule.packageName})",
+                            detail = "已安装该 LSPosed 墓碑模块，但当前未获 Root 授权无法核验其在 LSPosed 中是否已停用",
+                            suggestion = "若已在 LSPosed 中停用且无残留附加模块可忽略；或在 Root 管理器授予 XMillet Root 后点「重新检测」核验",
+                        )
+                    )
+                }
+            } else {
+                items.add(
+                    ConflictItem(
+                        id = "app_${rule.packageName}",
+                        category = ConflictCategory.APP_PACKAGE,
+                        severity = rule.severity,
+                        title = "${rule.displayName} (${rule.packageName})",
+                        detail = rule.detail,
+                        suggestion = rule.suggestion,
+                    )
                 )
-            )
+            }
         }
 
         val sorted = items.sortedWith(
@@ -273,7 +311,11 @@ object ConflictEnvironmentDetector {
                 .thenBy { it.category.ordinal }
                 .thenBy { it.id }
         )
-        return ConflictReport(items = sorted, scannedRootModules = scannedRootModules)
+        return ConflictReport(
+            items = sorted,
+            scannedRootModules = scannedRootModules,
+            lsposedStateVerified = lsposedModules != null,
+        )
     }
 
     /**

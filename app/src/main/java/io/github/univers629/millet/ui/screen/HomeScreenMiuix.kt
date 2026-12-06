@@ -511,6 +511,7 @@ fun HomeScreenMiuix(
                 kernelEvidenceConfirmed = sheetKernelReport.confirmed,
                 kernelEvidenceSource = sheetKernelReport.evidence,
                 milletBackendState = sheetKernelReport.backend,
+                milletBackendDetail = sheetKernelReport.backendDetail,
                 conflictReport = conflictReport,
                 isExternalProbing = isKernelProbing,
                 frameworkState = frameworkState,
@@ -600,6 +601,7 @@ internal fun resolveHomeStatusPresentation(
         kernelEvidenceConfirmed = kernelReport?.confirmed == true,
         kernelEvidenceSource = kernelReport?.evidence ?: "UNCONFIRMED",
         milletBackendState = kernelReport?.backend ?: "UNCONFIRMED",
+        milletBackendDetail = kernelReport?.backendDetail.orEmpty(),
         conflictReport = conflictReport,
     )
     val suppressTransientPkWarning = powerKeeperSettling && greezeReady && !pkConnected

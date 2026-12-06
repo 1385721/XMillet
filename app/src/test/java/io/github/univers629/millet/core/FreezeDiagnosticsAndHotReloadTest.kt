@@ -109,6 +109,10 @@ class FreezeDiagnosticsAndHotReloadTest {
             ),
             rootModules = parsed,
             scannedRootModules = true,
+            lsposedModules = mapOf(
+                "nep.timeline.cfreezer" to LsposedModuleState(enabled = true, scope = setOf("system")),
+                "cn.myflv.noactive" to LsposedModuleState(enabled = true, scope = setOf("android")),
+            ),
         )
         assertTrue(report.hasCritical)
         assertTrue(report.hasWarning)
@@ -131,6 +135,9 @@ class FreezeDiagnosticsAndHotReloadTest {
             properties = emptyMap(),
             enabledPackages = setOf("nep.timeline.cirno"),
             rootModules = emptyList(),
+            lsposedModules = mapOf(
+                "nep.timeline.cirno" to LsposedModuleState(enabled = true, scope = setOf("system")),
+            ),
         )
         assertFalse(report.hasCritical)
         assertTrue(report.hasWarning)
@@ -143,6 +150,27 @@ class FreezeDiagnosticsAndHotReloadTest {
         )
         assertEquals(HomeStatusLevel.PARTIAL, homeStatus.level)
         assertEquals("检测到潜在冲突模块 · 点击查看检测", homeStatus.modeLabel)
+    }
+
+    @Test
+    fun conflictDetector_unverifiedLsposedInfoDoesNotDowngradeHomeStatus() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf("cn.myflv.noactive"),
+            rootModules = emptyList(),
+            lsposedModules = null,
+        )
+        assertFalse(report.hasCritical)
+        assertFalse(report.hasWarning)
+        assertTrue(report.hasInfo)
+
+        val homeStatus = resolveHomeStatusPresentation(
+            runtimeStatus = healthyRuntime(),
+            kernelReport = healthyKernelReport(),
+            conflictReport = report,
+            romRecognized = true,
+        )
+        assertEquals(HomeStatusLevel.WORKING, homeStatus.level)
     }
 
     @Test
@@ -338,13 +366,73 @@ class FreezeDiagnosticsAndHotReloadTest {
     }
 
     @Test
-    fun conflictDetector_withoutLsposedDataKeepsInstalledFreezerAsWarning() {
+    fun conflictDetector_ignoresLsposedModuleAbsentFromReadDatabase() {
         val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf("cn.myflv.noactive", "nep.timeline.cfreezer"),
+            rootModules = emptyList(),
+            lsposedModules = mapOf(
+                "io.github.univers629.millet" to LsposedModuleState(enabled = true, scope = setOf("system")),
+            ),
+        )
+        assertTrue(report.lsposedStateVerified)
+        assertTrue(report.isClean)
+    }
+
+    @Test
+    fun conflictDetector_withoutLsposedDataMarksLsposedFreezerAsInfoOnly() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = emptyMap(),
+            enabledPackages = setOf("cn.myflv.noactive", "io.github.jark006.freezeit"),
+            rootModules = emptyList(),
+            lsposedModules = null,
+        )
+        assertFalse(report.lsposedStateVerified)
+        val noActive = report.items.first { it.id == "app_cn.myflv.noactive" }
+        assertEquals(ConflictSeverity.INFO, noActive.severity)
+        val freezeit = report.items.first { it.id == "app_io.github.jark006.freezeit" }
+        assertEquals(ConflictSeverity.WARNING, freezeit.severity)
+
+        val noActiveOnly = ConflictEnvironmentDetector.evaluate(
             properties = emptyMap(),
             enabledPackages = setOf("cn.myflv.noactive"),
             rootModules = emptyList(),
             lsposedModules = null,
         )
-        assertTrue(report.items.any { it.id == "app_cn.myflv.noactive" })
+        assertFalse(noActiveOnly.hasCritical)
+        assertFalse(noActiveOnly.hasWarning)
+        assertTrue(noActiveOnly.hasInfo)
+    }
+
+    @Test
+    fun conflictDetector_disabledPropertiesIncludeExactResetpropCleanupSuggestion() {
+        val report = ConflictEnvironmentDetector.evaluate(
+            properties = mapOf(
+                "persist.sys.gz.enable" to "false",
+                "persist.sys.brightmillet.enable" to "false",
+                "persist.sys.greeze.freezebinder" to "false",
+                "persist.sys.millet.handshake" to "true",
+            ),
+            enabledPackages = emptySet(),
+            rootModules = emptyList(),
+        )
+        val item = report.items.first { it.id == "prop_millet_disabled" }
+        assertEquals(ConflictSeverity.CRITICAL, item.severity)
+        assertTrue(item.suggestion.contains("resetprop --delete persist.sys.gz.enable"))
+        assertTrue(item.suggestion.contains("resetprop --delete persist.sys.brightmillet.enable"))
+        assertTrue(item.suggestion.contains("resetprop --delete persist.sys.greeze.freezebinder"))
+        assertTrue(item.suggestion.contains("完整重启"))
+    }
+
+    @Test
+    fun kernelBackendDetail_formatsUnderlyingFieldsClearly() {
+        val detail = io.github.univers629.millet.system.KernelFreezerDetector.formatBackendDetail(
+            milletEnabled = false,
+            greezeEnabled = true,
+            powerEnabled = true,
+            registeredMonitor = 0,
+            requiredMask = 7,
+        )
+        assertEquals("milletEnable=false, powerMillet=true, sEnable=true, monitor=0/7", detail)
     }
 }

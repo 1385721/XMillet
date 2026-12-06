@@ -209,6 +209,7 @@ class SystemBinderService : Binder() {
                     reply?.writeString(report.mode)
                     reply?.writeString(report.evidence)
                     reply?.writeString(report.backend)
+                    reply?.writeString(report.backendDetail)
                     true
                 }
 

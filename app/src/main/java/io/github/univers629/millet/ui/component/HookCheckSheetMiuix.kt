@@ -174,6 +174,7 @@ internal data class HookCheckInputKey(
     val kernelEvidenceConfirmed: Boolean,
     val kernelEvidenceSource: String,
     val milletBackendState: String,
+    val milletBackendDetail: String = "",
     val conflictReport: ConflictReport = ConflictReport.EMPTY,
 )
 
@@ -202,6 +203,7 @@ internal fun buildPreparedHookCheckSnapshot(
         kernelEvidenceConfirmed = inputKey.kernelEvidenceConfirmed,
         kernelEvidenceSource = inputKey.kernelEvidenceSource,
         milletBackendState = inputKey.milletBackendState,
+        milletBackendDetail = inputKey.milletBackendDetail,
         conflictReport = inputKey.conflictReport,
     )
     val requiredDiagnostics = diagnostics.filterNot { it.optional }
@@ -260,6 +262,7 @@ fun HookCheckSheetMiuix(
     kernelEvidenceConfirmed: Boolean = false,
     kernelEvidenceSource: String = "UNCONFIRMED",
     milletBackendState: String = "UNCONFIRMED",
+    milletBackendDetail: String = "",
     conflictReport: ConflictReport = ConflictReport.EMPTY,
     isExternalProbing: Boolean = false,
 ) {
@@ -287,6 +290,7 @@ fun HookCheckSheetMiuix(
         kernelEvidenceConfirmed,
         kernelEvidenceSource,
         milletBackendState,
+        milletBackendDetail,
         conflictReport,
     ) {
         HookCheckInputKey(
@@ -296,6 +300,7 @@ fun HookCheckSheetMiuix(
             kernelEvidenceConfirmed = kernelEvidenceConfirmed,
             kernelEvidenceSource = kernelEvidenceSource,
             milletBackendState = milletBackendState,
+            milletBackendDetail = milletBackendDetail,
             conflictReport = conflictReport,
         )
     }
@@ -462,6 +467,7 @@ fun HookCheckSheetMiuix(
                         kernelEvidenceConfirmed = kernelEvidenceConfirmed,
                         kernelEvidenceSource = kernelEvidenceSource,
                         milletBackendState = milletBackendState,
+                        milletBackendDetail = milletBackendDetail,
                         conflictReport = conflictReport,
                     )
                     val report = buildHookCheckReportText(

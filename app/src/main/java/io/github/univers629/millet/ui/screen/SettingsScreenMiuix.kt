@@ -625,7 +625,7 @@ fun SettingsContent(
                             backdrop = backdrop,
                             startAction = {
                                 Icon(
-                                    imageVector = MiuixIcons.Glass.Report,
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Report),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)

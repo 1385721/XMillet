@@ -105,6 +105,7 @@ import io.github.univers629.millet.ui.theme.isInDarkTheme
 import io.github.univers629.millet.ui.util.AppIconCache
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
@@ -1857,6 +1858,30 @@ internal fun AppStatsDetailSheet(
     if (app != null) last = app
     val a = last ?: return
 
+    LazySheetMount(show = app != null) { onDismissFinished ->
+        AppStatsDetailSheetMounted(
+            app = app,
+            displayed = a,
+            updatedAtMillis = updatedAtMillis,
+            refreshFailed = refreshFailed,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+            onOpenAppProfile = onOpenAppProfile,
+        )
+    }
+}
+
+@Composable
+private fun AppStatsDetailSheetMounted(
+    app: AppFreezeStats?,
+    displayed: AppFreezeStats,
+    updatedAtMillis: Long?,
+    refreshFailed: Boolean,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onOpenAppProfile: (AppFreezeStats) -> Unit,
+) {
+    val a = displayed
     val navBottomPadding: Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
         WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
     val scrollState = rememberScrollState()
@@ -1901,6 +1926,7 @@ internal fun AppStatsDetailSheet(
             }
         },
         onDismissRequest = onDismiss,
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         Column(
             modifier = Modifier

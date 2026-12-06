@@ -58,7 +58,6 @@ import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
-import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.AppsUiState
 import io.github.univers629.millet.ui.vm.AppsViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -224,14 +223,7 @@ fun AppsContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
-    var categoryDropdownExpanded by remember { mutableStateOf(false) }
     val showTopPopup = remember { mutableStateOf(false) }
-    val captureBackdrop = rememberNeedsTopBarBackdrop(
-        backdrop = backdrop,
-        listState = pageListState,
-        scrollBehavior = scrollBehavior,
-        overlayActive = categoryDropdownExpanded || showTopPopup.value,
-    )
     val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
     val filteredApps = uiState.filteredApps
@@ -297,7 +289,7 @@ fun AppsContent(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             PullToRefresh(
                 isRefreshing = isRefreshing,
                 pullToRefreshState = pullToRefreshState,
@@ -361,7 +353,6 @@ fun AppsContent(
                                 selectedIndex = selectedCategoryIndex.coerceIn(0, AppCategoryFilter.entries.lastIndex),
                                 onSelectedIndexChange = onSelectedCategoryIndexChange,
                                 backdrop = backdrop,
-                                onExpandedChange = { categoryDropdownExpanded = it },
                             )
                         }
                     }

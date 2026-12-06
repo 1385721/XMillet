@@ -68,7 +68,6 @@ import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
-import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.AndroidAppProfileSystemBridge
 import io.github.univers629.millet.ui.vm.AppProfileUiState
 import io.github.univers629.millet.ui.vm.AppProfileViewModel
@@ -174,14 +173,7 @@ fun AppProfileContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
-    var oomDropdownExpanded by remember { mutableStateOf(false) }
     val showTopPopup = remember { mutableStateOf(false) }
-    val captureBackdrop = rememberNeedsTopBarBackdrop(
-        backdrop = backdrop,
-        listState = pageListState,
-        scrollBehavior = scrollBehavior,
-        overlayActive = oomDropdownExpanded || showTopPopup.value,
-    )
 
     val app = uiState.app
     val isDualApp = uiState.isDualApp
@@ -291,7 +283,7 @@ fun AppProfileContent(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 state = pageListState,
                 modifier = Modifier
@@ -726,7 +718,6 @@ fun AppProfileContent(
                         }
                         GlassDropdownPreference(
                             backdrop = backdrop,
-                            onExpandedChange = { oomDropdownExpanded = it },
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.RecentTasks),

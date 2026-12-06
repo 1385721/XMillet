@@ -427,12 +427,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // 仅在弹窗 / 底部面板挂载时录制根级离屏背景源，平时与页面转场滑移期间零整屏重录开销。
-            val capturePopupBackdrop = enableBlur && PopupBackdropHolder.hasActiveConsumers
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (capturePopupBackdrop) Modifier.layerBackdrop(popupBackdrop) else Modifier)
+                    .then(if (enableBlur) Modifier.layerBackdrop(popupBackdrop) else Modifier)
             ) {
                 AnimatedContent(
                     targetState = isProvisioned,

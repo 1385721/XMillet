@@ -323,7 +323,7 @@ fun GlassOverlayListPopup(
         }
     }
     if (!mounted.value) return
-    val popupBackdrop = rememberActivePopupBackdrop(active = true)
+    val popupBackdrop = PopupBackdropHolder.current
     val activeEntry = entry ?: fallbackEntry
     PopupLayout(
         visible = mounted,
@@ -442,7 +442,6 @@ internal fun LazySheetMount(
         }
     }
     if (show || mounted) {
-        rememberActivePopupBackdrop(active = true)
         content {
             if (!latestShow) mounted = false
         }

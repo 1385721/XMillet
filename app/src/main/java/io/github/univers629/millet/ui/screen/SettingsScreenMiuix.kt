@@ -5,7 +5,6 @@ import io.github.univers629.millet.ui.component.FoldablePreferenceSection
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.MilletTopAppBar
-import io.github.univers629.millet.ui.util.rememberActivePopupBackdrop
 
 import android.content.ContentValues
 import android.content.Context
@@ -953,9 +952,9 @@ private fun SaveShareActionDialog(
         }
     }
 
-    // 与「运行环境与服务」底部面板同一套模糊实现：仅在弹窗展开期间启用根级背景采样源，
-    // 关闭背景模糊时返回 null，自动回退为不透明底色。
-    val glassBackdrop = rememberActivePopupBackdrop(active = show)
+    // 与「运行环境与服务」底部面板同一套模糊实现：GlassDialog 采样全局弹窗背景源，
+    // 关闭背景模糊时 PopupBackdropHolder 为 null，自动回退为不透明底色。
+    val glassBackdrop = PopupBackdropHolder.current
     val maskColor = if (glassBackdrop != null) {
         colorScheme.background.copy(alpha = 0.72f)
     } else {

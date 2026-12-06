@@ -55,7 +55,6 @@ import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
-import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.ProcessFilterMode
 import io.github.univers629.millet.ui.vm.ProcessListUiState
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
@@ -128,13 +127,6 @@ fun ProcessListContent(
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     val pullToRefreshState = rememberPullToRefreshState()
     var showTopPopup by remember { mutableStateOf(false) }
-    var filterDropdownExpanded by remember { mutableStateOf(false) }
-    val captureBackdrop = rememberNeedsTopBarBackdrop(
-        backdrop = backdrop,
-        listState = pageListState,
-        scrollBehavior = scrollBehavior,
-        overlayActive = filterDropdownExpanded || showTopPopup,
-    )
     val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
     val filteredProcesses = uiState.filteredProcesses
@@ -199,7 +191,7 @@ fun ProcessListContent(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             PullToRefresh(
                 isRefreshing = isRefreshing,
                 pullToRefreshState = pullToRefreshState,
@@ -289,7 +281,6 @@ fun ProcessListContent(
                                 selectedIndex = filterIndex.coerceIn(0, ProcessFilterMode.entries.lastIndex),
                                 onSelectedIndexChange = onFilterIndexChange,
                                 backdrop = backdrop,
-                                onExpandedChange = { filterDropdownExpanded = it },
                             )
                         }
                     }

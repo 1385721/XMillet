@@ -99,7 +99,6 @@ import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.PolicyMembershipSnapshot
 import io.github.univers629.millet.ui.util.PolicyTemplateApplier
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
-import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.PolicyTemplateDetailViewModel
 import io.github.univers629.millet.ui.vm.PolicyTemplatesViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -188,12 +187,6 @@ internal fun PolicySubPageScaffold(
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     val fallbackTabBackdrop = if (bottomContent != null && backdrop == null) rememberLayerBackdrop() else null
-    val captureBackdrop = rememberNeedsTopBarBackdrop(
-        backdrop = backdrop,
-        listState = subPageListState,
-        scrollBehavior = scrollBehavior,
-        overlayActive = subPageListState.isScrollInProgress && dragUp,
-    )
 
     Scaffold(
         topBar = {
@@ -233,7 +226,7 @@ internal fun PolicySubPageScaffold(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 state = subPageListState,
                 modifier = Modifier

@@ -82,7 +82,6 @@ import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PolicyTemplateCodec
-import io.github.univers629.millet.core.RecommendedMessageApps
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.ListPopupDefaults
@@ -117,6 +116,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
@@ -125,6 +125,7 @@ import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.LocalDismissState
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -412,17 +413,6 @@ fun PolicyTemplatesContent(
             )
         }
     ) {
-        item(key = "intro") {
-            WarningCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp),
-                message = "套用模板会用模板组合覆盖应用现有的 8 项策略（含下载防误冻），未包含的策略会被关闭；可选的后台 OOM 留存仅在模板指定时改写。",
-                level = WarningLevel.Notice
-            )
-        }
-
         item(key = "presets") {
             SmallTitle(text = "预设模板")
             Card(
@@ -493,29 +483,67 @@ private fun TemplateArrowRow(
     usage: Int,
     onClick: () -> Unit,
 ) {
-    ArrowPreference(
-        startAction = {
-            Icon(
-                painter = rememberSymbolPainter(MiuixIcons.Symbol.ListView),
-                contentDescription = null,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(24.dp),
-                tint = colorScheme.onBackground
-            )
-        },
-        title = template.name,
-        summary = PolicyFlag.describe(template.flags, template.oomLevel),
-        endActions = {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = rememberSymbolPainter(MiuixIcons.Symbol.ListView),
+            contentDescription = null,
+            modifier = Modifier
+                .padding(end = 16.dp)
+                .size(24.dp),
+            tint = colorScheme.onBackground,
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = template.name,
+                    fontSize = MiuixTheme.textStyles.headline1.fontSize,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                template.badge?.let { badge ->
+                    StatusTagMiuix(
+                        label = badge,
+                        backgroundColor = colorScheme.primaryContainer,
+                        contentColor = colorScheme.onPrimaryContainer,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
             Text(
-                text = if (usage > 0) "$usage 个应用" else "未使用",
-                fontSize = 13.sp,
-                color = if (usage > 0) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(end = 4.dp)
+                text = PolicyFlag.describe(template.flags, template.oomLevel),
+                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                color = colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(top = 2.dp),
             )
-        },
-        onClick = onClick
-    )
+        }
+        Text(
+            text = if (usage > 0) "$usage 个应用" else "未使用",
+            fontSize = 13.sp,
+            color = if (usage > 0) colorScheme.primary else colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(end = 4.dp),
+        )
+        Icon(
+            painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
+            contentDescription = null,
+            tint = colorScheme.onSurfaceVariantActions,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 // ============================================================================================
@@ -677,12 +705,27 @@ private fun PolicyTemplateDetailContent(
                             .weight(1f)
                             .padding(start = 12.dp)
                     ) {
-                        Text(
-                            text = template.name,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight(600),
-                            color = colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = template.name,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight(600),
+                                color = colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            template.badge?.let { badge ->
+                                StatusTagMiuix(
+                                    label = badge,
+                                    backgroundColor = colorScheme.primaryContainer,
+                                    contentColor = colorScheme.onPrimaryContainer,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusTagMiuix(
@@ -1222,7 +1265,6 @@ private fun PolicyAppPickerSheet(
     }
 
     // 全部可套用对象（不含已处于该组合的应用）；按搜索词切换时不丢失此前勾选项。
-    val isMessageTemplate = PolicyFlag.MESSAGE in template.flags
     val allEligible = remember(apps, snapshot, template) {
         apps.asSequence()
             .filter { PolicyTemplateApplier.isTargetable(it) }
@@ -1230,9 +1272,8 @@ private fun PolicyAppPickerSheet(
             .filter { (_, flags, oom) -> !template.matches(flags, oom) }
             .sortedWith(
                 compareByDescending<Triple<InstalledAppUiModel, Set<PolicyFlag>, OomProtectLevel>> {
-                    isMessageTemplate && RecommendedMessageApps.matches(it.first.packageName)
+                    it.second.isNotEmpty()
                 }
-                    .thenByDescending { it.second.isNotEmpty() }
                     .thenBy { it.first.appName.lowercase() }
                     .thenBy { it.first.isDualApp }
             )
@@ -1249,18 +1290,6 @@ private fun PolicyAppPickerSheet(
         }
     }
     val keyOf: (InstalledAppUiModel) -> String = { "${it.packageName}:${it.uid}" }
-    val recommendedKeys = remember(candidates, isMessageTemplate) {
-        if (!isMessageTemplate) {
-            emptySet()
-        } else {
-            candidates.asSequence()
-                .map { it.first }
-                .filter { RecommendedMessageApps.matches(it.packageName) }
-                .map(keyOf)
-                .toSet()
-        }
-    }
-    val allRecommendedSelected = recommendedKeys.isNotEmpty() && recommendedKeys.all { it in selected }
     val chosenApps = remember(allEligible, selected) {
         allEligible.map { it.first }.filter { keyOf(it) in selected }
     }
@@ -1300,19 +1329,6 @@ private fun PolicyAppPickerSheet(
                         selected = includeSystem,
                         onClick = { includeSystem = !includeSystem }
                     )
-                    if (recommendedKeys.isNotEmpty()) {
-                        PickerChip(
-                            text = "推荐消息 (${recommendedKeys.size})",
-                            selected = allRecommendedSelected,
-                            onClick = {
-                                selected = if (allRecommendedSelected) {
-                                    selected - recommendedKeys
-                                } else {
-                                    selected + recommendedKeys
-                                }
-                            }
-                        )
-                    }
                     Spacer(Modifier.weight(1f))
                     PickerChip(
                         text = "全选结果",
@@ -1355,7 +1371,6 @@ private fun PolicyAppPickerSheet(
                     items(candidates, key = { "pick:${keyOf(it.first)}" }) { (app, flags, oom) ->
                         val key = keyOf(app)
                         val checked = key in selected
-                        val isRecommended = isMessageTemplate && RecommendedMessageApps.matches(app.packageName)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1373,26 +1388,12 @@ private fun PolicyAppPickerSheet(
                                     .size(38.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
-                                        fontWeight = FontWeight(550),
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (isRecommended) {
-                                        StatusTagMiuix(
-                                            label = "推荐",
-                                            backgroundColor = colorScheme.primaryContainer,
-                                            contentColor = colorScheme.onPrimaryContainer,
-                                            fontSize = 10.sp,
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
+                                    fontWeight = FontWeight(550),
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
                                 Text(
                                     text = policyStateLabel(flags, oom, templates),
                                     fontSize = 12.sp,

@@ -117,6 +117,7 @@ data class PolicyTemplate(
     val description: String,
     val builtIn: Boolean,
     val oomLevel: OomProtectLevel? = null,
+    val badge: String? = null,
 ) {
     /** 应用当前策略集合与模板完全一致（若模板指定了 OOM 档位则一并比对）才算「在用」。 */
     fun matches(current: Set<PolicyFlag>, currentOom: OomProtectLevel? = null): Boolean {
@@ -290,36 +291,6 @@ object PolicyRules {
     }
 }
 
-/**
- * 批量套用消息类模板时的常见即时通讯与邮件应用推荐包名表（仅作勾选快捷入口，不自动写入任何策略）。
- */
-object RecommendedMessageApps {
-    val PACKAGES: Set<String> = linkedSetOf(
-        "com.tencent.mm",
-        "com.tencent.mobileqq",
-        "com.tencent.tim",
-        "com.tencent.wework",
-        "com.alibaba.android.rimet",
-        "com.ss.android.lark",
-        "org.telegram.messenger",
-        "org.telegram.messenger.web",
-        "org.thunderdog.challegram",
-        "tw.nekomimi.nekogram",
-        "com.whatsapp",
-        "com.discord",
-        "jp.naver.line.android",
-        "org.thoughtcrime.securesms",
-        "com.facebook.orca",
-        "com.Slack",
-        "com.tencent.androidqqmail",
-        "com.netease.mobimail",
-        "com.microsoft.office.outlook",
-        "com.google.android.gm",
-    )
-
-    fun matches(packageName: String): Boolean = packageName in PACKAGES
-}
-
 /** 内置预设模板，ID 固定，便于路由与跨代迁移。 */
 object PolicyTemplatePresets {
 
@@ -336,7 +307,7 @@ object PolicyTemplatePresets {
             id = "builtin_message",
             name = "消息保活",
             flags = setOf(PolicyFlag.MESSAGE),
-            description = "正常冻结，保留长连接并在收到推送或切网时短暂解冻处理消息。适合微信、QQ、Telegram 等主力聊天与邮件应用。",
+            description = "正常冻结，保留长连接并在收到推送或切网时短暂解冻处理消息。适合聊天、邮件、待办提醒等需要及时接收消息的应用。",
             builtIn = true,
         ),
         PolicyTemplate(
@@ -350,6 +321,7 @@ object PolicyTemplatePresets {
             ),
             description = "离开前台快速冻结，压制同步 Binder、后台服务等非消息唤醒；保留深睡网络、长连接保活、内核网络包与官方推送唤醒，保障息屏与深睡下消息和来电秒冻秒解。",
             builtIn = true,
+            badge = "新",
         ),
         PolicyTemplate(
             id = "builtin_fgs",

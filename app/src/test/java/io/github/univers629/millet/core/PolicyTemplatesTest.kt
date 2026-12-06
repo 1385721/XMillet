@@ -213,9 +213,8 @@ class PolicyTemplatesTest {
         assertFalse(PolicyRules.isValid(setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.DOWNLOAD_PROTECT)))
         assertFalse(PolicyRules.isValid(setOf(PolicyFlag.WHITE), OomProtectLevel.STRONG))
         assertTrue(PolicyRules.isValid(setOf(PolicyFlag.WHITE), OomProtectLevel.OFF))
-        assertTrue(RecommendedMessageApps.matches("com.tencent.mm"))
-        assertTrue(RecommendedMessageApps.matches("org.telegram.messenger"))
-        assertFalse(RecommendedMessageApps.matches("com.example.game"))
+        assertEquals("新", forceMessage.badge)
+        assertTrue(PolicyTemplatePresets.ALL.none { "微信" in it.description || "Telegram" in it.description })
     }
 
     @Test

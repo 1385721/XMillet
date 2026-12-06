@@ -214,8 +214,8 @@ fun ThemeSettingsScreenMiuix(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "悬浮底栏样式",
-                            summary = "Miuix 玻璃为组件库 Glass 液态玻璃底栏；iOS 液态玻璃带透镜折射与高光",
+                            title = "悬浮底栏",
+                            summary = "关闭或选择不同样式的悬浮底栏",
                             items = listOf("关闭", "Miuix 玻璃", "iOS 液态玻璃"),
                             selectedIndex = themeState.floatingBottomBarStyle,
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
@@ -234,7 +234,7 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "背景模糊",
-                            summary = "统一控制顶栏、底栏、弹窗与卡片玻璃：关闭后全部回退为纯色，高斯为整块毛玻璃，渐进为顶栏边缘渐隐",
+                            summary = "统一控制顶栏、底栏、弹窗与卡片玻璃",
                             items = listOf("关闭", "高斯模糊", "渐进式模糊"),
                             selectedIndex = themeState.blurMode.preferenceIndex,
                             onSelectedIndexChange = { idx ->

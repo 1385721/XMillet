@@ -137,7 +137,7 @@ object FrozenSocketRetention {
 
     private fun messageAppUids(): Set<Int> {
         val prefs = PrefReader.systemPrefs
-        return MessageAppNetworkWake.resolveActiveMessageAppUids(prefs).toHashSet()
+        return MessageAppNetworkWake.getCachedActiveMessageAppUids(prefs)
     }
 
     private fun hookLog(message: String) {

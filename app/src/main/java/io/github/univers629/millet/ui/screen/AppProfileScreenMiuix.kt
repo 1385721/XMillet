@@ -85,12 +85,12 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
 import top.yukonga.miuix.kmp.icon.symbol.Blocklist
 import top.yukonga.miuix.kmp.icon.symbol.ControlCenter
 import top.yukonga.miuix.kmp.icon.symbol.CoolingFan
-import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.NoNetwork1
 import top.yukonga.miuix.kmp.icon.symbol.NotificationsStatusBar
@@ -682,12 +682,12 @@ fun AppProfileContent(
                         val downloadProtectSummary = when {
                             inWhite -> "当前已加入免冻结白名单，无需重复开启"
                             inForceFreeze -> "当前已开启强制冻结，下载防误冻不会阻止强冻"
-                            else -> "仅在准备冻结时按需采样双向网速（零轮询），超过 100 KB/s 时暂缓冻结，避免网盘/浏览器/游戏更新断流"
+                            else -> "仅在准备冻结时采样双向网速，超过 100 KB/s 时暂缓冻结，避免网盘/浏览器/游戏更新断流"
                         }
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Download),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.ArrowDown),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -722,7 +722,7 @@ fun AppProfileContent(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "后台留存（OOM 保护）",
+                            title = "后台留存（低内存机型防误杀）",
                             summary = oomSummary,
                             items = OomProtectLevel.entries.map { it.label },
                             selectedIndex = oomLevel.ordinal,

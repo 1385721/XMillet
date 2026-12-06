@@ -44,11 +44,12 @@ object PrefsKeys {
     /** 冻结后触发系统原生内存压缩（事件驱动、单 PID 10 分钟冷却、全局 5 秒限速）。 */
     const val POST_FREEZE_COMPACT = "postFreezeCompact"
 
-    /** 严格冻结广播过滤：补齐静态广播跳过并收窄消息应用动态广播豁免（保留 MiPush/FCM 与网络切换）。 */
-    const val STRICT_FROZEN_BROADCAST = "strictFrozenBroadcast"
-
-    /** 拦截后台第三方应用对已冻结托管目标的跨包 Service 互拉。 */
-    const val BLOCK_BG_SERVICE_WAKE = "blockBgServiceWake"
+    /**
+     * 拦截后台互拉与冗余广播：
+     * - 阻止已确认处于后台的第三方应用通过 `startService`/`bindService` 拉起已冻结托管应用（A13–A17）；
+     * - 收窄冻结态消息应用的动态广播豁免（A13–A17）并在 A14+ 跳过被动静态清单广播，保留官方推送、网络切换与前台交互。
+     */
+    const val BLOCK_BG_WAKE = "blockBgWake"
 
     /**
      * 息屏未充电且冻结态下延后普通周期/高频自重排 Alarm、非加急周期/链式 Job 与自动账号同步。
@@ -58,9 +59,6 @@ object PrefsKeys {
      * 亮屏后交还系统）。
      */
     const val DEFER_FROZEN_PERIODIC = "deferFrozenPeriodic"
-
-    /** 自动填充（Autofill）与通行密钥（Passkey / CredentialManager）会话期间自动解冻并短时防误冻。 */
-    const val PROTECT_AUTOFILL_CREDENTIAL_SESSION = "protectAutofillCredentialSession"
 
     // 2. 应用策略目标集合：主用户包名或双开包名#999
     const val WHITE_APP_SET = "whiteAppSet"
@@ -112,10 +110,8 @@ object PrefsKeys {
         FREEZE_STATS,
         FREEZE_DUAL_APP,
         POST_FREEZE_COMPACT,
-        STRICT_FROZEN_BROADCAST,
-        BLOCK_BG_SERVICE_WAKE,
+        BLOCK_BG_WAKE,
         DEFER_FROZEN_PERIODIC,
-        PROTECT_AUTOFILL_CREDENTIAL_SESSION,
         WHITE_APP_SET,
         MESSAGE_APP_SET,
         FORCE_FREEZE_SET,
@@ -152,10 +148,8 @@ object PrefsDefaults {
     const val FREEZE_STATS = true
     const val FREEZE_DUAL_APP = true
     const val POST_FREEZE_COMPACT = false
-    const val STRICT_FROZEN_BROADCAST = false
-    const val BLOCK_BG_SERVICE_WAKE = false
-    const val DEFER_FROZEN_PERIODIC = false
-    const val PROTECT_AUTOFILL_CREDENTIAL_SESSION = true
+    const val BLOCK_BG_WAKE = true
+    const val DEFER_FROZEN_PERIODIC = true
 
     // Set<String> 默认值（保持 LinkedHashSet 顺序语义）
     val WHITE_APP_SET: Set<String> = emptySet()
@@ -193,10 +187,8 @@ object PrefsDefaults {
         PrefsKeys.FREEZE_STATS -> FREEZE_STATS
         PrefsKeys.FREEZE_DUAL_APP -> FREEZE_DUAL_APP
         PrefsKeys.POST_FREEZE_COMPACT -> POST_FREEZE_COMPACT
-        PrefsKeys.STRICT_FROZEN_BROADCAST -> STRICT_FROZEN_BROADCAST
-        PrefsKeys.BLOCK_BG_SERVICE_WAKE -> BLOCK_BG_SERVICE_WAKE
+        PrefsKeys.BLOCK_BG_WAKE -> BLOCK_BG_WAKE
         PrefsKeys.DEFER_FROZEN_PERIODIC -> DEFER_FROZEN_PERIODIC
-        PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION -> PROTECT_AUTOFILL_CREDENTIAL_SESSION
         else -> false
     }
 
@@ -229,10 +221,8 @@ enum class PrefGroup(val keys: Set<String>) {
             PrefsKeys.FREEZE_STATS,
             PrefsKeys.FREEZE_DUAL_APP,
             PrefsKeys.POST_FREEZE_COMPACT,
-            PrefsKeys.STRICT_FROZEN_BROADCAST,
-            PrefsKeys.BLOCK_BG_SERVICE_WAKE,
+            PrefsKeys.BLOCK_BG_WAKE,
             PrefsKeys.DEFER_FROZEN_PERIODIC,
-            PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
 
         )
     ),
@@ -289,10 +279,8 @@ data class PrefsSnapshot(
     val freezeStats: Boolean = PrefsDefaults.FREEZE_STATS,
     val freezeDualApp: Boolean = PrefsDefaults.FREEZE_DUAL_APP,
     val postFreezeCompact: Boolean = PrefsDefaults.POST_FREEZE_COMPACT,
-    val strictFrozenBroadcast: Boolean = PrefsDefaults.STRICT_FROZEN_BROADCAST,
-    val blockBgServiceWake: Boolean = PrefsDefaults.BLOCK_BG_SERVICE_WAKE,
+    val blockBgWake: Boolean = PrefsDefaults.BLOCK_BG_WAKE,
     val deferFrozenPeriodic: Boolean = PrefsDefaults.DEFER_FROZEN_PERIODIC,
-    val protectAutofillCredentialSession: Boolean = PrefsDefaults.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
 
     // 4 个 Doze 布尔开关
     val dozeLog: Boolean = PrefsDefaults.DOZE_LOG,

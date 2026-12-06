@@ -87,7 +87,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ### 6. 冻结态唤醒治理（跨包 Service / 周期 Alarm / Job 与自动同步）
 
-三个运行时对象（`system/BackgroundServiceWakeGate.kt`、`system/FrozenAlarmDeferral.kt`、`system/FrozenJobAndSyncDeferral.kt`）只负责取参数、调用策略与保存待重放数据，全部裁决由 `core/WakeGovernancePolicy.kt` 的纯函数给出。跨包 Service 拦截由独立开关 `blockBgServiceWake` 控制；Alarm、Job 与自动同步共用开关 `deferFrozenPeriodic`。延后项在亮屏、插电、目标 UID 解冻、开关关闭与热重载时回放。
+三个运行时对象（`system/BackgroundServiceWakeGate.kt`、`system/FrozenAlarmDeferral.kt`、`system/FrozenJobAndSyncDeferral.kt`）只负责取参数、调用策略与保存待重放数据，全部裁决由 `core/WakeGovernancePolicy.kt` 的纯函数给出。跨包 Service 拦截与冗余广播严格过滤（`S9`/`S9_STATIC`/`S10`）共用开关 `blockBgWake`；Alarm、Job 与自动同步共用开关 `deferFrozenPeriodic`。延后项在亮屏、插电、目标 UID 解冻、开关关闭与热重载时回放。
 
 | ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
 | --- | --- | --- | --- | --- |
@@ -104,7 +104,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 | ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
 | --- | --- | --- | --- | --- |
-| `S55_FROZEN_SOCKET_RETENTION` | `ConnectivityService#handleDestroyFrozenSockets(int[] uids, int[] states)`（按实例类层级查找，`Connectivity` 可能来自独立 APEX 类加载器） | `BEFORE` → 改写 `args[1]` | 全版本（取不到 `connectivity` 本地实例或方法时降级为未安装，不影响其它 Hook） | 把 `states[i] == UID_FROZEN(1)` 且 UID 属于「消息应用」名单（含双开）的项改写为 `UID_UNFROZEN(2)`，其余销毁理由（防火墙等）保持原样；原型数组不改，需要时复制后再回填 |
+| `S55_FROZEN_SOCKET_RETENTION` | `ConnectivityService#handleDestroyFrozenSockets(int[] uids, int[] states)`（按实例类层级查找，`Connectivity` 可能来自独立 APEX 类加载器） | `BEFORE` → 改写 `args[1]` | `SDK_INT > 33`（Android 14+；A13 无冻结拆链行为按门控跳过） | 把 `states[i] == UID_FROZEN(1)` 且 UID 属于活跃「消息应用」名单（含双开，排除压制项）的项改写为 `UID_UNFROZEN(2)`，其余销毁理由保持原样；热重载时取消延迟重试 |
 
 ### 8. 消息应用唤醒窗口
 
@@ -112,7 +112,18 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 | ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
 | --- | --- | --- | --- | --- |
-| `S56_NOTIFICATION_POSTED` | `com.android.server.notification.NotificationManagerService#enqueueNotificationInternal(...)`（服务类缺失时尝试 `NotificationManagerServiceImpl`；方法需含 `String` 参数） | `BEFORE`（只观测，不改返回值） | 全版本（类或方法缺失时降级为未安装） | 从参数表中取第一个非空 `String` 包名，命中「消息应用」名单后用 `PackageManager.getApplicationInfo(pkg, 0).uid` 解析 UID；仅当该 UID 处于本模块打开的窗口内才动作，回调投递到 `XMillet-MemBg` 线程，通知链路上的任何异常都被吞掉 |
+| `S56_NOTIFICATION_POSTED` | `com.android.server.notification.NotificationManagerService#enqueueNotificationInternal(...)`（按 `parameterCount` 选最长内部实现重载：`A13` 9 参 / `A14` 10–11 参 / `A15` 11 参 / `A16–A17` 12 参） | `BEFORE`（只观测，不改返回值） | 全版本（类或方法缺失时降级为未安装） | 直接读取 `args[2]` 的 `callingUid`（零 PM IPC、原生支持双开），仅当该 UID 处于本模块打开的活跃唤醒窗口时在 `XMillet-MemBg` 线程提前收尾；异常完全吞掉不影响系统投递 |
+
+### 9. 密码填充与通行密钥会话保护
+
+`system/AutofillCredentialShield.kt` 监控系统自动填充与通行密钥会话生命周期，会话开始时通过官方 `GreezeManagerService#thawUid` 短时解冻处于冻结态的密码管理器并在冻结闸门（`GateDecision`）授予会话期免冻，会话结束或 5 分钟 TTL 兜底后立即撤回。另 `system/OnDemandDownloadShield.kt` 在冻结闸门内直接读取公开 `TrafficStats` 计数实现按需下载网速防误冻，无需新增 Hook 点。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S57_AUTOFILL_START` | `AutofillManagerServiceImpl#startSessionLocked(...)` | `AFTER` | 全版本（`A13–A16` 12 参 / `A17` 13 参，按返回 `long` 且 `parameterCount` 最大匹配） | 会话成功创建后登记 `(userId, sessionId) -> providerPackage` 并异步解冻冻结态密码管理器 |
+| `S58_AUTOFILL_END` | `AutofillManagerServiceImpl#removeSessionLocked(int)` | `AFTER` | 全版本（签名一致） | 移除会话记录并立即撤回免冻豁免 |
+| `S59_CREDENTIAL_START` | `CredentialManagerServiceImpl#initiateProviderSessionForRequestLocked(RequestSession, List)` | `AFTER` | `SDK_INT > 33`（Android 14+；A13 无 CredentialManager API） | 通行密钥提供方会话创建后登记会话并异步解冻冻结态密码管理器 |
+| `S60_CREDENTIAL_END` | `RequestSession#finishSession(...)` | `BEFORE` | `SDK_INT > 33`（`A14` 1 参 / `A15–A17` 2 参，按 `parameterCount` 最大匹配） | 遍历 `mProviders` 清除该请求关联的全部提供方会话记录并恢复正常冻结 |
 
 ---
 

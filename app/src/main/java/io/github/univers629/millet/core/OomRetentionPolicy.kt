@@ -37,6 +37,8 @@ object OomRetentionPolicy {
     const val ADJ_MIN = 0
     const val ADJ_MAX = 999
     const val ADJ_FOREGROUND = 0
+    /** AOSP `ActivityManager.PROCESS_STATE_TOP`（仅真实顶层可见 Activity，排除 `BOUND_TOP=3` / `FGS=4` 等后台绑定服务）。 */
+    const val PROC_STATE_TOP = 2
     const val TOP_ADJ_THAW_COOLDOWN_MS = 2_000L
     const val TOP_ADJ_THAW_WINDOW_MS = 600_000L
     const val TOP_ADJ_THAW_MAX_PER_WINDOW = 3
@@ -176,18 +178,21 @@ object OomRetentionPolicy {
 
     /**
      * 判断是否应触发 TOP-adj 解冻兜底：亮屏状态下，某处于冻结态的受管 UID 被 OomAdjuster 提权至
-     * `mCurAdj == 0`（FOREGROUND_APP_ADJ）且已超过冷却期时，触发一次官方解冻防止前台卡死或白屏。
+     * 真实顶层前台（`mCurAdj == 0` 且 `mCurProcState == PROCESS_STATE_TOP(2)`）且已超过冷却期时，
+     * 触发一次官方解冻防止前台卡死或白屏；排除仅因桌面小组件/前台绑定而拿到 `adj=0` 的后台服务
+     * （如 `PROCESS_STATE_BOUND_TOP=3` / `FGS=4`），避免与 Greeze 反复冻结解冻拉扯。
      */
     fun shouldTriggerTopAdjThaw(
         isScreenOn: Boolean,
         isUidFrozen: Boolean,
         curAdj: Int,
+        curProcState: Int,
         nowMs: Long,
         lastThawMs: Long?,
         thawsInWindow: Int = 0,
         cooldownMs: Long = TOP_ADJ_THAW_COOLDOWN_MS,
     ): Boolean {
-        if (!isScreenOn || !isUidFrozen || curAdj != ADJ_FOREGROUND) return false
+        if (!isScreenOn || !isUidFrozen || curAdj != ADJ_FOREGROUND || curProcState != PROC_STATE_TOP) return false
         if (thawsInWindow >= TOP_ADJ_THAW_MAX_PER_WINDOW) return false
         if (lastThawMs != null && nowMs >= lastThawMs && nowMs - lastThawMs < cooldownMs) return false
         return true

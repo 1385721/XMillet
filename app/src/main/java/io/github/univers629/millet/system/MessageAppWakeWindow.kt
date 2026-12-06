@@ -3,8 +3,6 @@ package io.github.univers629.millet.system
 import android.annotation.SuppressLint
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.PowerManager
 import android.os.SystemClock
 import io.github.libxposed.api.XposedInterface
@@ -34,6 +32,7 @@ object MessageAppWakeWindow {
 
     private const val WINDOW_MS = WakeWindowPolicy.WINDOW_MS
     private const val DELIVERED_GRACE_MS = 800L
+    private const val REGISTER_ECHO_SUPPRESS_MS = 2_000L
     private const val MAX_TRACKED_UIDS = 128
 
     private const val THAW_REASON = "XMillet network switch"
@@ -67,6 +66,12 @@ object MessageAppWakeWindow {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
+    private var lastDefaultNetworkHandle: Long = -1L
+
+    @Volatile
+    private var monitorRegisteredAtMs: Long = 0L
+
+    @Volatile
     private var notificationHookInstalled: Boolean = false
 
     @Volatile
@@ -85,16 +90,28 @@ object MessageAppWakeWindow {
                 scheduleMonitorRetry("连接服务未就绪")
                 return
             }
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (hotReloading) return
+                    val handle = network.networkHandle
+                    val prev = lastDefaultNetworkHandle
+                    lastDefaultNetworkHandle = handle
+                    // 注册瞬间系统会立即回抛当前已在线默认网络，不视为真实切网；同一句柄重复回调也不唤醒
+                    if (prev == handle) return
+                    val elapsedSinceRegister = SystemClock.uptimeMillis() - monitorRegisteredAtMs
+                    if (prev == -1L && elapsedSinceRegister in 0..REGISTER_ECHO_SUPPRESS_MS) return
                     BackgroundMemoryExecutor.post(TOKEN) { openOnNetworkSwitch() }
                 }
+
+                override fun onLost(network: Network) {
+                    if (lastDefaultNetworkHandle == network.networkHandle) {
+                        lastDefaultNetworkHandle = -1L
+                    }
+                }
             }
-            manager.registerNetworkCallback(request, callback)
+            lastDefaultNetworkHandle = -1L
+            monitorRegisteredAtMs = SystemClock.uptimeMillis()
+            manager.registerDefaultNetworkCallback(callback)
             networkCallback = callback
             monitorAttempts.set(0)
             Logger.alwaysWarn("切网短解冻监听已注册")
@@ -300,7 +317,11 @@ object MessageAppWakeWindow {
         val context = SystemState.systemContext ?: return
         val packages = SystemState.getPackagesForUidBlocking(uid)
         if (!AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, uid)) return
-        if (ForegroundState.isUidVisible(uid) == true) return
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)) return
+        // 前台、实时顶层或前台快照不可用时绝不回冻，防止用户刚好打开消息应用被收尾误冻
+        if (ForegroundState.isUidVisible(uid) != false) return
+        if (SystemState.isUidGreezeForegroundForThaw(uid)) return
+        if (packages.any { SystemState.isPackageCurrentlyForeground(it) }) return
         if (SystemState.isUidFrozen(uid)) return
         if (SystemState.isSystemAppUid(uid)) return
         if (packages.any { ActiveImeTracker.isProtectedSystemServiceApp(context, it, prefs, uid) }) return
@@ -337,6 +358,8 @@ object MessageAppWakeWindow {
             releaseWindowLockIfIdle()
             wakeLock = null
         }
+        lastDefaultNetworkHandle = -1L
+        monitorRegisteredAtMs = 0L
         notificationHookInstalled = false
     }
 }

@@ -305,7 +305,7 @@ object BroadcastAndDozeHooks {
      * S9（PA(1)）：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, BroadcastFilter)
      * 门控：`SDK_INT > 33`（Android 14+ 新广播管线）。
      * 冻结中的非系统、非白名单应用直接返回非空跳过原因字符串（核心网络状态广播交回系统处理）；
-     * 开启 `strictFrozenBroadcast` 时，冻结消息应用仅放行官方推送发送方、核心网络切换与前台跨应用交互。
+     * 开启 `blockBgWake` 时，冻结消息应用仅放行官方推送发送方、核心网络切换与前台跨应用交互。
      */
     fun buildS9BroadcastSkipPolicyHook(): HookSpec = HookSpec(
         id = "S9",
@@ -375,7 +375,7 @@ object BroadcastAndDozeHooks {
 
             val meta = extractBroadcastMeta(param.args.getOrNull(0))
             if (isActiveMessageApp) {
-                if (!prefs.strictFrozenBroadcast) {
+                if (!prefs.blockBgWake) {
                     return@HookSpec param.invokeOriginal()
                 }
                 val skipMsg = BroadcastGovernancePolicy.shouldSkipFrozenMessageDynamicBroadcast(
@@ -401,7 +401,7 @@ object BroadcastAndDozeHooks {
             if (!HookDecisions.shouldSkipFrozenBroadcast(meta.action)) {
                 return@HookSpec param.invokeOriginal()
             }
-            if (prefs.strictFrozenBroadcast &&
+            if (prefs.blockBgWake &&
                 (meta.callerPackage == "com.android.systemui" ||
                     BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage))
             ) {
@@ -421,7 +421,7 @@ object BroadcastAndDozeHooks {
     /**
      * S9_STATIC：BroadcastSkipPolicy#shouldSkipMessage(BroadcastRecord, ResolveInfo[, boolean])
      * 门控：`SDK_INT > 33`（Android 14+ 静态清单广播管线）。
-     * 仅在开启 `strictFrozenBroadcast` 且目标 UID 已冻结时生效，阻止被动静态广播在源头拉起已冻结应用，
+     * 仅在开启 `blockBgWake` 且目标 UID 已冻结时生效，阻止被动静态广播在源头拉起已冻结应用，
      * 同时始终放行系统核心、免冻白名单、官方推送通道、关键静态动作（微件/媒体键/启动/安装更新等）与前台跨应用交互。
      */
     fun buildS9StaticBroadcastSkipHook(): HookSpec = HookSpec(
@@ -445,7 +445,7 @@ object BroadcastAndDozeHooks {
         successLog = "静态广播源头跳过钩子注册成功",
         replace = { param ->
             val prefs = PrefReader.systemPrefs
-            if (!prefs.strictFrozenBroadcast || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+            if (!prefs.blockBgWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec param.invokeOriginal()
             }
             val resolveInfo = param.args.getOrNull(1) as? ResolveInfo
@@ -561,7 +561,7 @@ object BroadcastAndDozeHooks {
                 AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, procState.uid)
             val isActiveMessageApp = !suppressed &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, procState.uid)
-            if (isActiveMessageApp && !prefs.strictFrozenBroadcast) {
+            if (isActiveMessageApp && !prefs.blockBgWake) {
                 return@HookSpec param.invokeOriginal()
             }
 
@@ -581,7 +581,7 @@ object BroadcastAndDozeHooks {
                         )
                     } else {
                         HookDecisions.shouldSkipFrozenBroadcast(meta.action) &&
-                            !(prefs.strictFrozenBroadcast &&
+                            !(prefs.blockBgWake &&
                                 (meta.callerPackage == "com.android.systemui" ||
                                     BroadcastGovernancePolicy.isVerifiedPushBroadcast(meta.action, meta.callerPackage)))
                     }

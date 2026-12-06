@@ -263,11 +263,11 @@ fun OobeScreenMiuix(
             Toast.makeText(
                 context,
                 if (requested) {
-                    "已打开 LSPosed 管理器，请在模块列表中找到 XMillet 并启用（作用域：系统框架 + 电量与性能）"
+                    "请在 LSPosed 中启用推荐作用域，首次启用或卸载重装后需重启手机生效"
                 } else {
-                    "未找到 LSPosed 管理器，请手动打开并启用 XMillet"
+                    "请在 LSPosed 中启用推荐作用域，首次启用或卸载重装后需重启手机生效"
                 },
-                if (requested) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                Toast.LENGTH_LONG
             ).show()
         }
     }

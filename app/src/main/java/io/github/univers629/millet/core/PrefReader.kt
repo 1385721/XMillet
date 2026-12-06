@@ -142,15 +142,6 @@ object PrefReader {
                     updated
                 )
             }
-            if (changedKey == PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION ||
-                prev.protectAutofillCredentialSession != updated.protectAutofillCredentialSession
-            ) {
-                dispatchSystemReloadCallback(
-                    PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION,
-                    PrefGroup.MILLET_FLAGS,
-                    updated
-                )
-            }
         }
         if (group == null || group == PrefGroup.DOZE_FLAGS) {
             if (changedKey == PrefsKeys.ENABLE_DOZE || prev.enableDoze != updated.enableDoze) {
@@ -260,7 +251,7 @@ object PrefReader {
                 "blockCloudFrozen=${snapshot.blockCloudFrozenWhitelist}, " +
                 "freezeStats=${snapshot.freezeStats}, freezeDualApp=${snapshot.freezeDualApp}, " +
                 "postFreezeCompact=${snapshot.postFreezeCompact}, " +
-                "strictBcast=${snapshot.strictFrozenBroadcast}, blockBgSvc=${snapshot.blockBgServiceWake}, " +
+                "blockBgWake=${snapshot.blockBgWake}, " +
                 "deferPeriodic=${snapshot.deferFrozenPeriodic}, " +
                 "enableDoze=${snapshot.enableDoze}, " +
                 "whiteAppSet=${snapshot.whiteAppSet.size}, " +
@@ -324,13 +315,8 @@ object PrefReader {
                 freezeStats = getBooleanOrDefault(raw, PrefsKeys.FREEZE_STATS),
                 freezeDualApp = getBooleanOrDefault(raw, PrefsKeys.FREEZE_DUAL_APP),
                 postFreezeCompact = getBooleanOrDefault(raw, PrefsKeys.POST_FREEZE_COMPACT),
-                strictFrozenBroadcast = getBooleanOrDefault(raw, PrefsKeys.STRICT_FROZEN_BROADCAST),
-                blockBgServiceWake = getBooleanOrDefault(raw, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
-                deferFrozenPeriodic = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_PERIODIC),
-                protectAutofillCredentialSession = getBooleanOrDefault(
-                    raw,
-                    PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION
-                )
+                blockBgWake = getBlockBgWakeOrLegacy(raw),
+                deferFrozenPeriodic = getBooleanOrDefault(raw, PrefsKeys.DEFER_FROZEN_PERIODIC)
             )
 
             PrefGroup.DOZE_FLAGS -> base.copy(
@@ -363,6 +349,14 @@ object PrefReader {
 
     private fun getBooleanOrDefault(raw: Map<String, Any?>, key: String): Boolean {
         return (raw[key] as? Boolean) ?: PrefsDefaults.booleanDefault(key)
+    }
+
+    private fun getBlockBgWakeOrLegacy(raw: Map<String, Any?>): Boolean {
+        (raw[PrefsKeys.BLOCK_BG_WAKE] as? Boolean)?.let { return it }
+        val hasLegacy = raw.containsKey("strictFrozenBroadcast") || raw.containsKey("blockBgServiceWake")
+        if (!hasLegacy) return PrefsDefaults.BLOCK_BG_WAKE
+        return (raw["strictFrozenBroadcast"] as? Boolean == true) ||
+            (raw["blockBgServiceWake"] as? Boolean == true)
     }
 
     private fun getStringSetOrDefault(raw: Map<String, Any?>, key: String): Set<String> {
@@ -408,14 +402,25 @@ object PrefReader {
         synchronized(migratedUiPrefs) {
             if (!migratedUiPrefs.add(prefs)) return
         }
-        val staleKeys = listOf("fastScreenOffFreeze", "launchModePolicy", "dozeEnterDelaySec")
-            .filter { prefs.contains(it) }
+        val staleKeys = listOf(
+            "fastScreenOffFreeze",
+            "launchModePolicy",
+            "dozeEnterDelaySec",
+            "strictFrozenBroadcast",
+            "blockBgServiceWake",
+            "protectAutofillCredentialSession",
+        ).filter { prefs.contains(it) }
         val version = runCatching { prefs.getInt(PrefsSchema.KEY_SCHEMA_VERSION, 0) }.getOrDefault(0)
         if (version >= PrefsSchema.CURRENT_VERSION && staleKeys.isEmpty()) return
+        val migrateBlockBgWake = !prefs.contains(PrefsKeys.BLOCK_BG_WAKE) &&
+            (prefs.getBoolean("strictFrozenBroadcast", false) || prefs.getBoolean("blockBgServiceWake", false))
         val raw = readRawUiSnapshot(prefs)
         val result = PrefsSchema.sanitizeSnapshot(raw)
         val migrateCloudWhitelistDefaultOff = version < PrefsSchema.VERSION_CLOUD_WHITELIST_DEFAULT_OFF
         applyPrefsSuppressed(prefs, clearFirst = false) {
+            if (migrateBlockBgWake) {
+                putBoolean(PrefsKeys.BLOCK_BG_WAKE, true)
+            }
             for (stale in staleKeys) remove(stale)
             if (migrateCloudWhitelistDefaultOff) {
                 putBoolean(PrefsKeys.BLOCK_CLOUD_DOZE_WHITELIST, PrefsDefaults.BLOCK_CLOUD_DOZE_WHITELIST)
@@ -515,10 +520,8 @@ object PrefReader {
         freezeStats = readUiBoolean(prefs, PrefsKeys.FREEZE_STATS),
         freezeDualApp = readUiBoolean(prefs, PrefsKeys.FREEZE_DUAL_APP),
         postFreezeCompact = readUiBoolean(prefs, PrefsKeys.POST_FREEZE_COMPACT),
-        strictFrozenBroadcast = readUiBoolean(prefs, PrefsKeys.STRICT_FROZEN_BROADCAST),
-        blockBgServiceWake = readUiBoolean(prefs, PrefsKeys.BLOCK_BG_SERVICE_WAKE),
+        blockBgWake = readUiBoolean(prefs, PrefsKeys.BLOCK_BG_WAKE),
         deferFrozenPeriodic = readUiBoolean(prefs, PrefsKeys.DEFER_FROZEN_PERIODIC),
-        protectAutofillCredentialSession = readUiBoolean(prefs, PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION),
         dozeLog = readUiBoolean(prefs, PrefsKeys.DOZE_LOG),
         enableDoze = readUiBoolean(prefs, PrefsKeys.ENABLE_DOZE),
         skipStateCheck = readUiBoolean(prefs, PrefsKeys.SKIP_STATE_CHECK),

@@ -229,6 +229,14 @@ object OomRetentionController {
     }
 
     /**
+     * 热重载完成后补同步当前已处于官方冻结态的 UID（重建 `knownFrozenUids` 并补下发 OOM 留存）。
+     */
+    fun onHotReloaded(prefs: PrefsSnapshot) {
+        if (!SystemState.isGreezeReady) return
+        onConfigReloaded(prefs)
+    }
+
+    /**
      * 配置变更热同步（`OOM_PROTECT_SET` / `WHITE_APP_SET` / `*`）：
      * - 被关闭或加入白名单的冻结 UID 立即恢复原生 `mMaxAdj` 并回写当前 `mSetAdj` 至 LMKD；
      * - 已处于冻结态的新增/改档 UID 立即生效新的留存档位。
@@ -305,14 +313,18 @@ object OomRetentionController {
         if (uid < 10000) return
         val curAdj = readCurAdjFast(proc)
 
-        // 1. TOP-adj 解冻兜底：亮屏下若已冻结 UID 已被提权到前台（mCurAdj == 0），异步核验并官方解冻
+        // 1. TOP-adj 解冻兜底：亮屏下仅当已冻结 UID 真实进入顶层前台（mCurAdj == 0 且 mCurProcState == PROCESS_STATE_TOP）
+        //    才异步核验并官方解冻，排除小组件/前台绑定服务（BOUND_TOP=3 / FGS=4）导致的误解冻乒乓
         if (curAdj == OomRetentionPolicy.ADJ_FOREGROUND &&
             uid in knownFrozenUids &&
             !ForegroundState.isScreenOff
         ) {
-            restoreOverridesForUid(uid, writeBackLmkd = false)
-            scheduleTopAdjThaw(uid)
-            return
+            val curProcState = readCurProcStateFast(proc)
+            if (curProcState == OomRetentionPolicy.PROC_STATE_TOP) {
+                restoreOverridesForUid(uid, writeBackLmkd = false)
+                scheduleTopAdjThaw(uid, curProcState)
+                return
+            }
         }
 
         if (activeTargetsByKey.isEmpty()) return
@@ -347,7 +359,7 @@ object OomRetentionController {
         }
     }
 
-    private fun scheduleTopAdjThaw(uid: Int) {
+    private fun scheduleTopAdjThaw(uid: Int, curProcState: Int) {
         val now = SystemClock.uptimeMillis()
         val last = lastTopAdjThawAt[uid]
         val recent = topAdjThawHistory(uid, now)
@@ -355,6 +367,7 @@ object OomRetentionController {
                 isScreenOn = !ForegroundState.isScreenOff,
                 isUidFrozen = true,
                 curAdj = OomRetentionPolicy.ADJ_FOREGROUND,
+                curProcState = curProcState,
                 nowMs = now,
                 lastThawMs = last,
                 thawsInWindow = recent.size,
@@ -369,6 +382,12 @@ object OomRetentionController {
         lastTopAdjThawAt[uid] = now
         BackgroundMemoryExecutor.post(OOM_TOKEN) {
             if (ForegroundState.isScreenOff || !SystemState.isGreezeReady) return@post
+            // 系统应用由 Greeze 原生策略全权管理，避免与 Launch Mode / repeat 冻结器对抗
+            if (SystemState.isSystemAppUid(uid)) return@post
+            // 快照明确判定不可见（瞬时提权已回落）且 Greeze 实时前台也不命中时不再误解冻
+            if (ForegroundState.isUidVisible(uid) == false && !SystemState.isUidGreezeForegroundForThaw(uid)) {
+                return@post
+            }
             if (!SystemState.isUidFrozen(uid)) {
                 knownFrozenUids.remove(uid)
                 return@post
@@ -527,6 +546,18 @@ object OomRetentionController {
         // Android 13–16: ProcessRecord.mState.mCurAdj
         val state = readObjectFast(proc, "mState") ?: readObjectFast(proc, "state") ?: return -1
         val nested = findFieldCached(state.javaClass, "mCurAdj") ?: return -1
+        return runCatching { nested.getInt(state) }.getOrDefault(-1)
+    }
+
+    private fun readCurProcStateFast(proc: Any): Int {
+        // Android 17: ProcessRecordInternal.mCurProcState 直接位于继承链上
+        val direct = findFieldCached(proc.javaClass, "mCurProcState")
+        if (direct != null && direct.type == Int::class.javaPrimitiveType) {
+            return runCatching { direct.getInt(proc) }.getOrDefault(-1)
+        }
+        // Android 13–16: ProcessRecord.mState.mCurProcState
+        val state = readObjectFast(proc, "mState") ?: readObjectFast(proc, "state") ?: return -1
+        val nested = findFieldCached(state.javaClass, "mCurProcState") ?: return -1
         return runCatching { nested.getInt(state) }.getOrDefault(-1)
     }
 

@@ -48,17 +48,11 @@ object AutofillCredentialShield {
         tracker.clear()
     }
 
-    fun onEnabledChanged(enabled: Boolean) {
-        if (!enabled) {
-            tracker.clear()
-        }
-    }
-
     /**
      * 供冻结闸门（`GateDecision.decideFreeze`）查询目标 UID/包组当前是否正处于活跃自动填充或通行密钥会话。
      */
     fun isUidInActiveSession(uid: Int, packages: Collection<String>): Boolean {
-        if (hotReloading || !PrefReader.systemPrefs.protectAutofillCredentialSession) return false
+        if (hotReloading) return false
         val userId = AppUidUtils.userIdOf(uid)
         if (userId < 0) return false
         return tracker.isAnyPackageExempt(userId, packages, SystemClock.elapsedRealtime())
@@ -82,7 +76,7 @@ object AutofillCredentialShield {
         mode = HookMode.AFTER,
         successLog = "自动填充会话开始钩子注册成功",
         after = { param ->
-            if (hotReloading || !PrefReader.systemPrefs.protectAutofillCredentialSession) return@HookSpec
+            if (hotReloading) return@HookSpec
             if (param.throwable != null) return@HookSpec
             val rawResult = param.result as? Long ?: return@HookSpec
             val sessionId = (rawResult and 0xffff_ffffL).toInt()
@@ -144,7 +138,7 @@ object AutofillCredentialShield {
         gate = { VersionGate.isSdkAfter33 },
         successLog = "通行密钥会话开始钩子注册成功",
         after = { param ->
-            if (hotReloading || !PrefReader.systemPrefs.protectAutofillCredentialSession) return@HookSpec
+            if (hotReloading) return@HookSpec
             if (param.throwable != null) return@HookSpec
             val providerSession = param.result ?: return@HookSpec
             val manager = param.thisObject ?: return@HookSpec
@@ -216,8 +210,11 @@ object AutofillCredentialShield {
     private fun readProviderPackage(manager: Any): String? {
         return try {
             val info = XReflect.getObjectField(manager, "mInfo") ?: return null
-            val serviceInfo = XReflect.callMethod(info, "getServiceInfo") as? ServiceInfo ?: return null
-            serviceInfo.packageName?.takeIf { it.isNotEmpty() }
+            val serviceInfo = runCatching { XReflect.callMethod(info, "getServiceInfo") as? ServiceInfo }.getOrNull()
+            serviceInfo?.packageName?.takeIf { it.isNotEmpty() }
+                ?: runCatching {
+                    (XReflect.callMethod(info, "getComponentName") as? android.content.ComponentName)?.packageName
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
         } catch (_: Throwable) {
             null
         }

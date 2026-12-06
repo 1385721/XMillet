@@ -18,6 +18,8 @@ import io.github.univers629.millet.powerkeeper.PowerKeeperState
 import io.github.univers629.millet.system.BroadcastAndDozeHooks
 import io.github.univers629.millet.system.FreezeStatsRecorder
 import io.github.univers629.millet.system.ModuleCleanupManager
+import io.github.univers629.millet.system.OomRetentionController
+import io.github.univers629.millet.system.PostFreezeCompactor
 import io.github.univers629.millet.system.SystemHooks
 import io.github.univers629.millet.system.SystemState
 import java.util.zip.ZipFile
@@ -123,7 +125,13 @@ class ModernHookEntry : XposedModule() {
                 runCatching { BroadcastAndDozeHooks.snapshotProjectedMessageDozePackages() }.getOrNull()
             else -> null
         }
-        param.setSavedInstanceState(arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot, projectedDozePkgs))
+        val carriedCompactHandle = when (savedRole) {
+            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> PostFreezeCompactor.exportHostHandle()
+            else -> null
+        }
+        param.setSavedInstanceState(
+            arrayOf<Any?>(savedRole, savedLoader, carriedSnapshot, projectedDozePkgs, carriedCompactHandle)
+        )
         Logger.alwaysWarn("XMillet 热重载：接受重装请求（$savedRole）")
 
         when (savedRole) {
@@ -142,6 +150,7 @@ class ModernHookEntry : XposedModule() {
         val savedLoader = saved?.getOrNull(1) as? ClassLoader
         val carriedSnapshot = saved?.getOrNull(2) as? Array<*>
         val carriedProjectedDoze = saved?.getOrNull(3) as? Array<*>
+        val carriedCompactHandle = saved?.getOrNull(4)
 
         // 新一代代码有全新的静态字段，这里必须先挂上模块实例，
         // 否则它之前的日志会落在「模块实例为 null」的空档里丢掉。
@@ -174,8 +183,9 @@ class ModernHookEntry : XposedModule() {
                         Logger.alwaysWarn("XMillet 热重载：未能重新获取 Greezer 服务，Hook 会装上但闸门保持放行，请重启设备")
                     }
                     BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(carriedProjectedDoze)
+                    PostFreezeCompactor.restoreHostHandle(carriedCompactHandle)
                     bootstrapSystemServer(savedLoader, "热重载")
-                    // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单与深睡网络可达投射
+                    // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单、OOM 冻结追踪与深睡网络可达投射
                     try { SystemState.syncMessageAppsToAurogon() } catch (_: Throwable) {}
                     try { BroadcastAndDozeHooks.scheduleMessageDozeSync() } catch (_: Throwable) {}
                     try { SystemState.syncDualAppSupportToAurogon(PrefReader.systemPrefs.freezeDualApp) } catch (_: Throwable) {}
@@ -185,6 +195,7 @@ class ModernHookEntry : XposedModule() {
                             PrefReader.systemPrefs.blockCloudFrozenWhitelist
                         )
                     } catch (_: Throwable) {}
+                    try { OomRetentionController.onHotReloaded(PrefReader.systemPrefs) } catch (_: Throwable) {}
                     try { SystemBinderService.restoreRegistrationSnapshot(carriedSnapshot) } catch (_: Throwable) {}
                 }
                 ROLE_POWERKEEPER -> {

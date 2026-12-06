@@ -86,6 +86,16 @@ object PostFreezeCompactor {
     @Volatile
     private var methodsResolved: Boolean = false
 
+    /** 导出宿主 `CachedAppOptimizer` 实例用于热重载交接（纯框架对象，不携带模块 ClassLoader）。 */
+    fun exportHostHandle(): Any? = optimizerInstance
+
+    /** 接收上一代热重载透传的宿主 `CachedAppOptimizer` 实例。 */
+    fun restoreHostHandle(handle: Any?) {
+        if (handle == null) return
+        optimizerInstance = handle
+        optimizerClass = handle.javaClass
+    }
+
     /**
      * S48（可选捕获）：CachedAppOptimizer#<init> 构造后记录实例句柄；
      * 若构造早于模块装配，后续仍会从 `AMS.mCachedAppOptimizer`（A17）或

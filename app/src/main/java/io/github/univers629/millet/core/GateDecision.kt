@@ -164,7 +164,7 @@ internal object GateDecision {
             ServiceRoleProtection.UNKNOWN -> return GateReason.UNKNOWN_SERVICE_ROLES
             ServiceRoleProtection.NONE -> Unit
         }
-        if (prefs.protectAutofillCredentialSession && ctx.isInActiveAutofillOrCredentialSession()) {
+        if (ctx.isInActiveAutofillOrCredentialSession()) {
             return GateReason.AUTOFILL_CREDENTIAL_SESSION
         }
         val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)

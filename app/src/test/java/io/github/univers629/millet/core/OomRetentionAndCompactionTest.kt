@@ -108,6 +108,18 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
+                nowMs = 10_000L,
+                lastThawMs = null,
+            )
+        )
+        // 后台绑定到桌面小组件或前台应用的服务（adj=0 但 procState=BOUND_TOP(3)/FGS(4)）绝不能触发 TOP 解冻兜底
+        assertFalse(
+            OomRetentionPolicy.shouldTriggerTopAdjThaw(
+                isScreenOn = true,
+                isUidFrozen = true,
+                curAdj = 0,
+                curProcState = 3,
                 nowMs = 10_000L,
                 lastThawMs = null,
             )
@@ -117,6 +129,17 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = 4,
+                nowMs = 10_000L,
+                lastThawMs = null,
+            )
+        )
+        assertFalse(
+            OomRetentionPolicy.shouldTriggerTopAdjThaw(
+                isScreenOn = true,
+                isUidFrozen = true,
+                curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 11_000L,
                 lastThawMs = 10_000L,
             )
@@ -126,6 +149,7 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 12_000L,
                 lastThawMs = 10_000L,
             )
@@ -135,6 +159,7 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = false,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 20_000L,
                 lastThawMs = null,
             )
@@ -144,6 +169,7 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 900,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 20_000L,
                 lastThawMs = null,
             )
@@ -154,6 +180,7 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 30_000L,
                 lastThawMs = 1_000L,
                 thawsInWindow = OomRetentionPolicy.TOP_ADJ_THAW_MAX_PER_WINDOW,
@@ -164,6 +191,7 @@ class OomRetentionAndCompactionTest {
                 isScreenOn = true,
                 isUidFrozen = true,
                 curAdj = 0,
+                curProcState = OomRetentionPolicy.PROC_STATE_TOP,
                 nowMs = 30_000L,
                 lastThawMs = 1_000L,
                 thawsInWindow = OomRetentionPolicy.TOP_ADJ_THAW_MAX_PER_WINDOW - 1,

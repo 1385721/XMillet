@@ -69,7 +69,7 @@ object BackgroundServiceWakeGate {
         successLog = "后台跨包 startService 拦截钩子注册成功",
         before = { param ->
             val prefs = PrefReader.systemPrefs
-            if (!prefs.blockBgServiceWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+            if (!prefs.blockBgWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec
             }
             val intent = param.args.getOrNull(1) as? Intent ?: return@HookSpec
@@ -117,7 +117,7 @@ object BackgroundServiceWakeGate {
         successLog = "后台跨包 bindService 拦截钩子注册成功",
         before = { param ->
             val prefs = PrefReader.systemPrefs
-            if (!prefs.blockBgServiceWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+            if (!prefs.blockBgWake || !SystemState.isGreezeReady || SystemState.greezeService == null) {
                 return@HookSpec
             }
             val args = param.args
@@ -149,7 +149,7 @@ object BackgroundServiceWakeGate {
         userId: Int,
     ): Boolean {
         val prefs = PrefReader.systemPrefs
-        if (!prefs.blockBgServiceWake || fgRequired) return false
+        if (!prefs.blockBgWake || fgRequired) return false
         if (callingUid < BackgroundServiceWakePolicy.FIRST_APPLICATION_UID) return false
         if (callingPackage.isNullOrEmpty()) return false
         if (BackgroundServiceWakePolicy.isTrustedCallerPackage(callingPackage)) return false
@@ -193,7 +193,7 @@ object BackgroundServiceWakeGate {
             targetPackages.any { SystemState.isActiveLiveWallpaper(targetUid, it) }
 
         val blocked = BackgroundServiceWakePolicy.shouldBlockCrossAppServiceCall(
-            enabled = prefs.blockBgServiceWake,
+            enabled = prefs.blockBgWake,
             fgRequired = fgRequired,
             hasUriGrantOrData = hasUriGrantOrData,
             callerUid = callingUid,

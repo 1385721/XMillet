@@ -34,6 +34,23 @@ object MessageAppNetworkWake {
         val isStatic: Boolean,
     )
 
+    private data class ActiveUidCache(
+        val messageAppSet: Set<String>,
+        val ignoreNetworkWakeSet: Set<String>,
+        val blockThawSet: Set<String>,
+        val freezeDualApp: Boolean,
+        val uids: Set<Int>,
+    ) {
+        fun matches(prefs: PrefsSnapshot): Boolean =
+            freezeDualApp == prefs.freezeDualApp &&
+                messageAppSet == prefs.messageAppSet &&
+                ignoreNetworkWakeSet == prefs.ignoreNetworkWakeSet &&
+                blockThawSet == prefs.blockThawSet
+    }
+
+    @Volatile
+    private var activeUidCache: ActiveUidCache? = null
+
     @Volatile
     private var resolvedAdd: ResolvedMethod? = null
 
@@ -64,14 +81,20 @@ object MessageAppNetworkWake {
      */
     fun syncNow() {
         if (hotReloading) return
-        val greeze = SystemState.greezeService ?: return
-        if (!SystemState.isGreezeReady) return
-        val addTarget = resolveAddMethod(greeze) ?: return
-
         val prefs = PrefReader.systemPrefs
         val desired = resolveActiveMessageAppUids(prefs)
             .take(MAX_TRACKED_UIDS)
             .toHashSet()
+        activeUidCache = ActiveUidCache(
+            messageAppSet = prefs.messageAppSet,
+            ignoreNetworkWakeSet = prefs.ignoreNetworkWakeSet,
+            blockThawSet = prefs.blockThawSet,
+            freezeDualApp = prefs.freezeDualApp,
+            uids = desired,
+        )
+        val greeze = SystemState.greezeService ?: return
+        if (!SystemState.isGreezeReady) return
+        val addTarget = resolveAddMethod(greeze) ?: return
 
         var added = 0
         for (uid in desired) {
@@ -113,11 +136,29 @@ object MessageAppNetworkWake {
             Logger.info("热重载撤销网络唤醒关注 UID=$revoked")
         }
         concernedUids.clear()
+        activeUidCache = null
         resolvedAdd = null
         addProbed = false
         resolvedClear = null
         clearProbed = false
         lastErrorLogAt = 0L
+    }
+
+    /**
+     * 供 `ConnectivityService` 热路径（`S55`）无锁读取活跃消息应用 UID 集合，避免每次冻结/解冻同步查 PMS。
+     */
+    fun getCachedActiveMessageAppUids(prefs: PrefsSnapshot): Set<Int> {
+        if (prefs.messageAppSet.isEmpty()) return emptySet()
+        activeUidCache?.takeIf { it.matches(prefs) }?.let { return it.uids }
+        val resolved = resolveActiveMessageAppUids(prefs).take(MAX_TRACKED_UIDS).toHashSet()
+        activeUidCache = ActiveUidCache(
+            messageAppSet = prefs.messageAppSet,
+            ignoreNetworkWakeSet = prefs.ignoreNetworkWakeSet,
+            blockThawSet = prefs.blockThawSet,
+            freezeDualApp = prefs.freezeDualApp,
+            uids = resolved,
+        )
+        return resolved
     }
 
     /**

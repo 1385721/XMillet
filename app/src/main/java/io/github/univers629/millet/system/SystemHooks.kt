@@ -83,16 +83,12 @@ object SystemHooks {
                         FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                         FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                     }
-                    if (changedKey == PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION) {
-                        AutofillCredentialShield.onEnabledChanged(snapshot.protectAutofillCredentialSession)
-                    }
                     if (changedKey == "*") {
                         SystemState.syncDualAppSupportToAurogon(snapshot.freezeDualApp)
                         SystemState.syncCloudFrozenWhiteListToListAppsManager(snapshot.blockCloudFrozenWhitelist)
                         PostFreezeCompactor.onEnabledChanged(snapshot.postFreezeCompact)
                         FrozenAlarmDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
                         FrozenJobAndSyncDeferral.onEnabledChanged(snapshot.deferFrozenPeriodic)
-                        AutofillCredentialShield.onEnabledChanged(snapshot.protectAutofillCredentialSession)
                     }
                 }
 

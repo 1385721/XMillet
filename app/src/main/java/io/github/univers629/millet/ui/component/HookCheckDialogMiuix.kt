@@ -253,6 +253,7 @@ fun generateHookDiagnostics(
     if (frameworkState.isServiceConnected) {
         val missingScopes = frameworkState.missingScopes
         val staleTargets = frameworkState.staleTargets
+        val failedTargets = frameworkState.failedTargets
         val fwLevel = when {
             !frameworkState.supportsRemotePrefs -> HookDiagnosticLevel.FAILED
             missingScopes.isNotEmpty() || staleTargets.isNotEmpty() -> HookDiagnosticLevel.WARNING
@@ -275,6 +276,7 @@ fun generateHookDiagnostics(
         val fwSuggestion = when {
             !frameworkState.supportsRemotePrefs -> "更新 LSPosed 到支持 RemotePreferences 的版本后点「重新检测」"
             missingScopes.isNotEmpty() -> "作用域缺少 ${missingScopes.joinToString("、")}，可点击下方「授权作用域」"
+            failedTargets.isNotEmpty() -> "检测到 ${failedTargets.size} 个目标进程上次热重载失败，可点下方「热重载」重试；若框架不支持该进程热重载需重启设备"
             staleTargets.isNotEmpty() -> "检测到 ${staleTargets.size} 个目标进程仍运行旧代代码，可点击下方「热重载」无需重启更新"
             else -> null
         }
@@ -287,6 +289,7 @@ fun generateHookDiagnostics(
                 summaryText = when {
                     !frameworkState.supportsRemotePrefs -> "缺少远程配置能力"
                     missingScopes.isNotEmpty() -> "作用域缺失 ${missingScopes.size} 项"
+                    failedTargets.isNotEmpty() -> "${failedTargets.size} 个进程热重载失败"
                     staleTargets.isNotEmpty() -> "${staleTargets.size} 个进程待热重载"
                     else -> "能力与作用域正常"
                 },

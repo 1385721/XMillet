@@ -9,6 +9,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
@@ -106,7 +107,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Download
 import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
-import top.yukonga.miuix.kmp.icon.symbol.Notes
+import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -122,7 +123,10 @@ import top.yukonga.miuix.kmp.icon.symbol.Slideshow
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.icon.symbol.Update
+import top.yukonga.miuix.kmp.icon.symbol.ViewWatchOnWrist
+import top.yukonga.miuix.kmp.icon.symbol.Waiting
 import top.yukonga.miuix.kmp.icon.symbol.Widget
+import top.yukonga.miuix.kmp.icon.symbol.Xiaomi
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
@@ -209,10 +213,8 @@ fun SettingsContent(
     val blockPowerSaveWhitelist = prefs.blockAddPowerSaveWhitelistApps
     val freezeDualApp = prefs.freezeDualApp
     val postFreezeCompact = prefs.postFreezeCompact
-    val strictFrozenBroadcast = prefs.strictFrozenBroadcast
-    val blockBgServiceWake = prefs.blockBgServiceWake
+    val blockBgWake = prefs.blockBgWake
     val deferFrozenPeriodic = prefs.deferFrozenPeriodic
-    val protectAutofillCredentialSession = prefs.protectAutofillCredentialSession
     val isLog = prefs.isLog
     val simplifyLog = prefs.simplifyLog
     val enableDoze = prefs.enableDoze
@@ -373,6 +375,7 @@ fun SettingsContent(
 
                     if (isActivated) {
                         SmallTitle(text = "全局策略")
+                        val isAndroid14Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -380,7 +383,7 @@ fun SettingsContent(
                                 .padding(bottom = 12.dp)
                         ) {
                             FoldablePreferenceSection(
-                                title = "Millet 墓碑冻结全局策略",
+                                title = "Millet 墓碑策略",
                                 summary = "已开启 ${listOf(
                                     disableKill,
                                     disableCharge,
@@ -388,12 +391,8 @@ fun SettingsContent(
                                     blockPowerSaveWhitelist,
                                     freezeDualApp,
                                     postFreezeCompact,
-                                    protectAutofillCredentialSession,
-                                    strictFrozenBroadcast,
-                                    blockBgServiceWake,
-                                    deferFrozenPeriodic,
-                                ).count { it }}/10 项",
-                                icon = XMilletIcons.Snowflake,
+                                ).count { it }}/6 项",
+                                icon = MiuixIcons.Symbol.Xiaomi,
                             ) {
                             SwitchPreference(
                                 startAction = {
@@ -493,63 +492,44 @@ fun SettingsContent(
                                 checked = postFreezeCompact,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.POST_FREEZE_COMPACT, it) }
                             )
+                            }
+                            FoldablePreferenceSection(
+                                title = "Greeze 唤醒策略",
+                                summary = "已开启 ${listOf(
+                                    blockBgWake,
+                                    deferFrozenPeriodic,
+                                ).count { it }}/2 项",
+                                icon = XMilletIcons.Snowflake,
+                            ) {
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .padding(end = 8.dp)
-                                            .size(24.dp),
-                                        tint = colorScheme.onBackground
-                                    )
-                                },
-                                title = "密码填充与通行密钥会话保护",
-                                summary = "自动填充（A13+）或通行密钥（A14+）会话期间临时解冻并防误冻密码管理器，结束后立即恢复",
-                                checked = protectAutofillCredentialSession,
-                                onCheckedChange = {
-                                    onSetBooleanPref(PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION, it)
-                                }
-                            )
-                            SwitchPreference(
-                                startAction = {
-                                    Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Prohibit),
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.MediaMuted),
                                         contentDescription = null,
                                         modifier = Modifier.padding(end = 8.dp).size(24.dp),
                                         tint = colorScheme.onBackground,
                                     )
                                 },
-                                title = "严格过滤冻结广播",
-                                summary = "收窄冻结消息应用的动态广播豁免（A13+）并跳过被动静态广播（A14+），保留官方推送、网络恢复和前台交互",
-                                checked = strictFrozenBroadcast,
-                                onCheckedChange = { onSetBooleanPref(PrefsKeys.STRICT_FROZEN_BROADCAST, it) },
-                            )
-                            SwitchPreference(
-                                startAction = {
-                                    Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Security2),
-                                        contentDescription = null,
-                                        modifier = Modifier.padding(end = 8.dp).size(24.dp),
-                                        tint = colorScheme.onBackground,
-                                    )
+                                title = "拦截后台互拉与冗余广播",
+                                summary = if (isAndroid14Plus) {
+                                    "阻止后台应用通过服务或静态广播互拉已冻结应用，并过滤第三方推送 SDK 与消息应用自发心跳广播；保留官方推送、网络切换和前台交互"
+                                } else {
+                                    "阻止后台应用通过服务互拉已冻结应用，并过滤消息应用自发心跳与无关系统广播；保留官方推送、网络切换和前台交互"
                                 },
-                                title = "拦截后台 Service 互拉",
-                                summary = "阻止第三方后台调用拉起已冻结托管应用，不影响应用显式启动自己的服务",
-                                checked = blockBgServiceWake,
-                                onCheckedChange = { onSetBooleanPref(PrefsKeys.BLOCK_BG_SERVICE_WAKE, it) },
+                                checked = blockBgWake,
+                                onCheckedChange = { onSetBooleanPref(PrefsKeys.BLOCK_BG_WAKE, it) },
                             )
                             SwitchPreference(
                                 startAction = {
                                     Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Timer),
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Waiting),
                                         contentDescription = null,
                                         modifier = Modifier.padding(end = 8.dp).size(24.dp),
                                         tint = colorScheme.onBackground,
                                     )
                                 },
                                 title = "冻结时延后周期任务",
-                                summary = "息屏未充电时延后周期 Alarm、链式 Job 与自动同步；禁止后台解冻或强制冻结的应用，其单次 Alarm 也一并延后，避免心跳闹钟反复唤醒",
+                                summary = "延后息屏未充电时周期 Alarm、链式 Job 与自动同步；禁止后台解冻或强制冻结的应用，其单次 Alarm 也一并延后，避免心跳闹钟反复唤醒",
                                 checked = deferFrozenPeriodic,
                                 onCheckedChange = { onSetBooleanPref(PrefsKeys.DEFER_FROZEN_PERIODIC, it) },
                             )
@@ -615,7 +595,7 @@ fun SettingsContent(
                     FoldablePreferenceCard(
                         title = "运行日志与诊断",
                         summary = "已开启 ${listOf(isLog, simplifyLog).count { it }}/2 项",
-                        icon = MiuixIcons.Symbol.Notes,
+                        icon = MiuixIcons.Symbol.ViewWatchOnWrist,
                     ) {
                         SwitchPreference(
                             startAction = {

@@ -533,8 +533,12 @@ fun HookCheckSheetMiuix(
                 frameworkState.isServiceConnected &&
                 frameworkState.missingScopes.isNotEmpty()
             val showHotReloadAction = onHotReloadStale != null &&
-                frameworkState.isServiceConnected &&
-                frameworkState.staleTargets.isNotEmpty()
+                frameworkState.canManualHotReload
+            val hotReloadButtonLabel = if (frameworkState.staleTargets.isNotEmpty()) {
+                "热重载 (${frameworkState.staleTargets.size})"
+            } else {
+                "热重载"
+            }
             if (showRequestScopeAction || showHotReloadAction) {
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -551,7 +555,7 @@ fun HookCheckSheetMiuix(
                     }
                     if (showHotReloadAction) {
                         TextButton(
-                            text = "热重载 (${frameworkState.staleTargets.size})",
+                            text = hotReloadButtonLabel,
                             onClick = onHotReloadStale,
                             modifier = Modifier.weight(1f),
                         )

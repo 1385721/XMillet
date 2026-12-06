@@ -110,12 +110,11 @@ class TransferAndSessionShieldPolicyTest {
     @Test
     fun `gate decision applies autofill session and download transfer shields with correct precedence`() {
         val prefs = PrefsSnapshot(
-            protectAutofillCredentialSession = true,
             downloadProtectSet = setOf("com.example.downloader", "com.example.forced"),
             forceFreezeSet = setOf("com.example.forced"),
         )
 
-        // Autofill/Passkey 活跃会话阻止冻结
+        // Autofill/Passkey 活跃会话内置防误冻（无需独立开关）
         val autofillCtx = AppGateContext(
             uid = 10200,
             packageName = "com.x8bit.bitwarden",
@@ -126,11 +125,15 @@ class TransferAndSessionShieldPolicyTest {
             GateDecision.decideFreeze(autofillCtx, prefs, checkFgs = true),
         )
 
-        // 关闭开关时会话豁免不生效
-        val disabledPrefs = prefs.copy(protectAutofillCredentialSession = false)
+        // 非活跃会话时恢复正常冻结裁决
+        val idleAutofillCtx = AppGateContext(
+            uid = 10200,
+            packageName = "com.x8bit.bitwarden",
+            isInActiveAutofillOrCredentialSession = { false },
+        )
         assertEquals(
             GateReason.ALLOW_FREEZE,
-            GateDecision.decideFreeze(autofillCtx, disabledPrefs, checkFgs = true),
+            GateDecision.decideFreeze(idleAutofillCtx, prefs, checkFgs = true),
         )
 
         // 名单内活跃下载阻止冻结
@@ -157,13 +160,19 @@ class TransferAndSessionShieldPolicyTest {
     }
 
     @Test
-    fun `download and autofill shield prefs keys and defaults are registered properly`() {
-        assertTrue(PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION in PrefsKeys.ALL_KEYS)
+    fun `download and consolidated wake prefs keys and defaults are registered properly`() {
+        assertTrue(PrefsKeys.BLOCK_BG_WAKE in PrefsKeys.ALL_KEYS)
+        assertTrue(PrefsKeys.DEFER_FROZEN_PERIODIC in PrefsKeys.ALL_KEYS)
         assertTrue(PrefsKeys.DOWNLOAD_PROTECT_SET in PrefsKeys.ALL_KEYS)
-        assertEquals(PrefGroup.MILLET_FLAGS, PrefGroup.fromKey(PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION))
+        assertEquals(PrefGroup.MILLET_FLAGS, PrefGroup.fromKey(PrefsKeys.BLOCK_BG_WAKE))
+        assertEquals(PrefGroup.MILLET_FLAGS, PrefGroup.fromKey(PrefsKeys.DEFER_FROZEN_PERIODIC))
         assertEquals(PrefGroup.APP_SETS, PrefGroup.fromKey(PrefsKeys.DOWNLOAD_PROTECT_SET))
-        assertTrue(PrefsDefaults.PROTECT_AUTOFILL_CREDENTIAL_SESSION)
-        assertTrue(PrefsDefaults.booleanDefault(PrefsKeys.PROTECT_AUTOFILL_CREDENTIAL_SESSION))
+        assertTrue(PrefsDefaults.BLOCK_BG_WAKE)
+        assertTrue(PrefsDefaults.booleanDefault(PrefsKeys.BLOCK_BG_WAKE))
+        assertTrue(PrefsDefaults.DEFER_FROZEN_PERIODIC)
+        assertTrue(PrefsDefaults.booleanDefault(PrefsKeys.DEFER_FROZEN_PERIODIC))
+        assertFalse(PrefsDefaults.POST_FREEZE_COMPACT)
+        assertTrue(PrefsDefaults.OOM_PROTECT_SET.isEmpty())
         assertTrue(PrefsDefaults.DOWNLOAD_PROTECT_SET.isEmpty())
     }
 }

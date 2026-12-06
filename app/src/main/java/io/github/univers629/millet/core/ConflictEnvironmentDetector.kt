@@ -284,7 +284,10 @@ object ConflictEnvironmentDetector {
      */
     fun scan(context: Context, allowRootPrompt: Boolean = false): ConflictReport {
         if (allowRootPrompt && !RootHelper.isRootGranted) {
-            runCatching { RootHelper.requestRoot(5_000L) }
+            try {
+                RootHelper.requestRoot(5_000L)
+            } catch (_: Throwable) {
+            }
         }
         val properties = LinkedHashMap<String, String>()
         for ((key, _) in MILLET_DISABLE_PROPERTIES) {

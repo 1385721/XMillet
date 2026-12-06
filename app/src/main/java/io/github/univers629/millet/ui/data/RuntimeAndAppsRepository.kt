@@ -5,12 +5,14 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.runtime.Immutable
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.CloudConfigReader
 import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.core.ConflictEnvironmentDetector
 import io.github.univers629.millet.core.ConflictReport
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.core.SETTING_MILLET_NO_RESTRICT_APP
@@ -18,8 +20,14 @@ import io.github.univers629.millet.core.XposedPrefsBridge
 import io.github.univers629.millet.ipc.MilletIpcContract
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.model.AppIconSource
+import io.github.univers629.millet.ui.screen.AppCategoryFilter
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
+import io.github.univers629.millet.ui.screen.PolicyHubSummary
 import io.github.univers629.millet.ui.screen.RunningProcessUiModel
+import io.github.univers629.millet.ui.util.AppIconCache
+import io.github.univers629.millet.ui.util.PolicyMembershipSnapshot
+import io.github.univers629.millet.ui.util.PolicyTemplateApplier
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -52,10 +60,105 @@ data class RawPackageMeta(
     val iconSource: AppIconSource? = null,
 )
 
+/**
+ * 应用策略与模板子页共享的预计算派生快照（在后台计算线程随应用/策略变化增量维护）。
+ *
+ * 进入「应用策略」「策略模板」「模板详情」子页时直接以 O(1) 读取当前值作为首帧初始状态，
+ * 避免新进场 ViewModel 以空列表冷启动导致的首帧闪烁与转场中段布局抖动。
+ */
+@Immutable
+data class PolicyDerivedSnapshot(
+    val sourceApps: List<InstalledAppUiModel> = emptyList(),
+    val defaultFilteredApps: List<InstalledAppUiModel> = emptyList(),
+    val defaultCategoryCounts: List<Int> = List(AppCategoryFilter.entries.size) { 0 },
+    val templates: List<PolicyTemplate> = emptyList(),
+    val membershipSnapshot: PolicyMembershipSnapshot = PolicyMembershipSnapshot(emptyMap()),
+    val hubSummary: PolicyHubSummary = PolicyHubSummary(
+        usageByTemplate = emptyMap(),
+        appliedApps = 0,
+        cloudInstalledCount = 0,
+    ),
+    val usersByTemplateId: Map<String, List<InstalledAppUiModel>> = emptyMap(),
+)
+
+internal fun computePolicyDerivedSnapshot(
+    apps: List<InstalledAppUiModel>,
+    prefs: PrefsSnapshot,
+    templates: List<PolicyTemplate>,
+): PolicyDerivedSnapshot {
+    val defaultFiltered = ArrayList<InstalledAppUiModel>(apps.size)
+    val categoryCounts = IntArray(AppCategoryFilter.entries.size)
+    val cloudPackages = HashSet<String>()
+    val snapshot = PolicyMembershipSnapshot.fromSnapshot(prefs)
+    val usersByTemplate = HashMap<String, ArrayList<InstalledAppUiModel>>(templates.size)
+    for (template in templates) {
+        usersByTemplate[template.id] = ArrayList()
+    }
+    val usageCounts = HashMap<String, Int>(templates.size)
+    var appliedApps = 0
+
+    for (app in apps) {
+        if (!app.isSystem || app.hasAnyConfig) {
+            defaultFiltered.add(app)
+            for (cat in AppCategoryFilter.entries) {
+                if (cat.matches(app)) {
+                    categoryCounts[cat.ordinal]++
+                }
+            }
+        }
+        if (app.inCloudDozeWhite || app.inCloudFrozenWhite || app.inCloudLaunchAllow) {
+            cloudPackages.add(app.packageName)
+        }
+        val flags = snapshot.flagsOf(app)
+        if (flags.isNotEmpty()) {
+            val oom = snapshot.oomLevelOf(app)
+            val targetable = PolicyTemplateApplier.isTargetable(app)
+            var matchedAny = false
+            for (template in templates) {
+                if (template.matches(flags, oom)) {
+                    usageCounts[template.id] = (usageCounts[template.id] ?: 0) + 1
+                    matchedAny = true
+                    if (targetable) {
+                        usersByTemplate[template.id]?.add(app)
+                    }
+                }
+            }
+            if (matchedAny) appliedApps++
+        }
+    }
+
+    val usageMap = LinkedHashMap<String, Int>(templates.size)
+    val sortedUsersByTemplate = HashMap<String, List<InstalledAppUiModel>>(templates.size)
+    for (template in templates) {
+        usageMap[template.id] = usageCounts[template.id] ?: 0
+        val users = usersByTemplate[template.id].orEmpty()
+        sortedUsersByTemplate[template.id] = if (users.size <= 1) {
+            users
+        } else {
+            users.sortedWith(compareBy<InstalledAppUiModel> { it.appName.lowercase() }.thenBy { it.isDualApp })
+        }
+    }
+
+    return PolicyDerivedSnapshot(
+        sourceApps = apps,
+        defaultFilteredApps = defaultFiltered,
+        defaultCategoryCounts = categoryCounts.toList(),
+        templates = templates,
+        membershipSnapshot = snapshot,
+        hubSummary = PolicyHubSummary(
+            usageByTemplate = usageMap,
+            appliedApps = appliedApps,
+            cloudInstalledCount = cloudPackages.size,
+        ),
+        usersByTemplateId = sortedUsersByTemplate,
+    )
+}
+
 /** 已安装应用与双开包扫描数据源（支持纯 JVM 测试替身）。 */
 interface InstalledPackageSource {
     suspend fun loadPrimaryPackages(): List<RawPackageMeta>
     suspend fun loadDualPackages(primaryByPackage: Map<String, RawPackageMeta>): Pair<List<RawPackageMeta>, Boolean>
+    suspend fun prewarmTopIcons(apps: List<InstalledAppUiModel>) = Unit
 }
 
 /** 运行态、进程快照、云名单与系统省电策略数据源（支持纯 JVM 测试替身）。 */
@@ -114,6 +217,14 @@ internal class AndroidInstalledPackageSource(
             result.add(buildMeta(pm, entry.packageName, entry.uid, info, isSys, primary))
         }
         result to true
+    }
+
+    override suspend fun prewarmTopIcons(apps: List<InstalledAppUiModel>) {
+        if (apps.isEmpty()) return
+        val sources = apps.asSequence().mapNotNull { it.iconSource }.take(14).toList()
+        if (sources.isEmpty()) return
+        val sizePx = (48f * appContext.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+        AppIconCache.prewarmIcons(appContext, sources, sizePx, maxCount = 14)
     }
 
     private fun buildMeta(
@@ -355,6 +466,9 @@ class RuntimeAndAppsRepository(
     private val _isProcessesRefreshingFlow = MutableStateFlow(false)
     val isProcessesRefreshingFlow: StateFlow<Boolean> = _isProcessesRefreshingFlow.asStateFlow()
 
+    @Volatile
+    private var lastPrewarmedSignature: List<String> = emptyList()
+
     val effectiveCloudListsFlow: StateFlow<CloudListCodec.CloudLists?> = combine(
         _runtimeStatusFlow,
         _resolvedCloudListsFlow,
@@ -379,6 +493,38 @@ class RuntimeAndAppsRepository(
     }
         .flowOn(computeDispatcher)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+    val policyDerivedFlow: StateFlow<PolicyDerivedSnapshot> = combine(
+        installedAppsFlow,
+        policyRepository.prefsFlow,
+        policyRepository.templatesFlow,
+    ) { apps, prefs, templates ->
+        computePolicyDerivedSnapshot(apps, prefs, templates)
+    }
+        .flowOn(computeDispatcher)
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = PolicyDerivedSnapshot(templates = policyRepository.templatesFlow.value),
+        )
+
+    init {
+        scope.launch {
+            policyDerivedFlow.collect { derived ->
+                val topApps = derived.defaultFilteredApps.take(14)
+                if (topApps.isEmpty()) return@collect
+                val sig = topApps.map { "${it.packageName}:${it.uid}" }
+                if (sig == lastPrewarmedSignature) return@collect
+                lastPrewarmedSignature = sig
+                try {
+                    packageSource.prewarmTopIcons(topApps)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
 
     suspend fun refreshInstalledPackages(force: Boolean = false, visible: Boolean = false) {
         if (visible) _isAppsRefreshingFlow.value = true

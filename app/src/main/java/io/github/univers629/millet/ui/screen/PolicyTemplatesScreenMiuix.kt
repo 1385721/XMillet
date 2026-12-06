@@ -4,6 +4,7 @@ import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
 import io.github.univers629.millet.ui.util.sheetScrollOffsetPx
 
@@ -84,6 +85,7 @@ import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PolicyTemplateCodec
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
+import io.github.univers629.millet.ui.component.FlatSquircleRowCard
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.component.StatusTagMiuix
@@ -95,6 +97,7 @@ import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.PolicyMembershipSnapshot
 import io.github.univers629.millet.ui.util.PolicyTemplateApplier
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.PolicyTemplateDetailViewModel
 import io.github.univers629.millet.ui.vm.PolicyTemplatesViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -154,7 +157,6 @@ internal fun PolicySubPageScaffold(
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val subPageListState = rememberLazyListState()
-    val fallbackTabBackdrop = rememberLayerBackdrop()
     // 这一页内容常不满一屏，列表本身滚不动；此时「正在拖动」是页面唯一能提供的重叠信号，
     // 与 OOBE 权限页同一套兜底：已滚过顶部 || 正在拖动，静止时仍是纯图标。
     // 但只认「向上推内容」这一侧：下拉（含顶部回弹）时顶栏按钮不该浮起圆形液态玻璃。
@@ -179,13 +181,17 @@ internal fun PolicySubPageScaffold(
     val contentScrolled = {
         subPageListState.canScrollBackward || (subPageListState.isScrollInProgress && dragUp)
     }
-    val contentUnderTopBar by remember(subPageListState) {
-        derivedStateOf { contentScrolled() }
-    }
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+    val fallbackTabBackdrop = if (bottomContent != null && backdrop == null) rememberLayerBackdrop() else null
+    val captureBackdrop = rememberNeedsTopBarBackdrop(
+        backdrop = backdrop,
+        listState = subPageListState,
+        scrollBehavior = scrollBehavior,
+        overlayActive = subPageListState.isScrollInProgress && dragUp,
+    )
 
     Scaffold(
         topBar = {
@@ -212,14 +218,20 @@ internal fun PolicySubPageScaffold(
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = contentScrolled,
                     bottomContent = {
-                        bottomContent?.invoke(backdrop ?: fallbackTabBackdrop, blurActive && contentUnderTopBar)
+                        if (bottomContent != null) {
+                            val contentUnderTopBar by remember(subPageListState) {
+                                derivedStateOf { contentScrolled() }
+                            }
+                            val tabBackdrop = backdrop ?: fallbackTabBackdrop!!
+                            bottomContent.invoke(tabBackdrop, blurActive && contentUnderTopBar)
+                        }
                     },
                 )
             }
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 state = subPageListState,
                 modifier = Modifier
@@ -302,23 +314,12 @@ internal fun PolicyAppRowCard(
             trailing()
         }
     }
-    if (onClick != null) {
-        Card(
-            modifier = cardModifier,
-            onClick = onClick,
-            showIndication = true,
-            pressFeedbackType = PressFeedbackType.Sink,
-            insideMargin = cardMargin
-        ) {
-            rowContent()
-        }
-    } else {
-        Card(
-            modifier = cardModifier,
-            insideMargin = cardMargin
-        ) {
-            rowContent()
-        }
+    FlatSquircleRowCard(
+        modifier = cardModifier,
+        onClick = onClick,
+        insideMargin = cardMargin,
+    ) {
+        rowContent()
     }
 }
 
@@ -401,6 +402,8 @@ fun PolicyTemplatesContent(
     onSaveNewTemplate: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> Unit,
 ) {
     var showEditor by remember { mutableStateOf(false) }
+    val builtInTemplates = remember(templates) { templates.filter { it.builtIn } }
+    val customTemplates = remember(templates) { templates.filterNot { it.builtIn } }
 
     PolicySubPageScaffold(
         title = "策略模板",
@@ -421,7 +424,7 @@ fun PolicyTemplatesContent(
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 12.dp)
             ) {
-                templates.filter { it.builtIn }.forEach { template ->
+                builtInTemplates.forEach { template ->
                     TemplateArrowRow(
                         template = template,
                         usage = usageByTemplate[template.id] ?: 0,
@@ -439,7 +442,7 @@ fun PolicyTemplatesContent(
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 12.dp)
             ) {
-                templates.filterNot { it.builtIn }.forEach { template ->
+                customTemplates.forEach { template ->
                     TemplateArrowRow(
                         template = template,
                         usage = usageByTemplate[template.id] ?: 0,
@@ -878,7 +881,11 @@ private fun PolicyTemplateDetailContent(
                 }
             }
         } else {
-            items(users, key = { "user:${it.packageName}:${it.uid}" }) { app ->
+            items(
+                items = users,
+                key = { "user:${it.packageName}:${it.uid}" },
+                contentType = { "template_user_card" },
+            ) { app ->
                 PolicyAppRowCard(
                     app = app,
                     subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
@@ -1010,6 +1017,27 @@ internal fun PolicyTemplateEditorSheet(
     onDismiss: () -> Unit,
     onSave: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> Unit,
 ) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        PolicyTemplateEditorSheetMounted(
+            show = show,
+            initial = initial,
+            existingTemplates = existingTemplates,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+            onSave = onSave,
+        )
+    }
+}
+
+@Composable
+private fun PolicyTemplateEditorSheetMounted(
+    show: Boolean,
+    initial: PolicyTemplate?,
+    existingTemplates: List<PolicyTemplate>,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onSave: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> Unit,
+) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var flags by remember { mutableStateOf(initial?.flags.orEmpty()) }
     var oomLevel by remember { mutableStateOf(initial?.oomLevel) }
@@ -1053,6 +1081,7 @@ internal fun PolicyTemplateEditorSheet(
         progressiveBlur = progressiveBlur,
         scrollOffset = { scrollState.value.toFloat() },
         onDismissRequest = onDismiss,
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
         Column(
@@ -1254,6 +1283,31 @@ private fun PolicyAppPickerSheet(
     onDismiss: () -> Unit,
     onConfirm: (List<InstalledAppUiModel>) -> Unit,
 ) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        PolicyAppPickerSheetMounted(
+            show = show,
+            template = template,
+            apps = apps,
+            snapshot = snapshot,
+            templates = templates,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+            onConfirm = onConfirm,
+        )
+    }
+}
+
+@Composable
+private fun PolicyAppPickerSheetMounted(
+    show: Boolean,
+    template: PolicyTemplate,
+    apps: List<InstalledAppUiModel>,
+    snapshot: PolicyMembershipSnapshot,
+    templates: List<PolicyTemplate>,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onConfirm: (List<InstalledAppUiModel>) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
     var includeSystem by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1344,6 +1398,7 @@ private fun PolicyAppPickerSheet(
             }
         },
         onDismissRequest = onDismiss,
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
         Column(

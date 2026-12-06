@@ -1,5 +1,6 @@
 package io.github.univers629.millet.ui.component
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 
@@ -266,6 +267,45 @@ fun HookCheckSheetMiuix(
     conflictReport: ConflictReport = ConflictReport.EMPTY,
     isExternalProbing: Boolean = false,
 ) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        HookCheckSheetMounted(
+            show = show,
+            runtimeStatus = runtimeStatus,
+            kernelFreezer = kernelFreezer,
+            frameworkState = frameworkState,
+            onRequestScope = onRequestScope,
+            onHotReloadStale = onHotReloadStale,
+            onRefresh = onRefresh,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+            kernelEvidenceConfirmed = kernelEvidenceConfirmed,
+            kernelEvidenceSource = kernelEvidenceSource,
+            milletBackendState = milletBackendState,
+            milletBackendDetail = milletBackendDetail,
+            conflictReport = conflictReport,
+            isExternalProbing = isExternalProbing,
+        )
+    }
+}
+
+@Composable
+private fun HookCheckSheetMounted(
+    show: Boolean,
+    runtimeStatus: PowerKeeperBinderClient.RuntimeStatusSnapshot,
+    kernelFreezer: RootHelper.KernelFreezer = RootHelper.KernelFreezer.UNKNOWN,
+    frameworkState: XposedPrefsBridge.XposedFrameworkState = XposedPrefsBridge.XposedFrameworkState(),
+    onRequestScope: (() -> Unit)? = null,
+    onHotReloadStale: (() -> Unit)? = null,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+    kernelEvidenceConfirmed: Boolean = false,
+    kernelEvidenceSource: String = "UNCONFIRMED",
+    milletBackendState: String = "UNCONFIRMED",
+    milletBackendDetail: String = "",
+    conflictReport: ConflictReport = ConflictReport.EMPTY,
+    isExternalProbing: Boolean = false,
+) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
@@ -516,6 +556,7 @@ fun HookCheckSheetMiuix(
             onDismiss()
             dismissState?.invoke()
         },
+        onDismissFinished = onDismissFinished,
     ) { _ ->
         Column(
             modifier = Modifier

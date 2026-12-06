@@ -24,6 +24,8 @@ import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.util.AppIconCache
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private val AppIconClipShape = RoundedCornerShape(12.dp)
+
 @Composable
 fun AppIconImage(
     modifier: Modifier = Modifier,
@@ -61,7 +63,7 @@ fun AppIconImage(
                 contentDescription = label,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(AppIconClipShape)
             )
         } else {
             Crossfade(
@@ -76,7 +78,7 @@ fun AppIconImage(
                         contentDescription = label,
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(AppIconClipShape)
                     )
                 } else {
                     PlaceHolderBox(Modifier.fillMaxSize())
@@ -91,7 +93,7 @@ private fun PlaceHolderBox(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .padding(4.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(AppIconClipShape)
             .background(MiuixTheme.colorScheme.secondaryContainer)
     )
 }

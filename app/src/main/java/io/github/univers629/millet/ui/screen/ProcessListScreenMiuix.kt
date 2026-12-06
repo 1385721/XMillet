@@ -48,12 +48,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.univers629.millet.core.FreezeModeLabels
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
+import io.github.univers629.millet.ui.component.FlatSquircleRowCard
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.ProcessFilterMode
 import io.github.univers629.millet.ui.vm.ProcessListUiState
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
@@ -124,6 +126,16 @@ fun ProcessListContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+    val pullToRefreshState = rememberPullToRefreshState()
+    var showTopPopup by remember { mutableStateOf(false) }
+    var filterDropdownExpanded by remember { mutableStateOf(false) }
+    val captureBackdrop = rememberNeedsTopBarBackdrop(
+        backdrop = backdrop,
+        listState = pageListState,
+        scrollBehavior = scrollBehavior,
+        overlayActive = filterDropdownExpanded || showTopPopup,
+    )
+    val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
     val filteredProcesses = uiState.filteredProcesses
     val totalProcessCount = uiState.totalProcessCount
@@ -134,9 +146,6 @@ fun ProcessListContent(
     val showSystemApps = uiState.showSystemApps
     val isRefreshing = uiState.isRefreshing
     val snapshotUnavailable = uiState.snapshotUnavailable
-
-    val pullToRefreshState = rememberPullToRefreshState()
-    var showTopPopup by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -190,7 +199,7 @@ fun ProcessListContent(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             PullToRefresh(
                 isRefreshing = isRefreshing,
                 pullToRefreshState = pullToRefreshState,
@@ -260,23 +269,27 @@ fun ProcessListContent(
                             BasicComponent(title = "进程快照不可用", summary = "显示上次结果；请检查模块连接后刷新，旧结果不代表当前状态。")
                         }
                     }
-                    item {
-                        val filterCounts = ProcessFilterMode.entries.map { mode ->
-                            when (mode) {
-                                ProcessFilterMode.ALL -> totalProcessCount
-                                ProcessFilterMode.FROZEN -> frozenCount
-                                ProcessFilterMode.RUNNING -> runningCount
-                                ProcessFilterMode.UNKNOWN -> totalProcessCount - frozenCount - runningCount
+                    item(key = "process_filter") {
+                        val filterItems = remember(totalProcessCount, frozenCount, runningCount) {
+                            ProcessFilterMode.entries.map { mode ->
+                                val count = when (mode) {
+                                    ProcessFilterMode.ALL -> totalProcessCount
+                                    ProcessFilterMode.FROZEN -> frozenCount
+                                    ProcessFilterMode.RUNNING -> runningCount
+                                    ProcessFilterMode.UNKNOWN -> totalProcessCount - frozenCount - runningCount
+                                }
+                                "${mode.label} ($count)"
                             }
                         }
                         // 下拉选择代替横向胶囊条：不再与左右切页手势争抢横向拖动
                         Card(modifier = Modifier.fillMaxWidth()) {
                             GlassDropdownPreference(
                                 title = "筛选",
-                                items = ProcessFilterMode.entries.mapIndexed { i, mode -> "${mode.label} (${filterCounts[i]})" },
+                                items = filterItems,
                                 selectedIndex = filterIndex.coerceIn(0, ProcessFilterMode.entries.lastIndex),
                                 onSelectedIndexChange = onFilterIndexChange,
                                 backdrop = backdrop,
+                                onExpandedChange = { filterDropdownExpanded = it },
                             )
                         }
                     }
@@ -302,13 +315,15 @@ fun ProcessListContent(
                             }
                         }
                     } else {
-                        items(filteredProcesses, key = { "${it.packageName}:${it.uid}" }) { proc ->
-                            Card(
+                        items(
+                            items = filteredProcesses,
+                            key = { "${it.packageName}:${it.uid}" },
+                            contentType = { "process_card" },
+                        ) { proc ->
+                            FlatSquircleRowCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { onOpenAppProfile(proc.packageName, proc.uid) },
-                                showIndication = true,
-                                pressFeedbackType = PressFeedbackType.Sink,
-                                insideMargin = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+                                insideMargin = ProcessRowCardInsideMargin,
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -411,7 +426,7 @@ fun ProcessListContent(
                                         }
                                     }
                                     Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
+                                        painter = nextIconPainter,
                                         contentDescription = "查看详情与进程列表",
                                         tint = colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
                                         modifier = Modifier
@@ -423,7 +438,7 @@ fun ProcessListContent(
                         }
                     }
 
-                    item {
+                    item(key = "process_list_bottom") {
                         Spacer(Modifier.height(bottomInnerPadding))
                     }
                 }
@@ -431,3 +446,5 @@ fun ProcessListContent(
         }
     }
 }
+
+private val ProcessRowCardInsideMargin = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)

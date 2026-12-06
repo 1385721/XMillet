@@ -52,6 +52,7 @@ import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.DiagnosisSeverity
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ui.theme.isInDarkTheme
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 import kotlinx.coroutines.coroutineScope
@@ -96,6 +97,41 @@ fun AppFreezeDiagnosisSheetMiuix(
     diagnosisError: String?,
     onRunDiagnosis: () -> Unit,
     onDismiss: () -> Unit,
+) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        AppFreezeDiagnosisSheetMounted(
+            show = show,
+            appName = appName,
+            packageName = packageName,
+            uid = uid,
+            isFrozen = isFrozen,
+            appProcesses = appProcesses,
+            hasScannedProcesses = hasScannedProcesses,
+            isDiagnosing = isDiagnosing,
+            diagnosisReport = diagnosisReport,
+            diagnosisError = diagnosisError,
+            onRunDiagnosis = onRunDiagnosis,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+        )
+    }
+}
+
+@Composable
+private fun AppFreezeDiagnosisSheetMounted(
+    show: Boolean,
+    appName: String,
+    packageName: String,
+    uid: Int,
+    isFrozen: Boolean,
+    appProcesses: List<RootHelper.ProcessRawEntry>,
+    hasScannedProcesses: Boolean,
+    isDiagnosing: Boolean,
+    diagnosisReport: AppFreezeDiagnosisReport?,
+    diagnosisError: String?,
+    onRunDiagnosis: () -> Unit,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
 ) {
     val latestDiagnosing = rememberUpdatedState(isDiagnosing)
     val latestReport = rememberUpdatedState(diagnosisReport)
@@ -219,6 +255,7 @@ fun AppFreezeDiagnosisSheetMiuix(
             onDismiss()
             dismissState?.invoke()
         },
+        onDismissFinished = onDismissFinished,
     ) { _ ->
         Column(
             modifier = Modifier

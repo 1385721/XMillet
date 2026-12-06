@@ -323,6 +323,7 @@ fun GlassOverlayListPopup(
         }
     }
     if (!mounted.value) return
+    val popupBackdrop = rememberActivePopupBackdrop(active = true)
     val activeEntry = entry ?: fallbackEntry
     PopupLayout(
         visible = mounted,
@@ -339,7 +340,7 @@ fun GlassOverlayListPopup(
                 show = show && entered.value,
                 onDismissRequest = { onDismissRequest?.invoke() },
                 anchor = activeEntry.anchor,
-                backdrop = PopupBackdropHolder.current,
+                backdrop = popupBackdrop,
                 anchorContent = { activeEntry.icon() },
             ) {
                 content()
@@ -422,3 +423,23 @@ fun LazyListState.sheetScrollOffsetPx(): Float =
         // 超过首项后已远高于 32dp 渐显阈值，直接给出足够大的正偏移稳定保持满态。
         10_000f
     }
+
+/**
+ * 延迟挂载底部面板：面板未打开前完全不组合（避免 `GlassBottomSheet(progressiveBlur = true)`
+ * 在页面进场首帧预先分配离屏 `GraphicsLayer` 或在主线程执行候选列表排序），
+ * 关闭时等待退出弹簧动画回调 `onDismissFinished` 后再卸载并释放图层资源。
+ */
+@Composable
+internal fun LazySheetMount(
+    show: Boolean,
+    content: @Composable (onDismissFinished: () -> Unit) -> Unit,
+) {
+    var mounted by remember { mutableStateOf(show) }
+    if (show) mounted = true
+    if (mounted) {
+        rememberActivePopupBackdrop(active = true)
+        content {
+            if (!show) mounted = false
+        }
+    }
+}

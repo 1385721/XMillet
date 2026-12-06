@@ -4,14 +4,13 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.univers629.millet.core.CloudListCodec
-import io.github.univers629.millet.core.PolicyTemplate
-import io.github.univers629.millet.core.PrefsSnapshot
+import io.github.univers629.millet.ui.data.PolicyDerivedSnapshot
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
+import io.github.univers629.millet.ui.data.computePolicyDerivedSnapshot
 import io.github.univers629.millet.ui.screen.AppCategoryFilter
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
 import io.github.univers629.millet.ui.screen.PolicyHubSummary
-import io.github.univers629.millet.ui.util.PolicyMembershipSnapshot
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,10 +39,11 @@ data class AppsUiState(
 )
 
 /**
- * 应用策略页 ViewModel：在后台线程完成 7 大分类计数、搜索过滤与策略模板汇总计算。
+ * 应用策略页 ViewModel：复用 [RuntimeAndAppsRepository.policyDerivedFlow] 预计算快照以保证首帧即显、零闪动，
+ * 搜索与切换分类仍在后台计算线程执行。
  */
 class AppsViewModel(
-    policyRepo: PolicyRepository,
+    private val policyRepo: PolicyRepository,
     private val runtimeRepo: RuntimeAndAppsRepository,
     computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
@@ -52,47 +52,83 @@ class AppsViewModel(
     private val selectedCategoryIndexFlow = MutableStateFlow(0)
     private val showSystemAppsFlow = MutableStateFlow(false)
 
+    private fun resolveInitialDerived(): PolicyDerivedSnapshot {
+        val cached = runtimeRepo.policyDerivedFlow.value
+        val currentApps = runtimeRepo.installedAppsFlow.value
+        return if (cached.sourceApps === currentApps || currentApps.isEmpty()) {
+            cached
+        } else {
+            computePolicyDerivedSnapshot(
+                apps = currentApps,
+                prefs = policyRepo.prefsFlow.value,
+                templates = policyRepo.templatesFlow.value,
+            )
+        }
+    }
+
+    private fun buildDefaultInitialState(): AppsUiState {
+        val derived = resolveInitialDerived()
+        val templates = derived.templates.ifEmpty { policyRepo.templatesFlow.value }
+        return AppsUiState(
+            filteredApps = derived.defaultFilteredApps,
+            categoryCounts = derived.defaultCategoryCounts,
+            templateCount = templates.size,
+            hubSummary = derived.hubSummary,
+            cloudLists = runtimeRepo.effectiveCloudListsFlow.value,
+            searchQuery = "",
+            selectedCategoryIndex = 0,
+            showSystemApps = false,
+            isRefreshing = runtimeRepo.isAppsRefreshingFlow.value,
+        )
+    }
+
     val uiState: StateFlow<AppsUiState> = combine(
-        runtimeRepo.installedAppsFlow,
-        policyRepo.prefsFlow,
-        policyRepo.templatesFlow,
+        runtimeRepo.policyDerivedFlow,
         runtimeRepo.effectiveCloudListsFlow,
         runtimeRepo.isAppsRefreshingFlow,
         searchQueryFlow,
         selectedCategoryIndexFlow,
         showSystemAppsFlow,
     ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        val apps = values[0] as List<InstalledAppUiModel>
-        val prefs = values[1] as PrefsSnapshot
-        @Suppress("UNCHECKED_CAST")
-        val templates = values[2] as List<PolicyTemplate>
-        val cloudLists = values[3] as CloudListCodec.CloudLists?
-        val isRefreshing = values[4] as Boolean
-        val searchQuery = values[5] as String
-        val selectedCategoryIndex = values[6] as Int
-        val showSystemApps = values[7] as Boolean
+        val derived = values[0] as PolicyDerivedSnapshot
+        val cloudLists = values[1] as CloudListCodec.CloudLists?
+        val isRefreshing = values[2] as Boolean
+        val searchQuery = values[3] as String
+        val selectedCategoryIndex = values[4] as Int
+        val showSystemApps = values[5] as Boolean
 
-        val selectedCategory = AppCategoryFilter.entries.getOrElse(selectedCategoryIndex) { AppCategoryFilter.ALL }
-        val q = searchQuery.trim().lowercase()
-        val filteredApps = apps.filter { app ->
-            val sysMatch = showSystemApps || !app.isSystem || app.hasAnyConfig
-            val catMatch = selectedCategory.matches(app)
-            val queryMatch = q.isEmpty() ||
-                app.appName.lowercase().contains(q) ||
-                app.packageName.lowercase().contains(q) ||
-                app.uid.toString().contains(q)
-            sysMatch && catMatch && queryMatch
+        val isDefaultView = searchQuery.isBlank() && selectedCategoryIndex == 0 && !showSystemApps
+        val filteredApps: List<InstalledAppUiModel>
+        val categoryCounts: List<Int>
+        if (isDefaultView) {
+            filteredApps = derived.defaultFilteredApps
+            categoryCounts = derived.defaultCategoryCounts
+        } else {
+            val apps = derived.sourceApps
+            val selectedCategory = AppCategoryFilter.entries.getOrElse(selectedCategoryIndex) { AppCategoryFilter.ALL }
+            val q = searchQuery.trim().lowercase()
+            filteredApps = apps.filter { app ->
+                val sysMatch = showSystemApps || !app.isSystem || app.hasAnyConfig
+                val catMatch = selectedCategory.matches(app)
+                val queryMatch = q.isEmpty() ||
+                    app.appName.lowercase().contains(q) ||
+                    app.packageName.lowercase().contains(q) ||
+                    app.uid.toString().contains(q)
+                sysMatch && catMatch && queryMatch
+            }
+            categoryCounts = if (!showSystemApps) {
+                derived.defaultCategoryCounts
+            } else {
+                AppCategoryFilter.entries.map { cat ->
+                    apps.count { app -> cat.matches(app) }
+                }
+            }
         }
-        val categoryCounts = AppCategoryFilter.entries.map { cat ->
-            apps.count { app -> (showSystemApps || !app.isSystem || app.hasAnyConfig) && cat.matches(app) }
-        }
-        val hubSummary = computeHubSummary(prefs, apps, templates)
         AppsUiState(
             filteredApps = filteredApps,
             categoryCounts = categoryCounts,
-            templateCount = templates.size,
-            hubSummary = hubSummary,
+            templateCount = derived.templates.size,
+            hubSummary = derived.hubSummary,
             cloudLists = cloudLists,
             searchQuery = searchQuery,
             selectedCategoryIndex = selectedCategoryIndex,
@@ -104,7 +140,7 @@ class AppsViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppsUiState(),
+            initialValue = buildDefaultInitialState(),
         )
 
     fun setSearchQuery(query: String) {
@@ -128,30 +164,5 @@ class AppsViewModel(
         viewModelScope.launch {
             runtimeRepo.refreshInstalledPackages(force = true, visible = true)
         }
-    }
-
-    private fun computeHubSummary(
-        prefs: PrefsSnapshot,
-        apps: List<InstalledAppUiModel>,
-        templates: List<PolicyTemplate>,
-    ): PolicyHubSummary {
-        val snapshot = PolicyMembershipSnapshot.fromSnapshot(prefs)
-        val flagsByApp = apps.mapNotNull { app ->
-            snapshot.flagsOf(app).takeIf { it.isNotEmpty() }?.let { Triple(app, it, snapshot.oomLevelOf(app)) }
-        }
-        val usage = templates.associate { template ->
-            template.id to flagsByApp.count { (_, flags, oom) -> template.matches(flags, oom) }
-        }
-        val applied = flagsByApp.count { (_, flags, oom) -> templates.any { it.matches(flags, oom) } }
-        val cloudInstalled = apps.asSequence()
-            .filter { it.inCloudDozeWhite || it.inCloudFrozenWhite || it.inCloudLaunchAllow }
-            .map { it.packageName }
-            .distinct()
-            .count()
-        return PolicyHubSummary(
-            usageByTemplate = usage,
-            appliedApps = applied,
-            cloudInstalledCount = cloudInstalled,
-        )
     }
 }

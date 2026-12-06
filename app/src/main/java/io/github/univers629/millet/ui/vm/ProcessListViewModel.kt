@@ -98,7 +98,16 @@ class ProcessListViewModel(
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = ProcessListUiState(),
+            initialValue = runtimeRepo.runningProcessesFlow.value.let { procs ->
+                ProcessListUiState(
+                    filteredProcesses = procs,
+                    totalProcessCount = procs.size,
+                    frozenCount = procs.count { it.isFrozen },
+                    runningCount = procs.count { !it.isFrozen && it.frozenCount == 0 && it.unknownCount == 0 },
+                    isRefreshing = runtimeRepo.isProcessesRefreshingFlow.value,
+                    snapshotUnavailable = runtimeRepo.processSnapshotUnavailableFlow.value,
+                )
+            },
         )
 
     fun setFilterIndex(index: Int) {

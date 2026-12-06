@@ -2,10 +2,15 @@ package io.github.univers629.millet.ui.component
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.glass.GlassPopupItem
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -38,14 +45,68 @@ import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
+import top.yukonga.miuix.kmp.utils.SinkFeedback
+import top.yukonga.miuix.kmp.utils.pressable
 
 enum class WarningLevel {
     Error,
     Notice
+}
+
+private val StatusTagShape = RoundedCornerShape(4.dp)
+private val StatusTagDefaultPadding = PaddingValues(horizontal = 4.dp, vertical = 1.dp)
+private val ListRowCardClipShape = RoundedCornerShape(CardDefaults.CornerRadius)
+private val SharedSinkFeedback = SinkFeedback()
+
+/**
+ * 面向高频重复列表项（进程列表 / 应用策略 / 模板用户 / 云白名单）的轻量超椭圆卡片：
+ *
+ * 标准 Miuix `Card` 内部调用 `squircleSurface`（为裁剪任意越界子项强制启用 `CompositingStrategy.Offscreen`
+ * 离屏 FBO 与 DstIn 着色器蒙版），当两个列表页在 `NavDisplay` 转场中同时同屏出现 20+ 张卡片时会叠加大量
+ * 离屏渲染通道。列表项内部内容均有内边距不触碰圆角，改用 `squircleBackground`（纯单通道超椭圆填充、无离屏 FBO）
+ * 配合硬件 `RoundedCornerShape` 裁剪按压涟漪，视觉与 Miuix `Card` 一致且消除转场与滑动卡顿。
+ */
+@Composable
+fun FlatSquircleRowCard(
+    modifier: Modifier = Modifier,
+    insideMargin: PaddingValues = CardDefaults.InsideMargin,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val containerColor = colorScheme.surfaceContainer
+    if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val indication = LocalIndication.current
+        Column(
+            modifier = modifier
+                .pressable(
+                    interactionSource = interactionSource,
+                    indication = SharedSinkFeedback,
+                    delay = null,
+                )
+                .squircleBackground(color = containerColor, cornerRadius = CardDefaults.CornerRadius)
+                .clip(ListRowCardClipShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = indication,
+                    onClick = onClick,
+                )
+                .padding(insideMargin),
+            content = content,
+        )
+    } else {
+        Column(
+            modifier = modifier
+                .squircleBackground(color = containerColor, cornerRadius = CardDefaults.CornerRadius)
+                .padding(insideMargin),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -55,16 +116,15 @@ fun StatusTagMiuix(
     backgroundColor: Color = colorScheme.primary.copy(alpha = 0.85f),
     contentColor: Color = colorScheme.onPrimary,
     fontSize: androidx.compose.ui.unit.TextUnit = 8.sp,
-    paddingValues: PaddingValues = PaddingValues(horizontal = 4.dp, vertical = 1.dp),
+    paddingValues: PaddingValues = StatusTagDefaultPadding,
     // 非 null 时画描边而不填充实底，用于把「次要/依附性」标签和「强调」标签区分开
     borderColor: Color? = null
 ) {
-    val shape = RoundedCornerShape(4.dp)
     Box(
         modifier = modifier
-            .background(color = backgroundColor, shape = shape)
+            .background(color = backgroundColor, shape = StatusTagShape)
             .then(
-                if (borderColor != null) Modifier.border(1.dp, borderColor, shape)
+                if (borderColor != null) Modifier.border(1.dp, borderColor, StatusTagShape)
                 else Modifier
             )
     ) {

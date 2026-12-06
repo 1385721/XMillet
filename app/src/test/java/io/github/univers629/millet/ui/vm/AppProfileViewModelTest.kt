@@ -74,6 +74,7 @@ class AppProfileViewModelTest {
         var scannedProcesses: List<RootHelper.ProcessRawEntry> = emptyList()
         var diagnoseCalls = 0
         var diagnoseResult: AppFreezeDiagnosisReport? = null
+        var fallbackBuildCalls = 0
 
         override suspend fun scanAppProcesses(uid: Int): List<RootHelper.ProcessRawEntry> = scannedProcesses
         override suspend fun readSystemBatteryPolicy(packageName: String) = false to "智能推荐"
@@ -87,22 +88,25 @@ class AppProfileViewModelTest {
             diagnoseCalls++
             return diagnoseResult
         }
-        override fun buildFallbackAppModel(packageName: String, uid: Int) = InstalledAppUiModel(
-            appName = packageName,
-            packageName = packageName,
-            uid = uid,
-            versionName = "1.0",
-            versionCode = 1L,
-            isSystem = false,
-            iconSource = null,
-            inWhiteSet = false,
-            inMessageSet = false,
-            inForceFreezeSet = false,
-            inBlockThawSet = false,
-            inForbidSyncSet = false,
-            inNotFreezeFgsSet = false,
-            inBatteryWhiteSet = false,
-        )
+        override fun buildFallbackAppModel(packageName: String, uid: Int): InstalledAppUiModel {
+            fallbackBuildCalls++
+            return InstalledAppUiModel(
+                appName = packageName,
+                packageName = packageName,
+                uid = uid,
+                versionName = "1.0",
+                versionCode = 1L,
+                isSystem = false,
+                iconSource = null,
+                inWhiteSet = false,
+                inMessageSet = false,
+                inForceFreezeSet = false,
+                inBlockThawSet = false,
+                inForbidSyncSet = false,
+                inNotFreezeFgsSet = false,
+                inBatteryWhiteSet = false,
+            )
+        }
     }
 
     @Test
@@ -373,6 +377,53 @@ class AppProfileViewModelTest {
         assertEquals(null, runningVm.uiState.value.freezeDiagnosisError)
 
         c2.cancel()
+        repoScope.cancel()
+    }
+
+    @Test
+    fun initialProfileReusesLoadedAppWithoutSynchronousFallbackIpc() = runTest(mainRule.dispatcher) {
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val packageSource = object : InstalledPackageSource {
+            override suspend fun loadPrimaryPackages(): List<RawPackageMeta> = listOf(
+                RawPackageMeta("微信", "com.tencent.mm", 10123, "8.0.50", 2800L, isSystem = false)
+            )
+            override suspend fun loadDualPackages(primaryByPackage: Map<String, RawPackageMeta>) =
+                emptyList<RawPackageMeta>() to false
+        }
+        val runtimeSource = object : RuntimeEnvironmentSource {
+            override suspend fun queryRuntimeStatus() = PowerKeeperBinderClient.RuntimeStatusSnapshot()
+            override suspend fun queryRunningProcesses(): List<RunningProcessUiModel> = emptyList()
+            override suspend fun loadFallbackCloudLists(): CloudListCodec.CloudLists? = null
+            override suspend fun readBatteryUnrestrictedPackages(): Set<String> = setOf("com.tencent.mm")
+            override suspend fun thawAllFrozenUids(): Int = 0
+        }
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = packageSource,
+            environmentSource = runtimeSource,
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+        )
+        runtimeRepo.refreshInstalledPackages()
+        testScheduler.advanceUntilIdle()
+
+        val bridge = FakeBridge()
+        val vm = AppProfileViewModel(
+            packageName = "com.tencent.mm",
+            uid = 10123,
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            bridge = bridge,
+            scanDelayMs = AppProfileViewModel.PROCESS_SCAN_DELAY_MS,
+        )
+
+        // 命中仓库缓存时不得调用同步 PackageManager 兜底，且首帧即保留系统无限制提示避免转场中段跳变
+        assertEquals(0, bridge.fallbackBuildCalls)
+        assertEquals("微信", vm.uiState.value.app.appName)
+        assertTrue(vm.uiState.value.systemUnrestricted)
+
         repoScope.cancel()
     }
 }

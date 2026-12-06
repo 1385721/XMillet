@@ -68,6 +68,7 @@ import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.util.rememberNeedsTopBarBackdrop
 import io.github.univers629.millet.ui.vm.AndroidAppProfileSystemBridge
 import io.github.univers629.millet.ui.vm.AppProfileUiState
 import io.github.univers629.millet.ui.vm.AppProfileViewModel
@@ -173,6 +174,14 @@ fun AppProfileContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+    var oomDropdownExpanded by remember { mutableStateOf(false) }
+    val showTopPopup = remember { mutableStateOf(false) }
+    val captureBackdrop = rememberNeedsTopBarBackdrop(
+        backdrop = backdrop,
+        listState = pageListState,
+        scrollBehavior = scrollBehavior,
+        overlayActive = oomDropdownExpanded || showTopPopup.value,
+    )
 
     val app = uiState.app
     val isDualApp = uiState.isDualApp
@@ -226,7 +235,6 @@ fun AppProfileContent(
                             },
                             onClick = { showFreezeSheet = true },
                         )
-                        val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
                             icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
@@ -283,7 +291,7 @@ fun AppProfileContent(
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
+        Box(modifier = if (captureBackdrop && backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 state = pageListState,
                 modifier = Modifier
@@ -295,7 +303,7 @@ fun AppProfileContent(
                 contentPadding = innerPadding,
                 overscrollEffect = null
             ) {
-                item {
+                item(key = "app_header") {
                     // 1. 顶部应用信息卡片（复刻 KernelSU AppProfileMiuix）
                     Card(
                         modifier = Modifier
@@ -371,9 +379,11 @@ fun AppProfileContent(
                             }
                         }
                     }
+                }
 
-                    // 2. 系统省电策略「无限制」提示卡片
-                    if (systemUnrestricted) {
+                // 2. 系统省电策略「无限制」提示卡片
+                if (systemUnrestricted) {
+                    item(key = "system_unrestricted_warning") {
                         WarningCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -387,8 +397,10 @@ fun AppProfileContent(
                             level = WarningLevel.Notice
                         )
                     }
+                }
 
-                    // 3. 应用进程快照
+                // 3. 应用进程快照
+                item(key = "process_snapshot") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -618,8 +630,10 @@ fun AppProfileContent(
                             }
                         }
                     }
+                }
 
-                    // 4. 冻结豁免与消息策略组
+                // 4. 冻结豁免与消息策略组
+                item(key = "exemption_policies") {
                     SmallTitle(text = "冻结豁免与保活策略")
                     Card(
                         modifier = Modifier
@@ -712,6 +726,7 @@ fun AppProfileContent(
                         }
                         GlassDropdownPreference(
                             backdrop = backdrop,
+                            onExpandedChange = { oomDropdownExpanded = it },
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.RecentTasks),
@@ -731,8 +746,10 @@ fun AppProfileContent(
                             }
                         )
                     }
+                }
 
-                    // 5. 强力冻结与解冻压制组（带平滑折叠展开动画）
+                // 5. 强力冻结与解冻压制组（带平滑折叠展开动画）
+                item(key = "force_freeze_policies") {
                     SmallTitle(text = "强力冻结与唤醒压制")
                     Card(
                         modifier = Modifier
@@ -813,10 +830,12 @@ fun AppProfileContent(
                             }
                         }
                     }
+                }
 
-                    // 6. 系统省电策略（只读）
-                    //    真值来自 Settings.System.MILLET_NO_RESTRICT_APP，进页面自动读取，
-                    //    没有「绑定 / 初始化」按钮；要改就去系统设置里改。
+                // 6. 系统省电策略（只读）
+                //    真值来自 Settings.System.MILLET_NO_RESTRICT_APP，进页面自动读取，
+                //    没有「绑定 / 初始化」按钮；要改就去系统设置里改。
+                item(key = "system_battery_policy") {
                     SmallTitle(text = "系统省电策略")
                     Card(
                         modifier = Modifier

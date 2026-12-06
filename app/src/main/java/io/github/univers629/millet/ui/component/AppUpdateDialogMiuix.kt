@@ -46,6 +46,7 @@ import io.github.univers629.millet.core.AppReleaseInfo
 import io.github.univers629.millet.core.AppUpdateVersionParser
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateDownloadState
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 import io.github.univers629.millet.ui.util.rememberSheetProgressiveBlur
@@ -74,6 +75,36 @@ fun AppUpdateDialogMiuix(
     release: AppReleaseInfo,
     downloadState: AppUpdateDownloadState,
     onDismiss: () -> Unit,
+    onIgnoreVersion: () -> Unit,
+    onOpenReleasePage: () -> Unit,
+    onPrimaryAction: () -> Unit,
+    onCancelDownload: () -> Unit,
+) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        AppUpdateDialogMounted(
+            show = show,
+            currentVersionName = currentVersionName,
+            release = release,
+            downloadState = downloadState,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+            onIgnoreVersion = onIgnoreVersion,
+            onOpenReleasePage = onOpenReleasePage,
+            onPrimaryAction = onPrimaryAction,
+            onCancelDownload = onCancelDownload,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppUpdateDialogMounted(
+    show: Boolean,
+    currentVersionName: String,
+    release: AppReleaseInfo,
+    downloadState: AppUpdateDownloadState,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
     onIgnoreVersion: () -> Unit,
     onOpenReleasePage: () -> Unit,
     onPrimaryAction: () -> Unit,
@@ -152,6 +183,7 @@ fun AppUpdateDialogMiuix(
             )
         },
         onDismissRequest = onDismiss,
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
         Column(

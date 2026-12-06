@@ -86,6 +86,8 @@ private enum class CloudWhitelistTab(
     }
 }
 
+private val CLOUD_TAB_TITLES: List<String> = CloudWhitelistTab.entries.map { it.title }
+
 /**
  * 官方云白名单子页面入口：连接 [CloudWhitelistViewModel] 与纯展示 [CloudWhitelistContent]。
  */
@@ -185,11 +187,19 @@ private fun CloudWhitelistContent(
             )
             .toList()
     }
-    val allUninstalledInTab = remember(tabPackages, appsByPackage) {
-        tabPackages.asSequence()
-            .filter { it !in appsByPackage }
-            .sorted()
-            .toList()
+    val uninstalledCount = remember(tabPackages, appsByPackage) {
+        tabPackages.count { it !in appsByPackage }
+    }
+    // 未展开未安装包名且无搜索词时跳过全量包名排序，降低进场首帧计算开销。
+    val allUninstalledInTab = remember(tabPackages, appsByPackage, showUninstalled, searchQuery) {
+        if (!showUninstalled && searchQuery.isBlank()) {
+            emptyList()
+        } else {
+            tabPackages.asSequence()
+                .filter { it !in appsByPackage }
+                .sorted()
+                .toList()
+        }
     }
 
     val installedMatches = remember(allInstalledInTab, searchQuery) {
@@ -212,6 +222,7 @@ private fun CloudWhitelistContent(
             allUninstalledInTab.filter { pkg -> pkg.lowercase().contains(q) }
         }
     }
+    val uninstalledBadgeCount = if (searchQuery.isBlank()) uninstalledCount else uninstalledMatches.size
 
     PolicySubPageScaffold(
         title = "官方云白名单",
@@ -219,7 +230,7 @@ private fun CloudWhitelistContent(
         bottomContent = if (effectiveLists != null) {
             { tabBackdrop, underBar ->
                 GlassSegmentedTabRow(
-                    tabs = CloudWhitelistTab.entries.map { it.title },
+                    tabs = CLOUD_TAB_TITLES,
                     selectedIndex = selectedTabIndex,
                     onSelect = { selectedTabIndex = it },
                     backdrop = tabBackdrop,
@@ -322,7 +333,7 @@ private fun CloudWhitelistContent(
 
         // 2. 当前名单摘要、总开关与未安装切换
         item(key = "cloud_tab_meta") {
-            val installedPkgCount = tabPackages.size - allUninstalledInTab.size
+            val installedPkgCount = tabPackages.size - uninstalledCount
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -425,7 +436,7 @@ private fun CloudWhitelistContent(
                 }
             }
 
-            if (allUninstalledInTab.isNotEmpty()) {
+            if (uninstalledCount > 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -434,7 +445,7 @@ private fun CloudWhitelistContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PickerChip(
-                        text = "显示未安装包名 (${uninstalledMatches.size})",
+                        text = "显示未安装包名 ($uninstalledBadgeCount)",
                         selected = showUninstalled,
                         onClick = { showUninstalled = !showUninstalled }
                     )
@@ -448,7 +459,7 @@ private fun CloudWhitelistContent(
         }
         if (installedMatches.isEmpty()) {
             item(key = "cloud_installed_empty") {
-                val canRevealUninstalled = !showUninstalled && uninstalledMatches.isNotEmpty()
+                val canRevealUninstalled = !showUninstalled && uninstalledBadgeCount > 0
                 val canResetSearch = searchQuery.isNotBlank()
                 Card(
                     modifier = Modifier
@@ -476,7 +487,7 @@ private fun CloudWhitelistContent(
                             else -> "本机未安装该名单中的任何应用"
                         },
                         summary = when {
-                            canRevealUninstalled -> "另有 ${uninstalledMatches.size} 个未安装的云端包名匹配，点击展开查看"
+                            canRevealUninstalled -> "另有 $uninstalledBadgeCount 个未安装的云端包名匹配，点击展开查看"
                             canResetSearch -> "点击清空搜索词"
                             tabPackages.isEmpty() -> "PowerKeeper 返回的该项配置当前不包含包名"
                             else -> "可在上方开启「显示未安装包名」查看完整名单"
@@ -485,7 +496,11 @@ private fun CloudWhitelistContent(
                 }
             }
         } else {
-            items(installedMatches, key = { "cloud:${currentTab.name}:${it.packageName}:${it.uid}" }) { app ->
+            items(
+                items = installedMatches,
+                key = { "cloud:${currentTab.name}:${it.packageName}:${it.uid}" },
+                contentType = { "cloud_installed_card" },
+            ) { app ->
                 PolicyAppRowCard(
                     app = app,
                     subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
@@ -518,7 +533,11 @@ private fun CloudWhitelistContent(
             item(key = "cloud_uninstalled_title") {
                 SmallTitle(text = "未安装 (${uninstalledMatches.size})")
             }
-            items(uninstalledMatches, key = { "cloud_raw:${currentTab.name}:$it" }) { pkg ->
+            items(
+                items = uninstalledMatches,
+                key = { "cloud_raw:${currentTab.name}:$it" },
+                contentType = { "cloud_uninstalled_card" },
+            ) { pkg ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -40,6 +40,25 @@ object AppIconCache {
         return loadIcon(context, appInfo, sizePx)
     }
 
+    /**
+     * 在后台 IO 线程预热首屏可见应用图标，消除进入「应用策略」子页时的占位图闪动与并发解码抖动。
+     * 仅预热有界前 [maxCount] 项且跳过已命中缓存项，不引入轮询或无界内存占用。
+     */
+    suspend fun prewarmIcons(
+        context: Context,
+        sources: List<AppIconSource>,
+        sizePx: Int,
+        maxCount: Int = 14,
+    ) {
+        if (sources.isEmpty() || sizePx <= 0 || maxCount <= 0) return
+        val limit = sources.size.coerceAtMost(maxCount)
+        for (i in 0 until limit) {
+            val source = sources[i]
+            if (getCached(source, sizePx) != null) continue
+            loadIcon(context, source, sizePx)
+        }
+    }
+
     fun getCached(appInfo: ApplicationInfo, sizePx: Int): Bitmap? {
         val key = buildKey(appInfo.packageName, appInfo.uid, sizePx)
         return lruCache.get(key)?.takeIf { !it.isRecycled }

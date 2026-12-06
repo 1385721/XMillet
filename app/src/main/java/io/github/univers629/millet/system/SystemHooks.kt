@@ -223,6 +223,10 @@ object SystemHooks {
         // 2.5 安装 S55（消息应用冻结期长连接保护，需运行期取得 ConnectivityService 实例）
         FrozenSocketRetention.install(xposed, classLoader)
 
+        // 2.6 唤醒窗口：切网短解冻与推送到达提前收尾
+        MessageAppWakeWindow.installNetworkMonitor()
+        MessageAppWakeWindow.installNotificationHook(xposed, classLoader)
+
         // 3. 安装 S5..S14, S20, S28..S31, 以及 S2_Gate
         ModernHookInstaller.installAll(
             xposed,
@@ -273,6 +277,7 @@ object SystemHooks {
         try { FrozenAlarmDeferral.onHotReloading() } catch (_: Throwable) {}
         try { FrozenJobAndSyncDeferral.onHotReloading() } catch (_: Throwable) {}
         try { MessageAppNetworkWake.onHotReloading() } catch (_: Throwable) {}
+        try { MessageAppWakeWindow.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}

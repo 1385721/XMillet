@@ -12,7 +12,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 53 项）
+## 二、`system_server` 作用域 Hook 清单（共 54 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -105,6 +105,14 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
 | --- | --- | --- | --- | --- |
 | `S55_FROZEN_SOCKET_RETENTION` | `ConnectivityService#handleDestroyFrozenSockets(int[] uids, int[] states)`（按实例类层级查找，`Connectivity` 可能来自独立 APEX 类加载器） | `BEFORE` → 改写 `args[1]` | 全版本（取不到 `connectivity` 本地实例或方法时降级为未安装，不影响其它 Hook） | 把 `states[i] == UID_FROZEN(1)` 且 UID 属于「消息应用」名单（含双开）的项改写为 `UID_UNFROZEN(2)`，其余销毁理由（防火墙等）保持原样；原型数组不改，需要时复制后再回填 |
+
+### 8. 消息应用唤醒窗口
+
+`system/MessageAppWakeWindow.kt` 监听网络可用事件并观测通知投递：在 `system_server` 注册 `ConnectivityManager.NetworkCallback`（事件驱动，不是 Hook），网络可用时对冻结态消息应用做 3 秒短解冻，窗口结束后满足「仍不可见、仍未冻结、仍在消息应用名单」才交回官方冻结；通知链路上观测到推送到达即视为已交付，把剩余驻留时间收短到 0.8 秒。
+
+| ID | 目标类与方法 | 模式 | 适用代次 / 门控 | 作用与跨代签名要点 |
+| --- | --- | --- | --- | --- |
+| `S56_NOTIFICATION_POSTED` | `com.android.server.notification.NotificationManagerService#enqueueNotificationInternal(...)`（服务类缺失时尝试 `NotificationManagerServiceImpl`；方法需含 `String` 参数） | `BEFORE`（只观测，不改返回值） | 全版本（类或方法缺失时降级为未安装） | 从参数表中取第一个非空 `String` 包名，命中「消息应用」名单后用 `PackageManager.getApplicationInfo(pkg, 0).uid` 解析 UID；仅当该 UID 处于本模块打开的窗口内才动作，回调投递到 `XMillet-MemBg` 线程，通知链路上的任何异常都被吞掉 |
 
 ---
 

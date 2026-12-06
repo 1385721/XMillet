@@ -1,0 +1,379 @@
+package io.github.univers629.millet.system
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.SystemClock
+import android.os.PowerManager
+import io.github.libxposed.api.XposedInterface
+import io.github.univers629.millet.core.ActiveImeTracker
+import io.github.univers629.millet.core.AppUidUtils
+import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.ModernHookInstaller
+import io.github.univers629.millet.core.PrefReader
+import io.github.univers629.millet.core.WakeWindowPolicy
+import io.github.univers629.millet.core.XReflect
+import java.util.LinkedHashMap
+
+/**
+ * 消息应用的「网络唤醒窗口」。
+ *
+ * 切网短解冻：在 system_server 注册 [ConnectivityManager.NetworkCallback]，网络可用时对
+ * 处于官方冻结态、且受「消息应用」策略管理的 UID 做一次 3 秒短解冻，让它重建长连接；
+ * 窗口结束后若应用仍不可见则交回官方冻结。
+ *
+ * 推送到达即收尾：Hook `NotificationManagerService#enqueueNotificationInternal`，消息应用
+ * 在窗口内弹出通知即视为已交付，把剩余驻留时间收短到 0.8 秒。
+ *
+ * 只在事件发生时工作、无定时轮询；窗口与冷却表均有上限；热重载时反注册回调并清空状态。
+ */
+object MessageAppWakeWindow {
+
+    private const val WINDOW_MS = WakeWindowPolicy.WINDOW_MS
+    private const val DELIVERED_GRACE_MS = 800L
+    private const val MAX_TRACKED_UIDS = 128
+
+    private const val THAW_REASON = "XMillet network switch"
+    private const val FREEZE_REASON = "XMillet wake window"
+
+    private const val ID_NOTIFICATION = "S56_NOTIFICATION_POSTED"
+    private const val NAME_NOTIFICATION = "NotificationManagerService#enqueueNotificationInternal"
+
+    private val TOKEN = Any()
+    private val MONITOR_RETRY_TOKEN = Any()
+    private val lock = Any()
+
+    /** 框架启动早期 Context / 连接服务可能尚未就绪，按有界延迟重试注册，不做轮询。 */
+    private val MONITOR_RETRY_DELAYS_MS = longArrayOf(10_000L, 30_000L, 90_000L)
+
+    private val monitorAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** uid → 窗口截止时间（uptime），窗口存在即代表该 UID 由本模块解冻。 */
+    private val windows = LinkedHashMap<Int, Long>()
+
+    /** uid → 上次短解冻时间，避免频繁切网把同一个应用反复叫醒。 */
+    private val lastThawAt = HashMap<Int, Long>()
+
+    /**
+     * 窗口期间持有短时 PARTIAL_WAKE_LOCK，避免深睡时收尾定时器随 CPU 挂起被推迟，
+     * 导致消息应用被解冻后长时间挂在后台。超时兜底，窗口清空即释放。
+     */
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    @Volatile
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var notificationHookInstalled: Boolean = false
+
+    @Volatile
+    private var hotReloading: Boolean = false
+
+    /**
+     * 注册切网监听。只注册一次；失败只记警告，不影响其他 Hook。
+     *
+     * 本 Hook 运行在 `system_server` 内，调用方本身持有 ACCESS_NETWORK_STATE，lint 的
+     * MissingPermission 只针对普通 App 进程的清单校验，故在此抑制。
+     */
+    @SuppressLint("MissingPermission")
+    fun installNetworkMonitor() {
+        if (networkCallback != null || hotReloading) return
+        val context = SystemState.systemContext
+        if (context == null) {
+            scheduleMonitorRetry("系统 Context 未就绪")
+            return
+        }
+        try {
+            val manager = context.getSystemService(ConnectivityManager::class.java) ?: run {
+                scheduleMonitorRetry("连接服务未就绪")
+                return
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (hotReloading) return
+                    BackgroundMemoryExecutor.post(TOKEN) { openOnNetworkSwitch() }
+                }
+            }
+            manager.registerNetworkCallback(request, callback)
+            networkCallback = callback
+            monitorAttempts.set(0)
+            Logger.alwaysInfo("切网短解冻监听已注册")
+        } catch (t: Throwable) {
+            Logger.warn("切网短解冻监听注册失败:${t.javaClass.simpleName}:${t.message}")
+            scheduleMonitorRetry("注册异常")
+        }
+    }
+
+    private fun scheduleMonitorRetry(reason: String) {
+        if (hotReloading) return
+        val attempt = monitorAttempts.getAndIncrement()
+        val delay = MONITOR_RETRY_DELAYS_MS.getOrNull(attempt)
+        if (delay == null) {
+            Logger.alwaysWarn("切网短解冻监听注册放弃($reason): 已重试${MONITOR_RETRY_DELAYS_MS.size}次")
+            return
+        }
+        val posted = BackgroundMemoryExecutor.postDelayed(MONITOR_RETRY_TOKEN, delay) {
+            installNetworkMonitor()
+        }
+        if (!posted) {
+            Logger.alwaysWarn("切网短解冻监听重试排程失败($reason)")
+        }
+    }
+
+    /**
+     * 挂载通知投递观测，目标为 `NotificationManagerService#enqueueNotificationInternal`，
+     * 只在包名命中消息应用名单时继续处理，任何异常都不影响系统投递。
+     */
+    fun installNotificationHook(xposed: XposedInterface, classLoader: ClassLoader) {
+        if (notificationHookInstalled || hotReloading) return
+        try {
+            val serviceClass = XReflect.findClassIfExists(
+                "com.android.server.notification.NotificationManagerService",
+                classLoader
+            ) ?: XReflect.findClassIfExists(
+                "com.android.server.notification.NotificationManagerServiceImpl",
+                classLoader
+            ) ?: return
+            val method = serviceClass.declaredMethods.firstOrNull { candidate ->
+                candidate.name == "enqueueNotificationInternal" &&
+                    candidate.parameterTypes.any { it == String::class.java }
+            } ?: run {
+                Logger.alwaysWarn("消息应用推送到达观测挂钩失败: 未找到 enqueueNotificationInternal")
+                return
+            }
+            val installed = ModernHookInstaller.installOnExecutable(
+                xposed,
+                ID_NOTIFICATION,
+                NAME_NOTIFICATION,
+                method
+            ) { param ->
+                try {
+                    val packageName = param.args.firstOrNull { it is String && it.isNotEmpty() } as? String
+                        ?: return@installOnExecutable
+                    if (!PrefReader.systemPrefs.messageAppSet.contains(packageName)) return@installOnExecutable
+                    val uid = resolvePostingUid(packageName)
+                    if (uid <= 0) return@installOnExecutable
+                    onNotificationPosted(uid, packageName)
+                } catch (_: Throwable) {
+                    // 通知链路上任何异常都不能影响系统投递
+                }
+            }
+            notificationHookInstalled = installed
+            if (!installed) {
+                Logger.alwaysWarn("消息应用推送到达观测挂钩失败: enqueueNotificationInternal")
+            } else {
+                Logger.alwaysInfo("消息推送到达观测已安装: enqueueNotificationInternal(${method.parameterTypes.size} 参)")
+            }
+        } catch (t: Throwable) {
+            Logger.alwaysWarn("消息应用推送到达观测安装异常:${t.javaClass.simpleName}:${t.message}")
+        }
+    }
+
+    /**
+     * 网络可用时，对冻结中的消息应用做一次有冷却的短解冻。
+     */
+    internal fun openOnNetworkSwitch() {
+        if (hotReloading) return
+        val prefs = PrefReader.systemPrefs
+        if (prefs.messageAppSet.isEmpty()) {
+            Logger.alwaysInfo("切网跳过: 消息应用名单为空")
+            return
+        }
+        if (!SystemState.isGreezeReady) {
+            Logger.alwaysInfo("切网跳过: Greeze 未就绪")
+            return
+        }
+        val service = SystemState.greezeService ?: return
+        val frozen = SystemState.getFrozenUidsArrayOrNull() ?: run {
+            Logger.alwaysInfo("切网跳过: 无法读取冻结列表")
+            return
+        }
+        if (frozen.isEmpty()) {
+            Logger.alwaysInfo("切网跳过: 当前无冻结应用")
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        var opened = 0
+        for (uid in frozen) {
+            val packages = SystemState.getPackagesForUidBlocking(uid)
+            if (!AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, uid)) continue
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.ignoreNetworkWakeSet, packages, uid)) {
+                Logger.alwaysInfo("切网跳过: 忽略网络唤醒 uid=$uid")
+                continue
+            }
+            if (AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, packages, uid)) {
+                Logger.alwaysInfo("切网跳过: 禁止后台解冻 uid=$uid")
+                continue
+            }
+            if (!tryBeginWindow(uid, now)) continue
+            val thawed = try {
+                XReflect.callMethod(service, "thawUid", uid, 1000, THAW_REASON)
+            } catch (_: Throwable) {
+                false
+            }
+            if (thawed != true) {
+                cancelWindow(uid)
+                continue
+            }
+            opened++
+            Logger.alwaysInfo("切网窗口已开: uid=$uid, packages=$packages")
+            scheduleClose(uid, WINDOW_MS)
+        }
+        Logger.alwaysInfo("切网检查: 冻结=${frozen.size}, 打开窗口=$opened")
+        if (opened > 0) {
+            Logger.info("切网短解冻: 数量=$opened, 窗口=${WINDOW_MS}ms")
+        }
+    }
+
+    /**
+     * 窗口内收到推送通知即视为已交付，提前收尾。
+     */
+    internal fun onNotificationPosted(uid: Int, packageName: String) {
+        if (hotReloading) return
+        val open = synchronized(lock) { windows.containsKey(uid) }
+        if (!open) return
+        val prefs = PrefReader.systemPrefs
+        if (packageName.isNotEmpty() &&
+            !AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, listOf(packageName), uid)
+        ) {
+            return
+        }
+        BackgroundMemoryExecutor.postDelayed(TOKEN, DELIVERED_GRACE_MS) {
+            closeWindow(uid, delivered = true)
+        }
+    }
+
+    private fun tryBeginWindow(uid: Int, now: Long): Boolean {
+        synchronized(lock) {
+            if (!WakeWindowPolicy.canOpenWindow(now, lastThawAt[uid], windows.containsKey(uid))) return false
+            if (windows.size >= MAX_TRACKED_UIDS) {
+                val eldest = windows.keys.firstOrNull() ?: return false
+                windows.remove(eldest)
+            }
+            windows[uid] = now + WINDOW_MS
+            lastThawAt[uid] = now
+            acquireWindowLock()
+            return true
+        }
+    }
+
+    private fun cancelWindow(uid: Int) {
+        synchronized(lock) {
+            windows.remove(uid)
+            releaseWindowLockIfIdle()
+        }
+    }
+
+    /** 窗口期间持有短时唤醒锁（带超时兜底），窗口清空即释放。 */
+    @SuppressLint("MissingPermission")
+    private fun acquireWindowLock() {
+        val context = SystemState.systemContext ?: return
+        val lock = wakeLock ?: runCatching {
+            context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XMillet:wake-window")
+                .apply { setReferenceCounted(false) }
+        }.getOrNull()?.also { wakeLock = it } ?: return
+        runCatching { lock.acquire(WINDOW_MS + 5_000L) }
+    }
+
+    private fun releaseWindowLockIfIdle() {
+        if (windows.isNotEmpty()) return
+        val lock = wakeLock ?: return
+        if (lock.isHeld) runCatching { lock.release() }
+    }
+
+    private fun scheduleClose(uid: Int, delayMs: Long) {
+        val posted = BackgroundMemoryExecutor.postDelayed(TOKEN, delayMs) {
+            closeWindow(uid, delivered = false)
+        }
+    }
+
+    /**
+     * 窗口收尾：只有「窗口存在 + 策略仍命中 + 应用不可见 + 当前未冻结」时才交回官方冻结，
+     * 否则只清状态，避免把前台使用中的应用冻掉。
+     */
+    private fun closeWindow(uid: Int, delivered: Boolean) {
+        val existed = synchronized(lock) {
+            val removed = windows.remove(uid) != null
+            releaseWindowLockIfIdle()
+            removed
+        }
+        if (!existed) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 窗口已被清理")
+            return
+        }
+        if (hotReloading) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 热重载中")
+            return
+        }
+        val prefs = PrefReader.systemPrefs
+
+        val context = SystemState.systemContext ?: run {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 无系统 Context")
+            return
+        }
+        val packages = SystemState.getPackagesForUidBlocking(uid)
+        if (!AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, packages, uid)) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 已不在消息应用名单")
+            return
+        }
+        if (ForegroundState.isUidVisible(uid) == true) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 前台可见")
+            return
+        }
+        if (SystemState.isUidFrozen(uid)) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 已被冻结")
+            return
+        }
+        if (SystemState.isSystemAppUid(uid)) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 系统应用")
+            return
+        }
+        if (packages.any { ActiveImeTracker.isProtectedSystemServiceApp(context, it, prefs, uid) }) {
+            Logger.alwaysInfo("窗口收尾跳过: uid=$uid 受保护服务角色")
+            return
+        }
+        val frozen = ForceFreezeBridge.freezeSingleUid(uid, FREEZE_REASON)
+        if (delivered) {
+            Logger.alwaysInfo("推送已交付, 唤醒窗口提前收尾: uid=$uid, 冻结=$frozen")
+        } else if (frozen) {
+            Logger.alwaysInfo("切网唤醒窗口结束, 已交回冻结: uid=$uid")
+        } else {
+            Logger.alwaysWarn("切网唤醒窗口结束但未能回冻: uid=$uid")
+        }
+    }
+
+    private fun resolvePostingUid(packageName: String): Int = runCatching {
+        SystemState.systemContext?.packageManager?.getApplicationInfo(packageName, 0)?.uid ?: -1
+    }.getOrDefault(-1)
+
+    fun onHotReloading() {
+        hotReloading = true
+        try {
+            val callback = networkCallback
+            networkCallback = null
+            if (callback != null) {
+                SystemState.systemContext
+                    ?.getSystemService(ConnectivityManager::class.java)
+                    ?.unregisterNetworkCallback(callback)
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            BackgroundMemoryExecutor.removeCallbacksAndMessages(TOKEN)
+        } catch (_: Throwable) {
+        }
+        synchronized(lock) {
+            windows.clear()
+            lastThawAt.clear()
+            releaseWindowLockIfIdle()
+        }
+        notificationHookInstalled = false
+    }
+}

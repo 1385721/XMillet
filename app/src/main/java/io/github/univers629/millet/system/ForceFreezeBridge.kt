@@ -247,6 +247,34 @@ object ForceFreezeBridge {
         return result
     }
 
+    /**
+     * 唤醒窗口收尾用的单 UID 原生冻结（仅用于：窗口存在、策略仍命中、应用不可见、当前未冻结）。
+     *
+     * @return 原生是否确认冻结
+     */
+    internal fun freezeSingleUid(uid: Int, reason: String): Boolean {
+        if (!SystemState.isGreezeReady) {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: Greeze 未就绪")
+            return false
+        }
+        val service = SystemState.greezeService ?: run {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: 无 Greeze 服务")
+            return false
+        }
+        val invoker = resolveInvoker(service.javaClass) ?: run {
+            Logger.alwaysWarn("唤醒窗口冻结 $uid 跳过: 未找到 freeze 方法")
+            return false
+        }
+        return when (val outcome = invoker(service, uid, reason, true)) {
+            is FreezeOutcome.Done -> outcome.accepted
+            is FreezeOutcome.Failed -> {
+                val err = outcome.error
+                Logger.alwaysWarn("唤醒窗口冻结 $uid 失败:${err.javaClass.simpleName}:${err.message}")
+                false
+            }
+        }
+    }
+
     private fun resolveInvoker(serviceClass: Class<*>): ((Any, Int, String, Boolean) -> FreezeOutcome)? {
         findMethodOrNull(
             serviceClass,

@@ -225,18 +225,6 @@ class FreezeDiagnosticsAndHotReloadTest {
     }
 
     @Test
-    fun hotReloadFingerprint_skipsIdenticalUnlessForced() {
-        val fp = "a".repeat(64)
-        val otherFp = "b".repeat(64)
-        assertFalse(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, fp, forceReload = false))
-        assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, fp, forceReload = true))
-        assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, otherFp, forceReload = false))
-        assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, null, forceReload = false))
-        assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload(fp, "", forceReload = false))
-        assertTrue(HotReloadFingerprintPolicy.shouldProceedHotReload("", fp, forceReload = false))
-    }
-
-    @Test
     fun powerKeeperBootstrap_onlyMatchesMainProcessFirstPackage() {
         assertTrue(
             HookDecisions.shouldBootstrapPowerKeeper(

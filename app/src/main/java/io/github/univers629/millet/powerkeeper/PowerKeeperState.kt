@@ -209,7 +209,7 @@ object PowerKeeperState {
      */
     @Suppress("UNCHECKED_CAST")
     fun applyMessageAndWhiteLists() {
-        val policy = milletPolicyInstance ?: return
+        val policy = resolveMilletPolicyInstance() ?: return
         val policyClass = policy.javaClass
         val prefs = PrefReader.powerKeeperPrefs
         // ROM 包名表只投影主用户策略，不写入双开目标。

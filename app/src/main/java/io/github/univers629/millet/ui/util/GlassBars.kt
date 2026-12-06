@@ -435,11 +435,16 @@ internal fun LazySheetMount(
     content: @Composable (onDismissFinished: () -> Unit) -> Unit,
 ) {
     var mounted by remember { mutableStateOf(show) }
-    if (show) mounted = true
-    if (mounted) {
+    val latestShow by androidx.compose.runtime.rememberUpdatedState(show)
+    if (show && !mounted) {
+        androidx.compose.runtime.SideEffect {
+            mounted = true
+        }
+    }
+    if (show || mounted) {
         rememberActivePopupBackdrop(active = true)
         content {
-            if (!show) mounted = false
+            if (!latestShow) mounted = false
         }
     }
 }

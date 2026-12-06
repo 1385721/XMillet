@@ -211,6 +211,7 @@ object PowerKeeperBinderClient {
      * 否则 `pkConnected` 会一直停在 false，「电量与性能」检测项永远过不去。
      */
     fun bindFromPowerKeeper(context: Context): Boolean {
+        if (hotReloading) return false
         val processName = runCatching { Application.getProcessName() }.getOrNull()
         if (!processName.isNullOrBlank() && processName != MilletIpcContract.PACKAGE_POWER_KEEPER) {
             Logger.alwaysWarn("忽略非主电量与性能进程的绑定请求: process=$processName")
@@ -260,6 +261,7 @@ object PowerKeeperBinderClient {
      * [force] 为 true 时忽略本地已注册标记并丢弃旧 Binder 缓存，用于响应 `system_server` 的显式补连唤醒。
      */
     fun ensurePowerKeeperBoundAsync(context: Context, force: Boolean = false) {
+        if (hotReloading) return
         if (!force && powerKeeperRegistered && remoteSystemBinder?.isBinderAlive == true) return
         val now = SystemClock.elapsedRealtime()
         synchronized(bindRetryLock) {
@@ -285,6 +287,7 @@ object PowerKeeperBinderClient {
     }
 
     private fun scheduleBindRetry(context: Context) {
+        if (hotReloading) return
         val attempt = synchronized(bindRetryLock) { ++bindRetryAttempt }
         if (attempt > MAX_BIND_RETRY) {
             Logger.error("PK绑定系统服务失败已达 $MAX_BIND_RETRY 次，停止重试（下次亮灭屏或进程重启时再试）")
@@ -319,10 +322,14 @@ object PowerKeeperBinderClient {
         true
     }
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     /**
-     * 热重载卸载前清理所有待执行的重连或回调任务，防止旧代 Handler 持有类加载器引用。
+     * 热重载卸载前清理所有待执行的重连或回调任务，并屏蔽旧代 Binder 回调，防止旧代 Handler 持有类加载器引用。
      */
     fun cancelPendingRetries() {
+        hotReloading = true
         synchronized(bindRetryLock) {
             bindRetryAttempt = 0
             powerKeeperRegistered = false
@@ -335,10 +342,12 @@ object PowerKeeperBinderClient {
     }
 
     private fun handlePowerKeeperInboundMessage(context: Context, message: String) {
+        if (hotReloading) return
         if (message == MilletIpcContract.MSG_REBIND_SYSTEM_BINDER) {
             powerKeeperRegistered = false
             remoteSystemBinder = null
             Logger.postIoTask {
+                if (hotReloading) return@postIoTask
                 runCatching { bindFromPowerKeeper(context) }
                     .onFailure { Logger.error("热重载重连 system_server 失败", it) }
             }
@@ -346,6 +355,7 @@ object PowerKeeperBinderClient {
         }
         // 收到配置键名 -> 延迟 200ms 重载 powerkeeper 侧对应配置分组
         mainHandler.postDelayed({
+            if (hotReloading) return@postDelayed
             PrefReader.reloadPowerKeeperByKey(message)
         }, 200L)
     }

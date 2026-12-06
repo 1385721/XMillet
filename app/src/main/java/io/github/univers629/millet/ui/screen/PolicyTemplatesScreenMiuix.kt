@@ -91,6 +91,8 @@ import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
+import io.github.univers629.millet.ui.component.rememberListRevealAlpha
+import io.github.univers629.millet.ui.component.rememberTransitionSettledListReady
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
@@ -267,9 +269,10 @@ internal fun PolicyAppRowCard(
     app: InstalledAppUiModel,
     subtitle: String,
     onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    val cardModifier = Modifier
+    val cardModifier = modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
         .padding(bottom = 10.dp)
@@ -627,6 +630,8 @@ private fun PolicyTemplateDetailContent(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<List<InstalledAppUiModel>?>(null) }
     var pendingResync by remember { mutableStateOf<Triple<List<InstalledAppUiModel>, Set<PolicyFlag>, OomProtectLevel?>?>(null) }
+    val usersReady = rememberTransitionSettledListReady()
+    val usersAlpha = rememberListRevealAlpha(usersReady)
 
     fun applyTo(
         targets: List<InstalledAppUiModel>,
@@ -865,7 +870,9 @@ private fun PolicyTemplateDetailContent(
         item(key = "users_title") {
             SmallTitle(text = "正在使用 (${users.size})")
         }
-        if (users.isEmpty()) {
+        if (!usersReady) {
+            // 转场期间暂不渲染下方应用行，落定后整批淡入。
+        } else if (users.isEmpty()) {
             item(key = "users_empty") {
                 Card(
                     modifier = Modifier
@@ -890,6 +897,7 @@ private fun PolicyTemplateDetailContent(
                     app = app,
                     subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
                     onClick = { onOpenAppProfile(app) },
+                    modifier = Modifier.graphicsLayer { alpha = usersAlpha.value },
                     trailing = {
                         IconButton(
                             onClick = { pendingRemoval = listOf(app) },

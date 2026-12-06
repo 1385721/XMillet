@@ -68,18 +68,21 @@ object XposedPrefsBridge {
                 if (!hasPowerKeeperScope) add("com.miui.powerkeeper")
             }
 
+        val coreTargets: List<HookTargetSnapshot>
+            get() = runningTargets.filter { HookDecisions.isCoreTargetProcess(it.processName) }
+
         val staleTargets: List<HookTargetSnapshot>
-            get() = runningTargets.filter {
+            get() = coreTargets.filter {
                 it.state == HookTargetState.STALE || it.state == HookTargetState.FAILED
             }
 
         val failedTargets: List<HookTargetSnapshot>
-            get() = runningTargets.filter { it.state == HookTargetState.FAILED }
+            get() = coreTargets.filter { it.state == HookTargetState.FAILED }
 
         val canManualHotReload: Boolean
             get() = isServiceConnected &&
                 apiVersion >= XposedService.API_102 &&
-                runningTargets.isNotEmpty()
+                coreTargets.isNotEmpty()
     }
 
     /** 与 [PrefsKeys.PREFS_FILE_NAME] 保持一致，框架按组名存储。 */
@@ -144,10 +147,13 @@ object XposedPrefsBridge {
                         lastSyncedValues.clear()
                         remoteUnsupportedLogged = false
                     }
-                    Logger.alwaysInfo(
-                        "LibXposed 服务已连接: ${service.frameworkName} ${service.frameworkVersion} " +
-                            "(API ${service.apiVersion})"
-                    )
+                    try {
+                        Logger.alwaysInfo(
+                            "LibXposed 服务已连接: ${service.frameworkName} ${service.frameworkVersion} " +
+                                "(API ${service.apiVersion})"
+                        )
+                    } catch (_: Throwable) {
+                    }
                     refreshFrameworkState()
                     push(ctx, forceNotify = true)
                 }
@@ -339,23 +345,31 @@ object XposedPrefsBridge {
             return
         }
         val allTargets = runCatching { service.runningTargets }.getOrDefault(emptyList())
+            .filter { HookDecisions.isCoreTargetProcess(it.processName) }
         val pendingTargets = allTargets.filter {
             it.state == HookedTarget.State.STALE || it.state == HookedTarget.State.FAILED
         }
+        val reloadableAll = allTargets.filter { it.state != HookedTarget.State.RELOADING }
         val targetsToReload = when {
             pendingTargets.isNotEmpty() -> pendingTargets
-            allowForceAll && allTargets.isNotEmpty() -> allTargets
+            allowForceAll && reloadableAll.isNotEmpty() -> reloadableAll
             else -> emptyList()
         }
         if (targetsToReload.isEmpty()) {
             refreshFrameworkState()
-            mainHandler.post { onResult(0, 0, "未发现可热重载的目标进程") }
+            val msg = if (allTargets.any { it.state == HookedTarget.State.RELOADING }) {
+                "目标进程正在热重载中，请稍候"
+            } else {
+                "未发现可热重载的目标进程"
+            }
+            mainHandler.post { onResult(0, 0, msg) }
             return
         }
 
         val total = targetsToReload.size
         val remaining = AtomicInteger(total)
         val succeeded = AtomicInteger(0)
+        val inProgress = AtomicInteger(0)
         val failures = ArrayList<String>()
 
         val forceExtras = Bundle().apply {
@@ -366,6 +380,7 @@ object XposedPrefsBridge {
                 service.hotReloadModule(target, forceExtras) { proc, result ->
                     when (result.status) {
                         HotReloadResult.Status.SUCCEEDED -> succeeded.incrementAndGet()
+                        HotReloadResult.Status.IN_PROGRESS -> inProgress.incrementAndGet()
                         else -> synchronized(failures) {
                             val detail = result.message?.let { ": $it" }.orEmpty()
                             failures.add("${proc.processName}(${result.status}$detail)")
@@ -374,10 +389,11 @@ object XposedPrefsBridge {
                     if (remaining.decrementAndGet() == 0) {
                         refreshFrameworkState()
                         val ok = succeeded.get()
-                        val summary = if (failures.isEmpty()) {
-                            "已热重载 $ok/$total 个目标进程"
-                        } else {
-                            "热重载完成 $ok/$total，未完成: ${failures.joinToString("; ")}"
+                        val ongoing = inProgress.get()
+                        val summary = when {
+                            failures.isEmpty() && ongoing == 0 -> "已热重载 $ok/$total 个目标进程"
+                            failures.isEmpty() -> "已热重载 $ok/$total 个目标进程，$ongoing 个正在进行中"
+                            else -> "热重载完成 $ok/$total，未完成: ${failures.joinToString("; ")}"
                         }
                         mainHandler.post { onResult(ok, total, summary) }
                     }

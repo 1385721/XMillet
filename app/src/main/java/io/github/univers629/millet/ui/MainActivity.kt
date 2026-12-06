@@ -287,8 +287,6 @@ class MainActivity : ComponentActivity() {
             if (idx >= 0) mainPagerState.animateToPage(idx)
         }
 
-        val settledPage = mainPagerState.pagerState.settledPage
-        val currentPage = mainPagerState.pagerState.currentPage
         val currentDestinations by rememberUpdatedState(destinations)
         LaunchedEffect(destinations) {
             val target = BottomBarDestination.resolvePageIndex(
@@ -301,11 +299,20 @@ class MainActivity : ComponentActivity() {
             mainPagerState.cancelAndSyncPage()
             destinations.getOrNull(target)?.let(shellVm::onDestinationSettled)
         }
-        LaunchedEffect(settledPage) {
-            currentDestinations.getOrNull(settledPage)?.let(shellVm::onDestinationSettled)
-        }
-        LaunchedEffect(currentPage) {
-            mainPagerState.syncPage()
+        // 通过 snapshotFlow 观察翻页进度，避免每次切 Tab 重组整个 MainActivityContent 与 NavDisplay 注册表。
+        LaunchedEffect(mainPagerState, shellVm) {
+            launch {
+                snapshotFlow { mainPagerState.pagerState.settledPage }
+                    .collect { page ->
+                        currentDestinations.getOrNull(page)?.let(shellVm::onDestinationSettled)
+                    }
+            }
+            launch {
+                snapshotFlow { mainPagerState.pagerState.currentPage }
+                    .collect {
+                        mainPagerState.syncPage()
+                    }
+            }
         }
 
         // 主界面 Tab 返回首页拦截放在独立子组合中，避免读取 backStack.size 导致外层壳体随导航重组。
@@ -489,7 +496,6 @@ class MainActivity : ComponentActivity() {
                                             snapAnimationSpec = PagerNavigationSpringSpec,
                                         ),
                                     ) { page ->
-                                        val isCurrentPage = page == settledPage
                                         when (destinations.getOrNull(page)) {
                                             BottomBarDestination.Home -> HomeRoute(
                                                 bottomInnerPadding = bottomNavPadding,
@@ -504,15 +510,23 @@ class MainActivity : ComponentActivity() {
                                                 isActivated = isActivated,
                                             )
 
-                                            BottomBarDestination.Processes -> ProcessListRoute(
-                                                isCurrentPage = isCurrentPage,
-                                                bottomInnerPadding = bottomNavPadding,
-                                                onOpenAppProfile = openProfileByTarget,
-                                                onOpenApps = { navigator.push(Route.Apps) },
-                                            )
+                                            BottomBarDestination.Processes -> {
+                                                val isCurrentPage by remember(mainPagerState, page) {
+                                                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                                                }
+                                                ProcessListRoute(
+                                                    isCurrentPage = isCurrentPage,
+                                                    bottomInnerPadding = bottomNavPadding,
+                                                    onOpenAppProfile = openProfileByTarget,
+                                                    onOpenApps = { navigator.push(Route.Apps) },
+                                                )
+                                            }
 
                                             BottomBarDestination.TombStats -> {
                                                 val isOnMainRoute by shellVm.isOnMainRoute.collectAsStateWithLifecycle()
+                                                val isCurrentPage by remember(mainPagerState, page) {
+                                                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                                                }
                                                 TombStatsScreenMiuix(
                                                     isActive = isCurrentPage && isForegroundStarted && isOnMainRoute,
                                                     serviceAlive = serviceAlive,

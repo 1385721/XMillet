@@ -238,12 +238,13 @@ object PowerKeeperHooks {
     }
 
     /**
-     * 热重载卸载前清理 PowerKeeper 侧注册的输入法监听、重连 Handler 与配置回调。
+     * 热重载卸载前清理 PowerKeeper 侧注册的输入法监听、重连 Handler、UID 包名线程与配置回调。
      */
     fun onHotReloading() {
         ActiveImeTracker.onHotReloading()
         PowerKeeperBinderClient.cancelPendingRetries()
         PowerKeeperState.onHotReloading()
+        try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         PrefReader.onPowerKeeperGroupReloaded = null
     }
 
@@ -399,7 +400,8 @@ object PowerKeeperHooks {
 
     /**
      * P4（FreezeDecision(1)）：MilletPolicy#onCloudWhiteListChanged()
-     * 仅在澎湃 OS1.0 与 MIUI 14 通过版本门控；受 `blockCloudFrozenWhitelist` 控制，拦截运行期云控热更新回调。
+     * 存在于 MIUI 14 至澎湃 OS2（OS3 起 MilletPolicy 移除后由宿主能力探测自动跳过）；
+     * 受 `blockCloudFrozenWhitelist` 控制，拦截运行期云控热更新回调。
      */
     private fun buildP4OnCloudWhiteListChangedHook(): HookSpec = HookSpec(
         id = "P4",
@@ -408,7 +410,6 @@ object PowerKeeperHooks {
         methodName = "onCloudWhiteListChanged",
         paramTypes = emptyList(),
         mode = HookMode.BEFORE,
-        gate = { VersionGate.isLegacyMilletStack },
         before = { param ->
             if (PowerKeeperState.milletPolicyInstance == null && param.thisObject != null) {
                 PowerKeeperState.milletPolicyInstance = param.thisObject

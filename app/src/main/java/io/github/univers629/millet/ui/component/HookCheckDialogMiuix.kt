@@ -151,6 +151,7 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S7" to "GreezeManagerService#freezeAction",
     "S8" to "AurogonImmobulusMode#checkAppStatusForFreeze",
     "S9" to "BroadcastSkipPolicy#shouldSkipMessage",
+    "S9_STATIC" to "BroadcastSkipPolicy#shouldSkipMessage(static)",
     "S10" to "BroadcastQueue#deliverToRegisteredReceiverLocked",
     "S11" to "ActivityManagerService#setSystemProcess",
     "S12" to "DeviceIdleController#onStart",
@@ -187,6 +188,20 @@ internal val HOOK_ID_TARGET_HINTS: Map<String, String> = mapOf(
     "S41_ALARM_ADJUST_IDLE_UNTIL" to "AlarmManagerService#adjustIdleUntilTime",
     "S42_DOZE_CONSTRAINTS" to "DeviceIdleController#updateActiveConstraintsLocked",
     "S46_DOZE_WHITELIST_APPIDS" to "DeviceIdleController#updateWhitelistAppIdsLocked",
+    "S47_OOM_ADJUSTER" to "OomAdjuster#applyOomAdjLSP",
+    "S48_CACHED_APP_OPTIMIZER" to "CachedAppOptimizer#<init>",
+    "S49_START_SERVICE" to "ActiveServices#startServiceLocked",
+    "S50_BIND_SERVICE" to "ActiveServices#bindServiceLocked",
+    "S51_ALARM_DELIVER" to "AlarmManagerService#deliverAlarmsLocked",
+    "S52_ALARM_SET_IMPL" to "AlarmManagerService#setImplLocked",
+    "S53_JOB_READY" to "JobSchedulerService#isReadyToBeExecutedLocked",
+    "S54_JOB_COMPLETED" to "JobSchedulerService#onJobCompletedLocked",
+    "S55_FROZEN_SOCKET_RETENTION" to "ConnectivityService#destroySockets",
+    "S56_NOTIFICATION_POSTED" to "NotificationManagerService#enqueueNotificationInternal",
+    "S57_AUTOFILL_START" to "AutofillManagerServiceImpl#startSessionLocked",
+    "S58_AUTOFILL_END" to "AutofillManagerServiceImpl#finishSessionLocked",
+    "S59_CREDENTIAL_START" to "CredentialManagerServiceImpl#startSession",
+    "S60_CREDENTIAL_END" to "RequestSession#finishSession",
 )
 
 private fun describeHookId(id: String): String {
@@ -260,8 +275,9 @@ fun generateHookDiagnostics(
             missingScopes.isNotEmpty() || staleTargets.isNotEmpty() -> HookDiagnosticLevel.WARNING
             else -> HookDiagnosticLevel.PASSED
         }
-        val targetLine = if (frameworkState.runningTargets.isNotEmpty()) {
-            "目标进程: " + frameworkState.runningTargets.joinToString(", ") { t ->
+        val displayTargets = frameworkState.coreTargets.ifEmpty { frameworkState.runningTargets }
+        val targetLine = if (displayTargets.isNotEmpty()) {
+            "目标进程: " + displayTargets.joinToString(", ") { t ->
                 "${t.processName}=${t.state.name}(v${t.loadedVersionCode})"
             }
         } else {

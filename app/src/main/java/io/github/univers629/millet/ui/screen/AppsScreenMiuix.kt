@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -50,6 +51,8 @@ import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.FlatSquircleRowCard
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
+import io.github.univers629.millet.ui.component.rememberListRevealAlpha
+import io.github.univers629.millet.ui.component.rememberTransitionSettledListReady
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
@@ -237,6 +240,8 @@ fun AppsContent(
     val selectedCategoryIndex = uiState.selectedCategoryIndex
     val showSystemApps = uiState.showSystemApps
     val isRefreshing = uiState.isRefreshing
+    val listReady = rememberTransitionSettledListReady()
+    val listAlpha = rememberListRevealAlpha(listReady)
 
     val pullToRefreshState = rememberPullToRefreshState()
 
@@ -361,7 +366,9 @@ fun AppsContent(
                         }
                     }
 
-                    if (filteredApps.isEmpty()) {
+                    if (!listReady) {
+                        // 转场期间保持空白列表区，滑移停稳后一次性以最终高度淡入，避免骨架与真实卡片高度差引起的波动。
+                    } else if (filteredApps.isEmpty()) {
                         item(key = "empty_apps") {
                             Card(
                                 modifier = Modifier
@@ -385,6 +392,7 @@ fun AppsContent(
                             AppItemCardMiuix(
                                 app = app,
                                 nextIconPainter = nextIconPainter,
+                                alphaProvider = { listAlpha.value },
                                 onClick = { onOpenAppProfile(app) }
                             )
                         }
@@ -434,13 +442,15 @@ private val AppItemCardInsideMargin = PaddingValues(start = 12.dp, end = 14.dp, 
 private fun AppItemCardMiuix(
     app: InstalledAppUiModel,
     nextIconPainter: Painter,
+    alphaProvider: () -> Float = { 1f },
     onClick: () -> Unit,
 ) {
     FlatSquircleRowCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .padding(bottom = 10.dp),
+            .padding(bottom = 10.dp)
+            .graphicsLayer { alpha = alphaProvider() },
         onClick = onClick,
         insideMargin = AppItemCardInsideMargin,
     ) {

@@ -32,7 +32,14 @@ object ForceFreezeBridge {
     @Volatile
     private var lastApplied: Set<String> = emptySet()
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     private val applying = AtomicBoolean(false)
+
+    fun onHotReloading() {
+        hotReloading = true
+    }
 
     private sealed interface FreezeOutcome {
         data class Done(val accepted: Boolean) : FreezeOutcome
@@ -41,7 +48,7 @@ object ForceFreezeBridge {
 
     /** 名单变化、Greeze 就绪或息屏兜底时触发一次异步下发。 */
     fun applyAsync(force: Boolean = false, checkAudioGps: Boolean = false) {
-        if (!SystemState.isGreezeReady) return
+        if (hotReloading || !SystemState.isGreezeReady) return
         val snapshot = PrefReader.systemPrefs.forceFreezeSet
         if (snapshot.isEmpty()) {
             lastApplied = emptySet()
@@ -156,6 +163,7 @@ object ForceFreezeBridge {
      * 且 PowerKeeper 旧版 `millet.*` 全链路写死 `<= 19999`，因此息屏时从系统侧主动扫描并冻结后台双开进程。
      */
     fun freezeDualAppsOnScreenOffAsync() {
+        if (hotReloading) return
         val prefs = PrefReader.systemPrefs
         if (!prefs.freezeDualApp || !SystemState.isGreezeReady) return
         val service = SystemState.greezeService ?: return

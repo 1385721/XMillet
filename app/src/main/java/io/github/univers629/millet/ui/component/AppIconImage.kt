@@ -15,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -24,7 +23,7 @@ import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.util.AppIconCache
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val AppIconClipShape = RoundedCornerShape(12.dp)
+private val AppIconPlaceholderShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun AppIconImage(
@@ -41,12 +40,13 @@ fun AppIconImage(
     val targetSizePx = with(density) { 48.dp.roundToPx() }
 
     Box(modifier = modifier) {
-        val initiallyCached = remember(iconSource, targetSizePx) {
-            AppIconCache.getCached(iconSource, targetSizePx) != null
+        val initialBitmap = remember(iconSource, targetSizePx) {
+            AppIconCache.getCached(iconSource, targetSizePx)
         }
+        val initiallyCached = initialBitmap != null
 
         var appBitmap by remember(iconSource, targetSizePx) {
-            mutableStateOf(AppIconCache.getCached(iconSource, targetSizePx))
+            mutableStateOf(initialBitmap)
         }
 
         if (!initiallyCached) {
@@ -61,9 +61,7 @@ fun AppIconImage(
             Image(
                 bitmap = imageBitmap,
                 contentDescription = label,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(AppIconClipShape)
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             Crossfade(
@@ -76,9 +74,7 @@ fun AppIconImage(
                     Image(
                         bitmap = imageBitmap,
                         contentDescription = label,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(AppIconClipShape)
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     PlaceHolderBox(Modifier.fillMaxSize())
@@ -93,7 +89,6 @@ private fun PlaceHolderBox(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .padding(4.dp)
-            .clip(AppIconClipShape)
-            .background(MiuixTheme.colorScheme.secondaryContainer)
+            .background(MiuixTheme.colorScheme.secondaryContainer, AppIconPlaceholderShape)
     )
 }

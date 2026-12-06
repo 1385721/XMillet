@@ -893,7 +893,8 @@ object SystemState {
     }
 
     /**
-     * S5 / S19：根据 ProcessRecord 查找已缓存的进程状态。
+     * S5 / S19：根据 ProcessRecord 查找已缓存的进程状态；
+     * 若缓存未命中（例如热重载间隙），按与 S4 相同的策略即时提取并回填，避免漏掉在跑进程的 ANR 屏蔽。
      */
     fun findCachedProcess(processRecord: Any?): CachedProcessState? {
         if (processRecord == null) return null
@@ -902,10 +903,60 @@ object SystemState {
                 ?: return null
             val appInfo = XReflect.getObjectField(processRecord, "info") as? ApplicationInfo
                 ?: return null
-            processCacheByName[procName]?.get(appInfo.uid)
+            processCacheByName[procName]?.get(appInfo.uid) ?: run {
+                val state = extractProcessStateOrNull(processRecord) ?: return@run null
+                val forceFreezeSet = io.github.univers629.millet.core.PrefReader.systemPrefs.forceFreezeSet
+                if (!state.isSystemApp ||
+                    io.github.univers629.millet.core.AppUidUtils.containsAnyPolicyTarget(
+                        forceFreezeSet,
+                        listOf(state.packageName),
+                        state.uid,
+                    )
+                ) {
+                    cacheProcessRecord(state)
+                    state
+                } else {
+                    null
+                }
+            }
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * 热重载后从 `ActivityManagerService.mProcessList.mLruProcesses` 回填所有在跑受管进程快照，
+     * 使 ANR 屏蔽（S5/S19）、冻结态 OOM 护命（S47）与冻结后压缩（S48）对热重载前已启动的应用即刻生效。
+     */
+    fun reseedProcessCacheFromAms(): Int {
+        val ams = amsInstance ?: return 0
+        val processList = runCatching { XReflect.getObjectField(ams, "mProcessList") }.getOrNull() ?: return 0
+        val lru = runCatching { XReflect.getObjectField(processList, "mLruProcesses") as? List<*> }.getOrNull()
+            ?: return 0
+        val procLock = runCatching { XReflect.getObjectField(ams, "mProcLock") }.getOrNull() ?: ams
+        val snapshot: Array<Any?> = try {
+            synchronized(procLock) {
+                lru.toTypedArray()
+            }
+        } catch (_: Throwable) {
+            return 0
+        }
+        val forceFreezeSet = io.github.univers629.millet.core.PrefReader.systemPrefs.forceFreezeSet
+        var count = 0
+        for (record in snapshot) {
+            val state = extractProcessStateOrNull(record) ?: continue
+            if (!state.isSystemApp ||
+                io.github.univers629.millet.core.AppUidUtils.containsAnyPolicyTarget(
+                    forceFreezeSet,
+                    listOf(state.packageName),
+                    state.uid,
+                )
+            ) {
+                cacheProcessRecord(state)
+                count++
+            }
+        }
+        return count
     }
 
     /**
@@ -1046,6 +1097,14 @@ object SystemState {
      * @return true 表示至少拿回了 greeze 句柄
      */
     fun reacquireFrameworkServices(): Boolean {
+        if (amsInstance == null) {
+            amsInstance = resolveSystemService("activity")
+                ?: runCatching {
+                    Class.forName("com.android.server.am.ActivityManagerService")
+                        .getMethod("self")
+                        .invoke(null)
+                }.getOrNull()
+        }
         if (greezeService == null) {
             greezeService = resolveSystemService("greezer")
         }

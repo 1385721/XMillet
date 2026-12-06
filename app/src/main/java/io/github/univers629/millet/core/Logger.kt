@@ -343,7 +343,7 @@ object Logger {
         // 2. 如需写入本地文件，统一投递到单线程 IO Handler。
         //    仅由 logToLocal / logType=file / forceLocal 决定，isLog 只控制 LSPosed 输出，避免同一条日志双写。
         //    时间戳在事件发生时（Hook 线程）采集，避免 IO 队列积压导致时间漂移。
-        if (prefs.logToLocal || prefs.logType == "file" || forceLocal) {
+        if (!localWriteDisabled && (prefs.logToLocal || prefs.logType == "file" || forceLocal)) {
             val eventTimeMs = System.currentTimeMillis()
             postIoTask {
                 appendLineToLocalFile(eventTimeMs, level, body)

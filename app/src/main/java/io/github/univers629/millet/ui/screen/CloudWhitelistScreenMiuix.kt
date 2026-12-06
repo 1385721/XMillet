@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,6 +32,8 @@ import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
+import io.github.univers629.millet.ui.component.rememberListRevealAlpha
+import io.github.univers629.millet.ui.component.rememberTransitionSettledListReady
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.isInDarkTheme
 import io.github.univers629.millet.ui.vm.CloudWhitelistViewModel
@@ -223,6 +226,8 @@ private fun CloudWhitelistContent(
         }
     }
     val uninstalledBadgeCount = if (searchQuery.isBlank()) uninstalledCount else uninstalledMatches.size
+    val listReady = rememberTransitionSettledListReady()
+    val listAlpha = rememberListRevealAlpha(listReady)
 
     PolicySubPageScaffold(
         title = "官方云白名单",
@@ -457,7 +462,9 @@ private fun CloudWhitelistContent(
         item(key = "cloud_installed_title") {
             SmallTitle(text = "本机已安装 (${installedMatches.size})")
         }
-        if (installedMatches.isEmpty()) {
+        if (!listReady) {
+            // 转场期间暂不渲染下方应用行，落定后整批淡入避免高度跳动。
+        } else if (installedMatches.isEmpty()) {
             item(key = "cloud_installed_empty") {
                 val canRevealUninstalled = !showUninstalled && uninstalledBadgeCount > 0
                 val canResetSearch = searchQuery.isNotBlank()
@@ -505,6 +512,7 @@ private fun CloudWhitelistContent(
                     app = app,
                     subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
                     onClick = { onOpenAppProfile(app) },
+                    modifier = Modifier.graphicsLayer { alpha = listAlpha.value },
                     trailing = {
                         if (app.hasAnyConfig) {
                             StatusTagMiuix(

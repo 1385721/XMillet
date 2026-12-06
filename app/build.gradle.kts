@@ -1,43 +1,8 @@
-import java.security.MessageDigest
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
-
-// Hook 侧源码指纹（排除 ui/ 纯界面目录）：仅当 Hook / Core / IPC / System / PowerKeeper
-// 代码发生改动时指纹变化，纯 UI 改动覆盖安装时自动跳过热重载。
-fun computeHookFingerprint(): String {
-    val srcRoot = layout.projectDirectory.dir("src/main/java/io/github/univers629/millet").asFile
-    val files = ArrayList<Pair<String, java.io.File>>()
-    fun collect(dir: java.io.File, relBase: String) {
-        if (!dir.isDirectory) return
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            if (child.isDirectory) {
-                if (relBase == "millet" && child.name == "ui") continue
-                collect(child, "$relBase/${child.name}")
-            } else if (child.isFile && (child.extension == "kt" || child.extension == "java")) {
-                files.add("$relBase/${child.name}" to child)
-            }
-        }
-    }
-    collect(srcRoot, "millet")
-    if (files.isEmpty()) return "0".repeat(64)
-
-    val digest = MessageDigest.getInstance("SHA-256")
-    for ((path, file) in files.sortedBy { it.first }) {
-        digest.update(path.toByteArray(Charsets.UTF_8))
-        digest.update(0)
-        digest.update(file.readBytes())
-        digest.update(0)
-    }
-    return digest.digest().joinToString("") { "%02x".format(it) }
-}
-
-val hookFingerprint = computeHookFingerprint()
-val generatedHookFingerprintAssetsDir = layout.buildDirectory.dir("generated/hookFingerprint/assets")
 
 android {
     namespace = "io.github.univers629.millet"
@@ -49,9 +14,8 @@ android {
         applicationId = "io.github.univers629.millet"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1470
-        versionName = "1.4.6"
-        buildConfigField("String", "HOOK_FINGERPRINT", "\"$hookFingerprint\"")
+        versionCode = 1500
+        versionName = "1.5.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -109,24 +73,6 @@ android {
         abortOnError = true
         checkReleaseBuilds = false
     }
-
-    sourceSets["main"].assets.directories.add(generatedHookFingerprintAssetsDir.get().asFile.absolutePath)
-}
-
-val writeHookFingerprintAsset = tasks.register("writeHookFingerprintAsset") {
-    val outDir = generatedHookFingerprintAssetsDir
-    val fingerprintValue = hookFingerprint
-    inputs.property("hookFingerprint", fingerprintValue)
-    outputs.dir(outDir)
-    doLast {
-        val dir = outDir.get().asFile
-        dir.mkdirs()
-        dir.resolve("hook_fingerprint.txt").writeText(fingerprintValue)
-    }
-}
-
-tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(writeHookFingerprintAsset)
 }
 
 kotlin {

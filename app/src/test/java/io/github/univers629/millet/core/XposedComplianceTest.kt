@@ -37,6 +37,36 @@ class XposedComplianceTest {
         assertTrue(completeState.hasPowerKeeperScope)
         assertTrue(completeState.missingScopes.isEmpty())
         assertTrue(LsposedHelper.hasExpectedScope(completeState))
+
+        // 辅助子进程（如 com.miui.powerkeeper:ui）不承载业务 Hook，其 FAILED/STALE 不应污染核心状态与诊断。
+        val stateWithFailedUiSubprocess = completeState.copy(
+            runningTargets = listOf(
+                XposedPrefsBridge.HookTargetSnapshot("system", 1000, 1679, XposedPrefsBridge.HookTargetState.UP_TO_DATE, 1470),
+                XposedPrefsBridge.HookTargetSnapshot("com.miui.powerkeeper", 1000, 6687, XposedPrefsBridge.HookTargetState.UP_TO_DATE, 1470),
+                XposedPrefsBridge.HookTargetSnapshot("com.miui.powerkeeper:ui", 1000, 5242, XposedPrefsBridge.HookTargetState.FAILED, 1469),
+            )
+        )
+        assertEquals(2, stateWithFailedUiSubprocess.coreTargets.size)
+        assertTrue(stateWithFailedUiSubprocess.staleTargets.isEmpty())
+        assertTrue(stateWithFailedUiSubprocess.failedTargets.isEmpty())
+        val runtime = PowerKeeperBinderClient.RuntimeStatusSnapshot(
+            binderAlive = true,
+            greezeReady = true,
+            powerKeeperConnected = true
+        )
+        val fwEntry = generateHookDiagnostics(runtime, frameworkState = stateWithFailedUiSubprocess)
+            .first { it.id == "libxposed_service" }
+        assertEquals(HookDiagnosticLevel.PASSED, fwEntry.level)
+        assertFalse(fwEntry.detailText.contains("com.miui.powerkeeper:ui"))
+
+        val listMethod = java.util.Collections::class.java.getMethod("emptyList")
+        val setMethod = java.util.Collections::class.java.getMethod("emptySet")
+        val listParam = UnifiedHookParamImpl(thisObject = null, args = emptyArray(), method = listMethod)
+        val setParam = UnifiedHookParamImpl(thisObject = null, args = emptyArray(), method = setMethod)
+        assertTrue(listParam.blockSafely())
+        assertTrue(setParam.blockSafely())
+        assertEquals(java.util.Collections.emptyList<Any>()::class.java, listParam.result!!::class.java)
+        assertEquals(java.util.Collections.emptySet<Any>()::class.java, setParam.result!!::class.java)
     }
 
     @Test

@@ -3,8 +3,11 @@ package io.github.univers629.millet.ui.util
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.util.LruCache
 import io.github.univers629.millet.ui.model.AppIconSource
@@ -15,8 +18,13 @@ import kotlinx.coroutines.withContext
 
 /**
  * 异步应用图标内存缓存池（对齐 KernelSU AppIconCache，支持高刷列表流畅滚动）。
+ *
+ * 在 IO 线程解码阶段直接烘焙圆角，渲染侧无需再挂 `Modifier.clip(RoundedCornerShape)`，
+ * 消除列表同屏多图标带来的逐帧 GPU Stencil 裁剪开销。
  */
 object AppIconCache {
+
+    private const val CORNER_RADIUS_RATIO = 0.25f
 
     private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
     private val cacheSizeKb = (maxMemoryKb / 8).coerceAtLeast(4096)
@@ -74,7 +82,7 @@ object AppIconCache {
                 try {
                     val pm = context.packageManager
                     val drawable = appInfo.loadIcon(pm) ?: pm.defaultActivityIcon
-                    val bmp = drawableToBitmap(drawable, sizePx)
+                    val bmp = drawableToRoundedBitmap(drawable, sizePx)
                     bmp.prepareToDraw()
                     lruCache.put(key, bmp)
                     bmp
@@ -89,18 +97,24 @@ object AppIconCache {
         lruCache.evictAll()
     }
 
-    private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
+    private fun drawableToRoundedBitmap(drawable: Drawable, sizePx: Int): Bitmap {
         val targetSize = sizePx.coerceAtLeast(1)
-        if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
-            val src = drawable.bitmap
-            if (src.width == targetSize && src.height == targetSize) {
-                return src
+        val raw = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        return try {
+            val rawCanvas = Canvas(raw)
+            drawable.setBounds(0, 0, targetSize, targetSize)
+            drawable.draw(rawCanvas)
+
+            val rounded = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+            val outCanvas = Canvas(rounded)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = BitmapShader(raw, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             }
+            val radius = targetSize * CORNER_RADIUS_RATIO
+            outCanvas.drawRoundRect(RectF(0f, 0f, targetSize.toFloat(), targetSize.toFloat()), radius, radius, paint)
+            rounded
+        } finally {
+            raw.recycle()
         }
-        val bitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, targetSize, targetSize)
-        drawable.draw(canvas)
-        return bitmap
     }
 }

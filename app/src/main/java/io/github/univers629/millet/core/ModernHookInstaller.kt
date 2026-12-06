@@ -171,7 +171,8 @@ object ModernHookInstaller {
                     val builder = xposed.hook(method)
                         .setPriority(XposedInterface.PRIORITY_DEFAULT)
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                    val hookId = "$id#${method.name}"
+                    val sigKey = method.parameterTypes.joinToString(",") { it.simpleName }
+                    val hookId = "$id#${method.name}#$sigKey"
                     if (xposed.apiVersion >= XposedInterface.API_102) {
                         builder.setId(hookId)
                     }
@@ -324,25 +325,36 @@ object ModernHookInstaller {
             override fun intercept(chain: XposedInterface.Chain): Any? {
                 when (spec.mode) {
                     HookMode.REPLACE -> {
+                        var proceeded = false
+                        var proceedResult: Any? = null
+                        var proceedThrowable: Throwable? = null
                         val param = UnifiedHookParamImpl(
                             thisObject = chain.thisObject,
                             args = chain.args.toTypedArray(),
                             method = chain.executable,
-                            originalInvoker = { chain.proceed() }
+                            originalInvoker = {
+                                proceeded = true
+                                try {
+                                    chain.proceed().also { proceedResult = it }
+                                } catch (t: Throwable) {
+                                    proceedThrowable = t
+                                    throw t
+                                }
+                            }
                         )
+                        val replacer = spec.replace ?: return chain.proceed()
                         return try {
-                            val replacer = spec.replace
-                            if (replacer != null) {
-                                replacer(param)
+                            replacer(param)
+                        } catch (t: Throwable) {
+                            if (proceedThrowable != null && t === proceedThrowable) {
+                                throw t
+                            }
+                            Logger.error("replace callback [${spec.id}:${spec.name}] error", t)
+                            if (proceeded) {
+                                proceedThrowable?.let { throw it }
+                                proceedResult
                             } else {
                                 chain.proceed()
-                            }
-                        } catch (t: Throwable) {
-                            Logger.error("replace callback [${spec.id}:${spec.name}] error", t)
-                            try {
-                                chain.proceed()
-                            } catch (_: Throwable) {
-                                null
                             }
                         }
                     }

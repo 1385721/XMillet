@@ -2144,10 +2144,14 @@ object FreezeStatsRecorder {
         }
     }
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     /**
      * 热重载卸载前同步落盘，并释放广播接收器，避免旧一代泄漏。
      */
     fun onHotReloading() {
+        hotReloading = true
         unregisterScreenReceiver()
         try { engine.saveSync() } catch (_: Throwable) {}
     }
@@ -2279,7 +2283,7 @@ object FreezeStatsRecorder {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun registerScreenReceiver(context: Context) {
         synchronized(lifecycleLock) {
-            if (screenReceiver != null) return
+            if (hotReloading || screenReceiver != null) return
             val targetCtx = context.applicationContext ?: context
             // 在非 Hook 回调的初始化时机读一次 PowerManager，准确对齐当前屏幕亮灭初值
             val initialScreenOn = runCatching {
@@ -2316,7 +2320,7 @@ object FreezeStatsRecorder {
     }
 
     private fun scheduleScreenReceiverRetryLocked(context: Context) {
-        if (screenReceiver != null || screenReceiverRetryAttempt >= MAX_SCREEN_RECEIVER_RETRY) {
+        if (hotReloading || screenReceiver != null || screenReceiverRetryAttempt >= MAX_SCREEN_RECEIVER_RETRY) {
             return
         }
         val attempt = ++screenReceiverRetryAttempt

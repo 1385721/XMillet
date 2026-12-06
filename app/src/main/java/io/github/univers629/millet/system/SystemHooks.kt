@@ -272,6 +272,7 @@ object SystemHooks {
      */
     fun onHotReloading() {
         try { ModuleCleanupManager.unregisterUninstallReceiver() } catch (_: Throwable) {}
+        try { ForceFreezeBridge.onHotReloading() } catch (_: Throwable) {}
         try { FreezeStatsRecorder.onHotReloading() } catch (_: Throwable) {}
         try { ActiveImeTracker.onHotReloading() } catch (_: Throwable) {}
         try { BroadcastAndDozeHooks.onHotReloading() } catch (_: Throwable) {}

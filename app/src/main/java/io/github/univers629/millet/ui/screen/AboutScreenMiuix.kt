@@ -534,9 +534,8 @@ fun AboutScreenMiuix(
 /**
  * 子页一：墓碑与冻结机制解析
  * - 无背景光效；
- * - 分点顺序：1、3、5、2、6、4；
- * - 标准 Miuix 卡片（无边框、无渐变背景、无行间横线）；
- * - 释义限制在 250 字以内，不使用“科普”字样。
+ * - 按核心概念 -> 跨代演进 -> 消息保活 -> 唤醒治理 -> 内存留存 -> 内置保护 -> Doze -> 双开顺序排列；
+ * - 标准 Miuix 卡片（无边框、无渐变背景、无行间横线）。
  */
 @Composable
 fun AboutKnowledgeScreenMiuix(
@@ -546,38 +545,47 @@ fun AboutKnowledgeScreenMiuix(
     val lazyListState = rememberLazyListState()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
-    // 严格按 1 -> 3 -> 5 -> 2 -> 6 -> 4 排序
     val knowledgeList = listOf(
         KnowledgeArticle(
-            title = "1. 什么是“墓碑机制” (Freezer)？",
+            title = "1. 墓碑机制（Freezer）与小米跨代演进",
             tag = "核心概念",
-            content = "墓碑机制（Freezer）是一种让应用退到后台时“暂停呼吸”的节能技术。它不像杀后台那样强行关闭进程，而是借助 Linux 内核的 cgroup 挂起进程的所有线程。应用留在运行内存中，但完全不消耗 CPU 和电量；当你再次打开它时，几毫秒内就能瞬间满血恢复，既省电又保活。"
+            content = "墓碑机制通过 Linux 内核 cgroup 冻结器挂起后台进程线程：进程保留在内存中，不消耗 CPU，切回前台时毫秒级恢复。MIUI 14 至 HyperOS 2 由 PowerKeeper 的 MilletPolicy 下发策略并交由系统服务执行；HyperOS 3 与 HyperOS 4 移除了旧版 MilletPolicy，冻结与唤醒调度统一收口至系统侧 GreezeManagerService 与 AurogonImmobulusMode。"
         ),
         KnowledgeArticle(
-            title = "3. Linux cgroup v1 与 v2 冻结器差异",
-            tag = "技术架构",
-            content = "这是 Linux 内核管理进程的两种技术规范。cgroup v1（经典冻结器）各控制器彼此独立，层级复杂容易产生死锁；cgroup v2（统一层级树）是现代 Android（12 及以上）的标准推荐，冻结解冻更平滑、状态同步迅速。XMillet 会根据设备内核支持情况优先启用高效的 V2 架构。"
+            title = "2. XMillet 的协同架构与热重载",
+            tag = "模块定位",
+            content = "XMillet 依托系统官方冻结底座，在 system_server 与电量与性能（PowerKeeper）双进程按版本门控注入，覆盖 Android 13–17（MIUI 14 至 HyperOS 4）。模块全程事件驱动、无后台轮询，并基于 LibXposed API 102 支持配置实时热同步与覆盖安装无重启热重载。"
         ),
         KnowledgeArticle(
-            title = "5. Android Doze（低电耗模式）协同机制",
-            tag = "系统协同",
-            content = "Doze 是 Android 系统级的深度节能机制。当设备长时间息屏且静置时，系统会自动推迟后台任务、限制网络访问并减少定时唤醒。XMillet 提供了便捷的 Millet 与 Doze 协同开关，让设备在息屏待机状态下更深层地沉睡，大幅延长待机续航。"
-        ),
-        KnowledgeArticle(
-            title = "2. 小米 Millet 的核心职责与作用",
-            tag = "官方机制",
-            content = "Millet 是小米在 MIUI 与 HyperOS 中自研的智能后台墓碑系统。它协同系统的“电量与性能”（PowerKeeper）和 Linux 内核驱动，实时监控应用活跃度。在合适时机下达挂起指令，而在有通知、音频播放或跨进程调用等合法请求时精准唤醒，实现后台超低功耗与前台流畅的兼顾。"
-        ),
-        KnowledgeArticle(
-            title = "6. XMillet 模块起到的增强作用",
-            tag = "模块价值",
-            content = "官方系统的 Millet 策略通常较为保守，或对第三方应用存在规则黑盒。XMillet 作为增强型 Xposed/LSPosed 模块，接管并补齐了系统服务与内核通信链路，提供细粒度的白名单、强制冻结、防止误解冻等高级策略，把墓碑机制的完全掌控权交还给用户。"
-        ),
-        KnowledgeArticle(
-            title = "4. 为什么被冻结后仍能接收即时消息？",
+            title = "3. 冻结后如何保持即时消息可达",
             tag = "消息保活",
-            content = "很多通信软件（如微信、QQ）包含前台界面进程与专门负责长连接的后台推送服务。XMillet 支持将核心通信应用列为“消息应用”，并通过智能 Binder 拦截。仅在有新消息或网络同步时瞬间唤醒应用，数据交换完成后再次安全挂起，做到既不丢消息又杜绝后台偷跑。"
-        )
+            content = "加入「消息应用」的应用照常进入冻结态省电，同时由三条链路保障收信：向 Greeze 注册内核网络唤醒关注表、在 Android 14+ 阻止 ConnectivityService 销毁冻结态 TCP 长连接，以及默认网络切换时开启 3 秒短解冻窗口（推送通知到达后 0.8 秒提前回冻）。若改用「离线冻结」，则关闭网络唤醒并仅靠手动打开或系统级 FCM / MiPush 广播唤醒。"
+        ),
+        KnowledgeArticle(
+            title = "4. 后台互拉、冗余广播与周期唤醒治理",
+            tag = "唤醒治理",
+            content = "「拦截后台互拉与冗余广播」在源头阻断后台第三方应用跨包 startService / bindService 互拉与冻结态被动广播，同时始终放行前台跳转、URI 授权、系统核心与官方推送。「息屏延后冻结应用后台唤醒」在息屏未充电时延后冻结应用的周期/自重排 Alarm、非加急 Job 与自动同步；开启「禁止后台解冻」的应用在亮屏与充电期间同样延后非闹钟 Alarm，真实闹钟时钟始终放行。"
+        ),
+        KnowledgeArticle(
+            title = "5. 低内存防杀：内存压缩与后台留存优先级",
+            tag = "内存留存",
+            content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合 8GB/12GB 机型多留后台，大内存机型默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
+        ),
+        KnowledgeArticle(
+            title = "6. 内置无感保护与按需下载防误冻",
+            tag = "防误冻保护",
+            content = "系统默认输入法、已启用无障碍服务、动态壁纸、超级岛/实时更新以及自动填充（Autofill）与通行密钥（Passkey）活跃会话均内置自动豁免，无需手动加白。对网盘、浏览器或游戏更新器可单独开启「按需下载网速防误冻」，仅在准备冻结时按需采样双向吞吐，达到 100 KB/s 时暂缓冻结并在下载结束闲置后自动放行。"
+        ),
+        KnowledgeArticle(
+            title = "7. Android Doze（深度睡眠）协同机制",
+            tag = "深睡协同",
+            content = "息屏后可跳过前置传感检测并忽略设备移动事件，让设备更快进入并保持深度睡眠；支持屏蔽云端免冻与云端 Doze 白名单，防止被后台暗中放行。活跃消息应用仅通过纯内存 AppId 投射保留深睡网络可达，不修改系统持久化电池优化列表，移除或卸载后不留残留。"
+        ),
+        KnowledgeArticle(
+            title = "8. 双开应用（#999）独立策略隔离",
+            tag = "双开隔离",
+            content = "小米双开运行在独立用户空间（User 999，UID 前缀 999）。XMillet 为主用户与双开实例分别编码策略键，免冻白名单、消息应用、强制冻结、下载防误冻与 OOM 留存均按实例独立生效、互不串扰，且调整双开策略时不会误改系统按包名共享的电池优化模式。"
+        ),
     )
 
     Scaffold(

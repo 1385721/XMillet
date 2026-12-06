@@ -513,7 +513,7 @@ private fun AppItemCardMiuix(
                     }
                     app.oomProtectAdj?.let { adj ->
                         StatusTagMiuix(
-                            label = "留存 $adj",
+                            label = io.github.univers629.millet.core.OomProtectLevel.fromAdj(adj).shortLabel,
                             backgroundColor = Color.Transparent,
                             contentColor = colorScheme.primary,
                             borderColor = colorScheme.primary

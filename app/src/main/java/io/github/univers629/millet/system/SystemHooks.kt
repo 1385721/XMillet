@@ -109,6 +109,9 @@ object SystemHooks {
                     ) {
                         OomRetentionController.onConfigReloaded(snapshot)
                     }
+                    if (changedKey == PrefsKeys.BLOCK_THAW_SET || changedKey == "*") {
+                        FrozenAlarmDeferral.onBlockThawSetChanged()
+                    }
                     when (changedKey) {
                         PrefsKeys.MESSAGE_APP_SET,
                         PrefsKeys.FORCE_FREEZE_SET,

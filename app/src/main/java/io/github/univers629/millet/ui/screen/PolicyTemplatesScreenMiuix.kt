@@ -77,10 +77,12 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.univers629.millet.core.OomProtectLevel
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PolicyTemplateCodec
+import io.github.univers629.millet.core.RecommendedMessageApps
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.ListPopupDefaults
@@ -319,10 +321,25 @@ internal fun PolicyAppRowCard(
     }
 }
 
-private fun policyStateLabel(flags: Set<PolicyFlag>, templates: List<PolicyTemplate>): String {
-    if (flags.isEmpty()) return "未配置"
-    val matched = templates.firstOrNull { it.matches(flags) }
-    return if (matched != null) "当前：${matched.name}" else "当前：自定义组合（${PolicyFlag.describe(flags)}）"
+private fun policyStateLabel(
+    flags: Set<PolicyFlag>,
+    oomLevel: OomProtectLevel,
+    templates: List<PolicyTemplate>,
+): String {
+    if (flags.isEmpty()) return if (oomLevel == OomProtectLevel.OFF) "未配置" else "仅后台留存（${oomLevel.shortLabel}）"
+    val matched = templates.firstOrNull { it.matches(flags, oomLevel) }
+    return if (matched != null) {
+        "当前：${matched.name}"
+    } else {
+        "当前：自定义组合（${PolicyFlag.describe(flags, oomLevel.takeIf { it != OomProtectLevel.OFF })}）"
+    }
+}
+
+private fun oomTemplateLabel(level: OomProtectLevel?): String = when (level) {
+    null -> "不改动"
+    OomProtectLevel.OFF -> OomProtectLevel.OFF.label
+    OomProtectLevel.MODERATE -> OomProtectLevel.MODERATE.shortLabel
+    OomProtectLevel.STRONG -> OomProtectLevel.STRONG.shortLabel
 }
 
 private fun applyResultMessage(
@@ -362,8 +379,8 @@ fun PolicyTemplatesRoute(
         usageByTemplate = uiState.usageByTemplate,
         onBack = onBack,
         onOpenTemplate = onOpenTemplate,
-        onSaveNewTemplate = { name, flags ->
-            val saved = vm.createCustomTemplate(name, flags)
+        onSaveNewTemplate = { name, flags, oomLevel ->
+            val saved = vm.createCustomTemplate(name, flags, oomLevel)
             if (saved != null) {
                 Toast.makeText(context, "已创建模板「${saved.name}」", Toast.LENGTH_SHORT).show()
                 onOpenTemplate(saved.id)
@@ -380,7 +397,7 @@ fun PolicyTemplatesContent(
     usageByTemplate: Map<String, Int>,
     onBack: () -> Unit,
     onOpenTemplate: (String) -> Unit,
-    onSaveNewTemplate: (name: String, flags: Set<PolicyFlag>) -> Unit,
+    onSaveNewTemplate: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> Unit,
 ) {
     var showEditor by remember { mutableStateOf(false) }
 
@@ -401,7 +418,7 @@ fun PolicyTemplatesContent(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 12.dp),
-                message = "套用模板会用模板组合覆盖应用现有的 7 项策略，未包含的策略会被关闭；互斥与依附规则与应用配置页一致。",
+                message = "套用模板会用模板组合覆盖应用现有的 8 项策略（含下载防误冻），未包含的策略会被关闭；可选的后台 OOM 留存仅在模板指定时改写。",
                 level = WarningLevel.Notice
             )
         }
@@ -463,9 +480,9 @@ fun PolicyTemplatesContent(
         initial = null,
         existingTemplates = templates,
         onDismiss = { showEditor = false },
-        onSave = { name, flags ->
+        onSave = { name, flags, oomLevel ->
             showEditor = false
-            onSaveNewTemplate(name, flags)
+            onSaveNewTemplate(name, flags, oomLevel)
         }
     )
 }
@@ -488,7 +505,7 @@ private fun TemplateArrowRow(
             )
         },
         title = template.name,
-        summary = PolicyFlag.describe(template.flags),
+        summary = PolicyFlag.describe(template.flags, template.oomLevel),
         endActions = {
             Text(
                 text = if (usage > 0) "$usage 个应用" else "未使用",
@@ -533,7 +550,7 @@ fun PolicyTemplateDetailRoute(
         users = uiState.users,
         onBack = onBack,
         onOpenAppProfile = onOpenAppProfile,
-        onApplyFlags = { targets, flags -> vm.applyTemplate(context, targets, flags) },
+        onApplyFlags = { targets, flags, oomLevel -> vm.applyTemplate(context, targets, flags, oomLevel) },
         onSaveTemplate = vm::saveCustomTemplate,
         onDeleteTemplate = vm::deleteCustomTemplate,
     )
@@ -548,8 +565,8 @@ private fun PolicyTemplateDetailContent(
     users: List<InstalledAppUiModel>,
     onBack: () -> Unit,
     onOpenAppProfile: (InstalledAppUiModel) -> Unit,
-    onApplyFlags: (List<InstalledAppUiModel>, Set<PolicyFlag>) -> PolicyTemplateApplier.Result,
-    onSaveTemplate: (name: String, flags: Set<PolicyFlag>) -> PolicyTemplate?,
+    onApplyFlags: (List<InstalledAppUiModel>, Set<PolicyFlag>, OomProtectLevel?) -> PolicyTemplateApplier.Result,
+    onSaveTemplate: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> PolicyTemplate?,
     onDeleteTemplate: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -578,15 +595,16 @@ private fun PolicyTemplateDetailContent(
     var showEditor by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var pendingRemoval by remember { mutableStateOf<List<InstalledAppUiModel>?>(null) }
-    var pendingResync by remember { mutableStateOf<Pair<List<InstalledAppUiModel>, Set<PolicyFlag>>?>(null) }
+    var pendingResync by remember { mutableStateOf<Triple<List<InstalledAppUiModel>, Set<PolicyFlag>, OomProtectLevel?>?>(null) }
 
     fun applyTo(
         targets: List<InstalledAppUiModel>,
         flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel?,
         describeChanged: (Int) -> String,
     ) {
         if (targets.isEmpty()) return
-        val result = onApplyFlags(targets, flags)
+        val result = onApplyFlags(targets, flags, oomLevel)
         Toast.makeText(context, applyResultMessage(describeChanged, result), Toast.LENGTH_LONG).show()
     }
 
@@ -740,6 +758,24 @@ private fun PolicyTemplateDetailContent(
                         }
                     )
                 }
+                BasicComponent(
+                    title = "后台留存优先级",
+                    summary = if (template.oomLevel == null) {
+                        "套用时保留应用原有的后台留存优先级"
+                    } else {
+                        "套用时将冻结态后台留存优先级设为「${oomTemplateLabel(template.oomLevel)}」"
+                    },
+                    endActions = {
+                        val specifiesOom = template.oomLevel != null
+                        StatusTagMiuix(
+                            label = oomTemplateLabel(template.oomLevel),
+                            backgroundColor = if (specifiesOom) colorScheme.secondaryContainer else Color.Transparent,
+                            contentColor = if (specifiesOom) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariantSummary,
+                            borderColor = if (specifiesOom) null else colorScheme.outline,
+                            fontSize = 10.sp
+                        )
+                    }
+                )
             }
             Text(
                 text = "套用时，标为「关闭」的策略会从应用上移除。",
@@ -831,7 +867,7 @@ private fun PolicyTemplateDetailContent(
         onDismiss = { showPicker = false },
         onConfirm = { selected ->
             showPicker = false
-            applyTo(selected, template.flags) { "已将「${template.name}」套用到 $it 个应用" }
+            applyTo(selected, template.flags, template.oomLevel) { "已将「${template.name}」套用到 $it 个应用" }
         }
     )
 
@@ -840,16 +876,16 @@ private fun PolicyTemplateDetailContent(
         initial = template,
         existingTemplates = allTemplates,
         onDismiss = { showEditor = false },
-        onSave = { name, flags ->
+        onSave = { name, flags, oomLevel ->
             showEditor = false
             val previousUsers = users
-            val saved = onSaveTemplate(name, flags)
+            val saved = onSaveTemplate(name, flags, oomLevel)
             if (saved == null) {
                 Toast.makeText(context, "模板保存失败：名称或策略组合无效", Toast.LENGTH_SHORT).show()
             } else {
-                if (saved.flags != template.flags && previousUsers.isNotEmpty()) {
+                if ((saved.flags != template.flags || saved.oomLevel != template.oomLevel) && previousUsers.isNotEmpty()) {
                     // 组合变了：已套用旧组合的应用不会自动跟随，交给用户决定是否同步。
-                    pendingResync = previousUsers to saved.flags
+                    pendingResync = Triple(previousUsers, saved.flags, saved.oomLevel)
                 } else {
                     Toast.makeText(context, "模板已保存", Toast.LENGTH_SHORT).show()
                 }
@@ -862,14 +898,22 @@ private fun PolicyTemplateDetailContent(
         show = removal != null,
         title = "移除策略",
         message = buildString {
-            append("将关闭 ${removal?.size ?: 0} 个应用的全部 7 项策略，恢复为未配置状态。")
+            append("将关闭 ${removal?.size ?: 0} 个应用的全部 8 项策略，恢复为未配置状态。")
+            if (template.oomLevel != null && template.oomLevel != OomProtectLevel.OFF) {
+                append("后台留存优先级也会恢复为默认。")
+            }
             if (PolicyFlag.WHITE in template.flags) append("主用户应用的系统省电策略会恢复为智能推荐。")
         },
         confirmText = "移除",
         onConfirm = {
             val targets = removal.orEmpty()
             pendingRemoval = null
-            applyTo(targets, emptySet()) { "已移除 $it 个应用的全部策略" }
+            val resetOom = if (template.oomLevel != null && template.oomLevel != OomProtectLevel.OFF) {
+                OomProtectLevel.OFF
+            } else {
+                null
+            }
+            applyTo(targets, emptySet(), resetOom) { "已移除 $it 个应用的全部策略" }
         },
         onDismiss = { pendingRemoval = null }
     )
@@ -884,7 +928,9 @@ private fun PolicyTemplateDetailContent(
         onConfirm = {
             val pending = resync
             pendingResync = null
-            if (pending != null) applyTo(pending.first, pending.second) { "已将新组合同步到 $it 个应用" }
+            if (pending != null) {
+                applyTo(pending.first, pending.second, pending.third) { "已将新组合同步到 $it 个应用" }
+            }
         },
         onDismiss = { pendingResync = null }
     )
@@ -919,21 +965,28 @@ internal fun PolicyTemplateEditorSheet(
     initial: PolicyTemplate?,
     existingTemplates: List<PolicyTemplate>,
     onDismiss: () -> Unit,
-    onSave: (name: String, flags: Set<PolicyFlag>) -> Unit,
+    onSave: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var flags by remember { mutableStateOf(initial?.flags.orEmpty()) }
+    var oomLevel by remember { mutableStateOf(initial?.oomLevel) }
     LaunchedEffect(show, initial?.id) {
         if (show) {
             name = initial?.name.orEmpty()
             flags = initial?.flags.orEmpty()
+            oomLevel = initial?.oomLevel
         }
     }
 
+    val effectiveOom = if (PolicyFlag.WHITE in flags && oomLevel != null && oomLevel != OomProtectLevel.OFF) {
+        OomProtectLevel.OFF
+    } else {
+        oomLevel
+    }
     val trimmed = name.trim()
     val others = existingTemplates.filter { it.id != initial?.id }
     val duplicateName = others.firstOrNull { it.name == trimmed }
-    val sameCombo = others.firstOrNull { flags.isNotEmpty() && it.matches(flags) }
+    val sameCombo = others.firstOrNull { flags.isNotEmpty() && it.flags == flags && it.oomLevel == effectiveOom }
     val blockingError = when {
         trimmed.isEmpty() -> "请输入模板名称"
         duplicateName != null -> "名称与「${duplicateName.name}」重复"
@@ -977,12 +1030,23 @@ internal fun PolicyTemplateEditorSheet(
                 )
                 SmallTitle(text = "冻结豁免与保活")
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    listOf(PolicyFlag.WHITE, PolicyFlag.MESSAGE, PolicyFlag.NOT_FREEZE_FGS).forEach { flag ->
+                    listOf(
+                        PolicyFlag.WHITE,
+                        PolicyFlag.MESSAGE,
+                        PolicyFlag.NOT_FREEZE_FGS,
+                        PolicyFlag.DOWNLOAD_PROTECT,
+                    ).forEach { flag ->
                         SwitchPreference(
                             title = flag.label,
                             summary = flag.summary,
                             checked = flag in flags,
-                            onCheckedChange = { checked -> flags = PolicyRules.toggle(flags, flag, checked) }
+                            onCheckedChange = { checked ->
+                                val nextFlags = PolicyRules.toggle(flags, flag, checked)
+                                flags = nextFlags
+                                if (PolicyFlag.WHITE in nextFlags && oomLevel != null && oomLevel != OomProtectLevel.OFF) {
+                                    oomLevel = OomProtectLevel.OFF
+                                }
+                            }
                         )
                     }
                 }
@@ -1004,13 +1068,49 @@ internal fun PolicyTemplateEditorSheet(
                         )
                     }
                 }
+                SmallTitle(text = "后台留存优先级（可选）")
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    insideMargin = PaddingValues(12.dp),
+                ) {
+                    val oomChoices: List<Pair<OomProtectLevel?, String>> = listOf(
+                        null to "不改动",
+                        OomProtectLevel.OFF to OomProtectLevel.OFF.label,
+                        OomProtectLevel.MODERATE to OomProtectLevel.MODERATE.label,
+                        OomProtectLevel.STRONG to OomProtectLevel.STRONG.label,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for ((choice, label) in oomChoices) {
+                            val allowed = PolicyFlag.WHITE !in flags || choice == null || choice == OomProtectLevel.OFF
+                            PickerChip(
+                                text = label,
+                                selected = effectiveOom == choice,
+                                onClick = { if (allowed) oomLevel = choice }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (PolicyFlag.WHITE in flags) {
+                            "免冻白名单应用不进入冻结态，无法设置中/高后台留存优先级"
+                        } else {
+                            "选「不改动」时，套用模板会保留每个应用原有的后台留存优先级"
+                        },
+                        fontSize = 11.sp,
+                        color = colorScheme.onSurfaceVariantSummary,
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
             }
             val hint = when {
                 blockingError != null -> blockingError
                 sameCombo != null -> "与「${sameCombo.name}」组合相同，套用效果一致"
-                initial != null && flags != initial.flags -> "修改组合后，可选择是否同步到已套用的应用"
-                else -> "已选：${PolicyFlag.describe(flags)}"
+                initial != null && (flags != initial.flags || effectiveOom != initial.oomLevel) ->
+                    "修改组合后，可选择是否同步到已套用的应用"
+                else -> "已选：${PolicyFlag.describe(flags, effectiveOom)}"
             }
             Text(
                 text = hint,
@@ -1035,7 +1135,7 @@ internal fun PolicyTemplateEditorSheet(
                 TextButton(
                     text = "保存",
                     onClick = {
-                        onSave(trimmed, flags)
+                        onSave(trimmed, flags, effectiveOom)
                         dismissState?.invoke()
                     },
                     enabled = blockingError == null,
@@ -1122,13 +1222,17 @@ private fun PolicyAppPickerSheet(
     }
 
     // 全部可套用对象（不含已处于该组合的应用）；按搜索词切换时不丢失此前勾选项。
+    val isMessageTemplate = PolicyFlag.MESSAGE in template.flags
     val allEligible = remember(apps, snapshot, template) {
         apps.asSequence()
             .filter { PolicyTemplateApplier.isTargetable(it) }
-            .map { it to snapshot.flagsOf(it) }
-            .filter { (_, flags) -> !template.matches(flags) }
+            .map { Triple(it, snapshot.flagsOf(it), snapshot.oomLevelOf(it)) }
+            .filter { (_, flags, oom) -> !template.matches(flags, oom) }
             .sortedWith(
-                compareByDescending<Pair<InstalledAppUiModel, Set<PolicyFlag>>> { it.second.isNotEmpty() }
+                compareByDescending<Triple<InstalledAppUiModel, Set<PolicyFlag>, OomProtectLevel>> {
+                    isMessageTemplate && RecommendedMessageApps.matches(it.first.packageName)
+                }
+                    .thenByDescending { it.second.isNotEmpty() }
                     .thenBy { it.first.appName.lowercase() }
                     .thenBy { it.first.isDualApp }
             )
@@ -1137,7 +1241,7 @@ private fun PolicyAppPickerSheet(
     // 当前列表可见候选：系统应用默认隐藏，但已有配置的始终可见。
     val candidates = remember(allEligible, query, includeSystem) {
         val q = query.trim().lowercase()
-        allEligible.filter { (app, flags) ->
+        allEligible.filter { (app, flags, _) ->
             (includeSystem || !app.isSystem || flags.isNotEmpty()) &&
                 (q.isEmpty() ||
                     app.appName.lowercase().contains(q) ||
@@ -1145,6 +1249,18 @@ private fun PolicyAppPickerSheet(
         }
     }
     val keyOf: (InstalledAppUiModel) -> String = { "${it.packageName}:${it.uid}" }
+    val recommendedKeys = remember(candidates, isMessageTemplate) {
+        if (!isMessageTemplate) {
+            emptySet()
+        } else {
+            candidates.asSequence()
+                .map { it.first }
+                .filter { RecommendedMessageApps.matches(it.packageName) }
+                .map(keyOf)
+                .toSet()
+        }
+    }
+    val allRecommendedSelected = recommendedKeys.isNotEmpty() && recommendedKeys.all { it in selected }
     val chosenApps = remember(allEligible, selected) {
         allEligible.map { it.first }.filter { keyOf(it) in selected }
     }
@@ -1184,6 +1300,19 @@ private fun PolicyAppPickerSheet(
                         selected = includeSystem,
                         onClick = { includeSystem = !includeSystem }
                     )
+                    if (recommendedKeys.isNotEmpty()) {
+                        PickerChip(
+                            text = "推荐消息 (${recommendedKeys.size})",
+                            selected = allRecommendedSelected,
+                            onClick = {
+                                selected = if (allRecommendedSelected) {
+                                    selected - recommendedKeys
+                                } else {
+                                    selected + recommendedKeys
+                                }
+                            }
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     PickerChip(
                         text = "全选结果",
@@ -1223,9 +1352,10 @@ private fun PolicyAppPickerSheet(
                         .fillMaxWidth()
                         .heightIn(max = listMaxHeight + innerPadding.calculateTopPadding())
                 ) {
-                    items(candidates, key = { "pick:${keyOf(it.first)}" }) { (app, flags) ->
+                    items(candidates, key = { "pick:${keyOf(it.first)}" }) { (app, flags, oom) ->
                         val key = keyOf(app)
                         val checked = key in selected
+                        val isRecommended = isMessageTemplate && RecommendedMessageApps.matches(app.packageName)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1243,16 +1373,34 @@ private fun PolicyAppPickerSheet(
                                     .size(38.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
+                                        fontWeight = FontWeight(550),
+                                        color = colorScheme.onSurface,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isRecommended) {
+                                        StatusTagMiuix(
+                                            label = "推荐",
+                                            backgroundColor = colorScheme.primaryContainer,
+                                            contentColor = colorScheme.onPrimaryContainer,
+                                            fontSize = 10.sp,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
-                                    fontWeight = FontWeight(550),
-                                    color = colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = policyStateLabel(flags, templates),
+                                    text = policyStateLabel(flags, oom, templates),
                                     fontSize = 12.sp,
-                                    color = if (flags.isEmpty()) colorScheme.onSurfaceVariantSummary else colorScheme.primary,
+                                    color = if (flags.isEmpty() && oom == OomProtectLevel.OFF) {
+                                        colorScheme.onSurfaceVariantSummary
+                                    } else {
+                                        colorScheme.primary
+                                    },
                                     maxLines = 1
                                 )
                             }
@@ -1261,7 +1409,11 @@ private fun PolicyAppPickerSheet(
                 }
             }
             Text(
-                text = "所选应用现有的 7 项策略会被替换为「${template.name}」的组合。",
+                text = if (template.oomLevel != null) {
+                    "所选应用现有的 8 项策略与后台留存优先级会被替换为「${template.name}」的组合。"
+                } else {
+                    "所选应用现有的 8 项策略会被替换为「${template.name}」的组合（原有后台留存优先级保持不变）。"
+                },
                 fontSize = 12.sp,
                 color = colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)

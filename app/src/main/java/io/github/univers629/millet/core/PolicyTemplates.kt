@@ -16,10 +16,10 @@ enum class PolicyRole(val isExemption: Boolean) {
 }
 
 /**
- * 应用级七项策略的统一描述。
+ * 应用级八项布尔策略的统一描述（前七项位次固定以兼容 v1 模板掩码，第八项为下载防误冻）。
  *
- * 每一项直接对应 [PrefsKeys] 里的一个集合键；模板与批量套用都只读写这七个集合，
- * 不引入新的存储结构，Hook 侧无需感知「模板」这个概念。
+ * 每一项直接对应 [PrefsKeys] 里的一个集合键；模板与批量套用都只读写策略集合与可选 OOM 留存，
+ * 不引入新的 Hook 侧存储结构。
  */
 enum class PolicyFlag(
     val key: String,
@@ -36,7 +36,7 @@ enum class PolicyFlag(
     MESSAGE(
         PrefsKeys.MESSAGE_APP_SET,
         "消息应用",
-        "收到网络推送包后短暂解冻处理消息",
+        "冻结态保留长连接并在收到推送或切网时短暂解冻处理消息",
         PolicyRole.SOFT_EXEMPTION,
     ),
     NOT_FREEZE_FGS(
@@ -54,7 +54,7 @@ enum class PolicyFlag(
     BLOCK_THAW(
         PrefsKeys.BLOCK_THAW_SET,
         "禁止后台解冻",
-        "仅放行 Activity 启动与切换前台解冻（依附强制冻结）",
+        "仅放行前台打开，并全天候延后该冻结应用的非闹钟 Alarm（依附强制冻结）",
         PolicyRole.FORCE_DEPENDENT,
     ),
     FORBID_SYNC(
@@ -68,6 +68,12 @@ enum class PolicyFlag(
         "忽略网络唤醒",
         "推送与网络变化不再唤醒，消息会延迟到手动打开（依附强制冻结）",
         PolicyRole.FORCE_DEPENDENT,
+    ),
+    DOWNLOAD_PROTECT(
+        PrefsKeys.DOWNLOAD_PROTECT_SET,
+        "按需下载防误冻",
+        "准备冻结时采样双向网速，≥ 100 KB/s 时暂缓冻结防断流",
+        PolicyRole.SOFT_EXEMPTION,
     );
 
     val bit: Int
@@ -84,16 +90,25 @@ enum class PolicyFlag(
         fun toMask(flags: Set<PolicyFlag>): Int = flags.fold(0) { acc, flag -> acc or flag.bit }
 
         /** 按枚举顺序输出中文标签，供摘要行使用。 */
-        fun describe(flags: Set<PolicyFlag>): String =
-            if (flags.isEmpty()) "未配置" else entries.filter { it in flags }.joinToString(" · ") { it.label }
+        fun describe(flags: Set<PolicyFlag>, oomLevel: OomProtectLevel? = null): String {
+            val base = entries.filter { it in flags }.map { it.label }
+            val oomSuffix = when (oomLevel) {
+                null -> null
+                OomProtectLevel.OFF -> if (PolicyFlag.WHITE in flags) null else "默认留存"
+                OomProtectLevel.MODERATE -> "留存中优先"
+                OomProtectLevel.STRONG -> "留存高优先"
+            }
+            val parts = if (oomSuffix != null) base + oomSuffix else base
+            return if (parts.isEmpty()) "未配置" else parts.joinToString(" · ")
+        }
     }
 }
 
 /**
- * 策略模板：七项策略的一个合法组合。
+ * 策略模板：八项布尔策略与可选 OOM 后台留存档位的合法组合。
  *
- * 套用时会把目标应用在七个集合中的成员关系一次性写成 [flags]，
- * 不在 [flags] 里的策略一律关闭，因此模板之间天然互斥，一个应用同一时间最多匹配一种组合。
+ * 套用时会把目标应用在八个集合中的成员关系一次性写成 [flags]，不在 [flags] 里的策略一律关闭；
+ * [oomLevel] 为 null 时保留应用当前的后台留存档位，非 null 时一并写入目标档位。
  */
 data class PolicyTemplate(
     val id: String,
@@ -101,9 +116,14 @@ data class PolicyTemplate(
     val flags: Set<PolicyFlag>,
     val description: String,
     val builtIn: Boolean,
+    val oomLevel: OomProtectLevel? = null,
 ) {
-    /** 应用当前状态与模板完全一致才算「在用」，部分重合不算。 */
-    fun matches(current: Set<PolicyFlag>): Boolean = current == flags
+    /** 应用当前策略集合与模板完全一致（若模板指定了 OOM 档位则一并比对）才算「在用」。 */
+    fun matches(current: Set<PolicyFlag>, currentOom: OomProtectLevel? = null): Boolean {
+        if (current != flags) return false
+        if (oomLevel == null || currentOom == null) return true
+        return currentOom == oomLevel
+    }
 }
 
 /**
@@ -140,8 +160,8 @@ object PolicyRules {
                 next.remove(PolicyFlag.IGNORE_NETWORK_WAKE)
             }
 
-            PolicyFlag.NOT_FREEZE_FGS -> {
-                next.add(PolicyFlag.NOT_FREEZE_FGS)
+            PolicyFlag.NOT_FREEZE_FGS, PolicyFlag.DOWNLOAD_PROTECT -> {
+                next.add(flag)
                 next.remove(PolicyFlag.WHITE)
                 if (PolicyFlag.FORCE_FREEZE in current) {
                     next.remove(PolicyFlag.FORCE_FREEZE)
@@ -155,6 +175,7 @@ object PolicyRules {
                 next.add(PolicyFlag.FORCE_FREEZE)
                 next.remove(PolicyFlag.WHITE)
                 next.remove(PolicyFlag.NOT_FREEZE_FGS)
+                next.remove(PolicyFlag.DOWNLOAD_PROTECT)
             }
 
             PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC -> {
@@ -173,10 +194,15 @@ object PolicyRules {
     }
 
     /** 判断组合能否在配置页上被拨出来；用于校验持久化的自定义模板。 */
-    fun isValid(flags: Set<PolicyFlag>): Boolean {
+    fun isValid(flags: Set<PolicyFlag>, oomLevel: OomProtectLevel? = null): Boolean {
         if (PolicyFlag.WHITE in flags && flags.size != 1) return false
+        if (PolicyFlag.WHITE in flags && oomLevel != null && oomLevel != OomProtectLevel.OFF) return false
         if (flags.any { it.dependsOnForceFreeze } && PolicyFlag.FORCE_FREEZE !in flags) return false
-        if (PolicyFlag.FORCE_FREEZE in flags && PolicyFlag.NOT_FREEZE_FGS in flags) return false
+        if (PolicyFlag.FORCE_FREEZE in flags &&
+            (PolicyFlag.NOT_FREEZE_FGS in flags || PolicyFlag.DOWNLOAD_PROTECT in flags)
+        ) {
+            return false
+        }
         if (PolicyFlag.MESSAGE in flags && PolicyFlag.IGNORE_NETWORK_WAKE in flags) return false
         return true
     }
@@ -188,7 +214,9 @@ object PolicyRules {
     fun sanitizeFlags(flags: Set<PolicyFlag>): Set<PolicyFlag> {
         if (PolicyFlag.WHITE in flags) return EnumSet.of(PolicyFlag.WHITE)
         val next = EnumSet.noneOf(PolicyFlag::class.java).apply { addAll(flags) }
-        if (PolicyFlag.NOT_FREEZE_FGS in next && PolicyFlag.FORCE_FREEZE in next) {
+        if ((PolicyFlag.NOT_FREEZE_FGS in next || PolicyFlag.DOWNLOAD_PROTECT in next) &&
+            PolicyFlag.FORCE_FREEZE in next
+        ) {
             next.remove(PolicyFlag.FORCE_FREEZE)
         }
         if (PolicyFlag.FORCE_FREEZE !in next) {
@@ -262,7 +290,37 @@ object PolicyRules {
     }
 }
 
-/** 内置预设模板，ID 固定，便于路由与未来迁移。 */
+/**
+ * 批量套用消息类模板时的常见即时通讯与邮件应用推荐包名表（仅作勾选快捷入口，不自动写入任何策略）。
+ */
+object RecommendedMessageApps {
+    val PACKAGES: Set<String> = linkedSetOf(
+        "com.tencent.mm",
+        "com.tencent.mobileqq",
+        "com.tencent.tim",
+        "com.tencent.wework",
+        "com.alibaba.android.rimet",
+        "com.ss.android.lark",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "org.thunderdog.challegram",
+        "tw.nekomimi.nekogram",
+        "com.whatsapp",
+        "com.discord",
+        "jp.naver.line.android",
+        "org.thoughtcrime.securesms",
+        "com.facebook.orca",
+        "com.Slack",
+        "com.tencent.androidqqmail",
+        "com.netease.mobimail",
+        "com.microsoft.office.outlook",
+        "com.google.android.gm",
+    )
+
+    fun matches(packageName: String): Boolean = packageName in PACKAGES
+}
+
+/** 内置预设模板，ID 固定，便于路由与跨代迁移。 */
 object PolicyTemplatePresets {
 
     val ALL: List<PolicyTemplate> = listOf(
@@ -270,28 +328,43 @@ object PolicyTemplatePresets {
             id = "builtin_unrestricted",
             name = "完全放行",
             flags = setOf(PolicyFlag.WHITE),
-            description = "永不冻结。适合输入法、桌面插件、自动化工具等必须常驻的应用；主用户应用会同步系统省电策略为无限制。",
+            description = "永不冻结并清除后台留存覆写。适合输入法、桌面插件、自动化工具等必须常驻的应用；主用户应用会同步系统省电策略为无限制。",
             builtIn = true,
+            oomLevel = OomProtectLevel.OFF,
         ),
         PolicyTemplate(
             id = "builtin_message",
             name = "消息保活",
             flags = setOf(PolicyFlag.MESSAGE),
-            description = "正常冻结，收到推送时短暂解冻处理消息。适合聊天、邮件、待办提醒类应用。",
+            description = "正常冻结，保留长连接并在收到推送或切网时短暂解冻处理消息。适合微信、QQ、Telegram 等主力聊天与邮件应用。",
+            builtIn = true,
+        ),
+        PolicyTemplate(
+            id = "builtin_force_message",
+            name = "强冻消息唤醒",
+            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.MESSAGE),
+            description = "后台强制推入墓碑并剥离常规豁免，仅在收到网络推送包时短暂解冻。适合钉钉、飞书、购物、银行等希望平时强冻但仍需接收消息的应用。",
             builtIn = true,
         ),
         PolicyTemplate(
             id = "builtin_fgs",
             name = "前台保活",
             flags = setOf(PolicyFlag.NOT_FREEZE_FGS),
-            description = "有活跃前台服务时不冻结。适合音乐、导航、下载、运动记录等后台持续工作的应用。",
+            description = "有活跃前台服务时不冻结。适合音乐、导航、运动记录、录音等后台持续工作的应用。",
+            builtIn = true,
+        ),
+        PolicyTemplate(
+            id = "builtin_download",
+            name = "下载传输保活",
+            flags = setOf(PolicyFlag.NOT_FREEZE_FGS, PolicyFlag.DOWNLOAD_PROTECT),
+            description = "存在前台服务或活跃下载网速（≥ 100 KB/s）时暂缓冻结，下载完成后闲置自动冻结。适合网盘、浏览器、下载器与游戏更新。",
             builtIn = true,
         ),
         PolicyTemplate(
             id = "builtin_battery",
             name = "省电优先",
             flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC),
-            description = "强冻结并压制后台解冻与同步 Binder 唤醒，基本只在打开时运行。适合偶尔使用、爱自启的应用。",
+            description = "强冻结并压制后台解冻、同步 Binder 与冻结态非闹钟 Alarm，基本只在打开时运行。适合偶尔使用、爱自启的应用。",
             builtIn = true,
         ),
         PolicyTemplate(
@@ -303,7 +376,7 @@ object PolicyTemplatePresets {
                 PolicyFlag.FORBID_SYNC,
                 PolicyFlag.IGNORE_NETWORK_WAKE,
             ),
-            description = "在省电优先的基础上忽略网络唤醒，冻结会一直保持到手动打开，代价是消息延迟送达。",
+            description = "在省电优先基础上忽略网络唤醒并全天候延后自身非闹钟 Alarm，冻结持续到手动打开或系统级 FCM/MiPush 广播到达。",
             builtIn = true,
         ),
     )
@@ -312,20 +385,21 @@ object PolicyTemplatePresets {
 }
 
 /**
- * 自定义模板的持久化编码。
+ * 自定义模板的持久化编码（v2，向下无损兼容 v1）。
  *
- * 格式：首行 `v1`，之后每行 `id;mask;base64url(name)`。名称做 Base64 是为了避开分隔符与换行，
- * 不依赖 org.json，便于在 JVM 单测中直接验证。非法行（ID 冲突、组合不合法、名称为空）在解码时丢弃，
- * 保证 UI 拿到的模板一定能被配置页复现。
+ * - `v1` 行格式：`id;mask;base64url(name)`（低 7 位策略掩码，OOM 档位视为不改动 `null`）；
+ * - `v2` 行格式：`id;mask;base64url(name);oomCode`（8 位策略掩码；`oomCode` 为空表示不改动，`0`/`500`/`200` 分别对应默认/中/高优先级）。
+ * 名称做 Base64 避开分隔符与换行，非法行在解码时丢弃，保证 UI 拿到的模板都能被配置页复现。
  */
 object PolicyTemplateCodec {
 
-    private const val HEADER = "v1"
+    private const val HEADER_V1 = "v1"
+    private const val HEADER_V2 = "v2"
     const val CUSTOM_ID_PREFIX = "custom_"
     const val MAX_NAME_LENGTH = 16
 
     fun encode(templates: List<PolicyTemplate>): String = buildString {
-        append(HEADER)
+        append(HEADER_V2)
         for (template in templates) {
             if (template.builtIn) continue
             append('\n')
@@ -337,38 +411,73 @@ object PolicyTemplateCodec {
                 Base64.getUrlEncoder().withoutPadding()
                     .encodeToString(template.name.toByteArray(Charsets.UTF_8))
             )
+            append(';')
+            append(encodeOomCode(template.oomLevel))
         }
     }
 
     fun decode(raw: String?): List<PolicyTemplate> {
         if (raw.isNullOrBlank()) return emptyList()
         val lines = raw.split('\n')
-        if (lines.firstOrNull()?.trim() != HEADER) return emptyList()
+        val header = lines.firstOrNull()?.trim() ?: return emptyList()
+        if (header != HEADER_V1 && header != HEADER_V2) return emptyList()
         val result = ArrayList<PolicyTemplate>()
         val seenIds = HashSet<String>()
         for (line in lines.drop(1)) {
-            val parts = line.trim().split(';')
-            if (parts.size != 3) continue
+            val trimmedLine = line.trim()
+            if (trimmedLine.isEmpty()) continue
+            val parts = trimmedLine.split(';')
+            val validParts = when (header) {
+                HEADER_V1 -> parts.size == 3
+                HEADER_V2 -> parts.size == 3 || parts.size == 4
+                else -> false
+            }
+            if (!validParts) continue
             val id = parts[0]
             if (!id.startsWith(CUSTOM_ID_PREFIX) || !seenIds.add(id)) continue
             val mask = parts[1].toIntOrNull() ?: continue
             val flags = PolicyFlag.fromMask(mask)
-            if (flags.isEmpty() || !PolicyRules.isValid(flags)) continue
+            val oomPair = if (parts.size == 4) decodeOomCode(parts[3]) else (true to null)
+            if (!oomPair.first) continue
+            val oomLevel = oomPair.second
+            if (flags.isEmpty() || !PolicyRules.isValid(flags, oomLevel)) continue
             val name = runCatching {
                 String(Base64.getUrlDecoder().decode(parts[2]), Charsets.UTF_8)
             }.getOrNull()?.trim().orEmpty()
             if (name.isEmpty()) continue
-            result.add(custom(id, name.take(MAX_NAME_LENGTH), flags))
+            result.add(custom(id, name.take(MAX_NAME_LENGTH), flags, oomLevel))
         }
         return result
     }
 
-    /** 构造自定义模板；描述由组合自动生成，避免用户写的说明与实际策略不符。 */
-    fun custom(id: String, name: String, flags: Set<PolicyFlag>): PolicyTemplate = PolicyTemplate(
+    /** 构造自定义模板；描述由组合自动生成，避免手写说明与实际策略不一致。 */
+    fun custom(
+        id: String,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
+    ): PolicyTemplate = PolicyTemplate(
         id = id,
         name = name,
         flags = flags,
-        description = "自定义组合：${PolicyFlag.describe(flags)}",
+        description = "自定义组合：${PolicyFlag.describe(flags, oomLevel)}",
         builtIn = false,
+        oomLevel = oomLevel,
     )
+
+    private fun encodeOomCode(level: OomProtectLevel?): String = when (level) {
+        null -> ""
+        OomProtectLevel.OFF -> "0"
+        OomProtectLevel.MODERATE -> OomProtectLevel.MODERATE.adj.toString()
+        OomProtectLevel.STRONG -> OomProtectLevel.STRONG.adj.toString()
+    }
+
+    /** @return Pair(valid, decodedLevel) */
+    private fun decodeOomCode(raw: String): Pair<Boolean, OomProtectLevel?> = when (raw.trim()) {
+        "" -> true to null
+        "0" -> true to OomProtectLevel.OFF
+        "500" -> true to OomProtectLevel.MODERATE
+        "200" -> true to OomProtectLevel.STRONG
+        else -> false to null
+    }
 }

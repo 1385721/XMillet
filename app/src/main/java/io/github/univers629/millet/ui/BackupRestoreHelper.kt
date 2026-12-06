@@ -50,7 +50,8 @@ object BackupRestoreHelper {
         PrefsKeys.BLOCK_THAW_SET,
         PrefsKeys.FORBID_SYNC_BINDER_SET,
         PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET,
-        PrefsKeys.IGNORE_NETWORK_WAKE_SET
+        PrefsKeys.IGNORE_NETWORK_WAKE_SET,
+        PrefsKeys.DOWNLOAD_PROTECT_SET
     )
 
     /**
@@ -82,13 +83,6 @@ object BackupRestoreHelper {
             .sorted()
             .forEach { oomArray.put(it) }
         root.put(PrefsKeys.OOM_PROTECT_SET, oomArray)
-
-        val downloadArray = JSONArray()
-        PrefReader.readUiStringSet(sp, PrefsKeys.DOWNLOAD_PROTECT_SET)
-            .asSequence()
-            .sorted()
-            .forEach { downloadArray.put(it) }
-        root.put(PrefsKeys.DOWNLOAD_PROTECT_SET, downloadArray)
 
         root.put(PrefsKeys.LOG_TYPE, sp.getString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE) ?: PrefsDefaults.LOG_TYPE)
         root.put(PrefsKeys.LOG_LEVEL, sp.getString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL) ?: PrefsDefaults.LOG_LEVEL)
@@ -134,13 +128,6 @@ object BackupRestoreHelper {
         }
         if (root.has(PrefsKeys.OOM_PROTECT_SET)) {
             sets[PrefsKeys.OOM_PROTECT_SET] = parseOomProtectSet(root.get(PrefsKeys.OOM_PROTECT_SET))
-        }
-        if (root.has(PrefsKeys.DOWNLOAD_PROTECT_SET)) {
-            sets[PrefsKeys.DOWNLOAD_PROTECT_SET] = parsePolicySet(
-                PrefsKeys.DOWNLOAD_PROTECT_SET,
-                root.get(PrefsKeys.DOWNLOAD_PROTECT_SET),
-                version
-            )
         }
         if (root.has(PrefsKeys.LOG_TYPE)) {
             val value = root.get(PrefsKeys.LOG_TYPE)
@@ -235,7 +222,6 @@ object BackupRestoreHelper {
                 putStringSet(key, PrefsDefaults.stringSetDefault(key))
             }
             putStringSet(PrefsKeys.OOM_PROTECT_SET, PrefsDefaults.stringSetDefault(PrefsKeys.OOM_PROTECT_SET))
-            putStringSet(PrefsKeys.DOWNLOAD_PROTECT_SET, PrefsDefaults.stringSetDefault(PrefsKeys.DOWNLOAD_PROTECT_SET))
             putString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE)
             putString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL)
         }

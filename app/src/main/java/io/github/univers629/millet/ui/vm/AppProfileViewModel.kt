@@ -329,7 +329,7 @@ class AppProfileViewModel(
     }
 
     fun setDownloadProtect(enabled: Boolean) {
-        policyRepo.setDownloadProtect(packageName, uid, enabled)
+        policyRepo.toggleAppPolicy(packageName, uid, PolicyFlag.DOWNLOAD_PROTECT, enabled)
     }
 
     fun setForceFreeze(checked: Boolean) {

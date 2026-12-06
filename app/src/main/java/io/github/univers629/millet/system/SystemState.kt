@@ -329,14 +329,21 @@ object SystemState {
                 info.flags and ApplicationInfo.FLAG_SYSTEM != 0 ||
                 AppUidUtils.containsPolicyTarget(prefs.whiteAppSet, packageName, uid) ||
                 ActiveImeTracker.isProtectedSystemServiceApp(ctx, packageName, prefs, uid) ||
-                isPackageCurrentlyForeground(packageName)
+                lastToFrontPackage == packageName ||
+                isUidGreezeForegroundForThaw(uid)
             ) return false
             val uidPackages = ctx.packageManager.getPackagesForUid(uid) ?: return false
             if (uidPackages.size != 1 || uidPackages[0] != packageName) return false
             val dualUid = AppUidUtils.dualUidOf(uid)
-            if (dualUid > 0 && ctx.packageManager.getPackagesForUid(dualUid)?.contains(packageName) == true) return false
-            // 快照不可用时不收紧（按「可能可见」处理），避免在钩子线程里等待 AMS 锁。
-            ForegroundState.isForeground(packageName) == false
+            if (dualUid > 0 && ctx.packageManager.getPackagesForUid(dualUid)?.contains(packageName) == true) {
+                // 若存在双开且双开未被同样压制，则不移出包名级原生消息/Alarm 白名单以免误伤双开实例
+                val dualSuppressed = prefs.freezeDualApp && (
+                    AppUidUtils.containsPolicyTarget(prefs.blockThawSet, packageName, dualUid) ||
+                        AppUidUtils.containsPolicyTarget(prefs.ignoreNetworkWakeSet, packageName, dualUid)
+                    )
+                if (!dualSuppressed) return false
+            }
+            ForegroundState.isForeground(packageName) != true
         } catch (_: Throwable) {
             false
         } finally {

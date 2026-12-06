@@ -153,7 +153,7 @@ object PrefsDefaults {
 
     // Set<String> 默认值（保持 LinkedHashSet 顺序语义）
     val WHITE_APP_SET: Set<String> = emptySet()
-    val MESSAGE_APP_SET: Set<String> = linkedSetOf("com.tencent.mm")
+    val MESSAGE_APP_SET: Set<String> = emptySet()
     val FORCE_FREEZE_SET: Set<String> = emptySet()
     val BLOCK_THAW_SET: Set<String> = emptySet()
     val FORBID_SYNC_BINDER_SET: Set<String> = emptySet()

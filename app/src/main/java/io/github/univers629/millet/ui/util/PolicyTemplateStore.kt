@@ -5,12 +5,15 @@ import android.content.SharedPreferences
 import android.widget.Toast
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.OomProtectLevel
+import io.github.univers629.millet.core.OomRetentionPolicy
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PolicyTemplateCodec
 import io.github.univers629.millet.core.PolicyTemplatePresets
 import io.github.univers629.millet.core.PrefReader
+import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.SystemBatteryOptimizationHelper
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
@@ -53,12 +56,13 @@ object PolicyTemplateStore {
         id: String?,
         name: String,
         flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
     ): PolicyTemplate? {
         val trimmed = name.trim().take(PolicyTemplateCodec.MAX_NAME_LENGTH)
-        if (trimmed.isEmpty() || flags.isEmpty() || !PolicyRules.isValid(flags)) return null
+        if (trimmed.isEmpty() || flags.isEmpty() || !PolicyRules.isValid(flags, oomLevel)) return null
         val current = loadCustom(prefs).toMutableList()
         val targetId = id ?: newCustomId(current)
-        val template = PolicyTemplateCodec.custom(targetId, trimmed, flags)
+        val template = PolicyTemplateCodec.custom(targetId, trimmed, flags, oomLevel)
         val index = current.indexOfFirst { it.id == targetId }
         if (index >= 0) current[index] = template else current.add(template)
         prefs.edit().putString(KEY_CUSTOM_TEMPLATES, PolicyTemplateCodec.encode(current)).apply()
@@ -85,12 +89,12 @@ object PolicyTemplateStore {
 }
 
 /**
- * 七个策略集合的只读快照，用来判断应用当前匹配哪个模板。
- *
- * `InstalledAppUiModel` 不含「忽略网络唤醒」，所以这里直接从 prefs 读取全部七个集合，
- * 而不是拼凑模型上的布尔字段。
+ * 八个策略集合与后台 OOM 留存档位的只读快照，用来判断应用当前匹配哪个模板。
  */
-class PolicyMembershipSnapshot(private val sets: Map<PolicyFlag, Set<String>>) {
+class PolicyMembershipSnapshot(
+    private val sets: Map<PolicyFlag, Set<String>>,
+    private val oomMap: Map<String, Int> = emptyMap(),
+) {
 
     fun flagsOf(packageName: String, uid: Int): Set<PolicyFlag> {
         val result = EnumSet.noneOf(PolicyFlag::class.java)
@@ -103,22 +107,29 @@ class PolicyMembershipSnapshot(private val sets: Map<PolicyFlag, Set<String>>) {
 
     fun flagsOf(app: InstalledAppUiModel): Set<PolicyFlag> = flagsOf(app.packageName, app.uid)
 
+    fun oomLevelOf(packageName: String, uid: Int): OomProtectLevel =
+        OomProtectLevel.fromAdj(OomRetentionPolicy.resolveTargetAdj(oomMap, packageName, uid))
+
+    fun oomLevelOf(app: InstalledAppUiModel): OomProtectLevel = oomLevelOf(app.packageName, app.uid)
+
     /** 找到与应用当前状态完全一致的第一个模板；没有配置时返回 null。 */
     fun matchTemplate(app: InstalledAppUiModel, templates: List<PolicyTemplate>): PolicyTemplate? {
         val flags = flagsOf(app)
         if (flags.isEmpty()) return null
-        return templates.firstOrNull { it.matches(flags) }
+        val oomLevel = oomLevelOf(app)
+        return templates.firstOrNull { it.matches(flags, oomLevel) }
     }
 
     companion object {
         fun read(prefs: SharedPreferences): PolicyMembershipSnapshot =
             PolicyMembershipSnapshot(
-                PolicyFlag.entries.associateWith { PrefReader.readUiStringSet(prefs, it.key) }
+                sets = PolicyFlag.entries.associateWith { PrefReader.readUiStringSet(prefs, it.key) },
+                oomMap = OomRetentionPolicy.parseMap(PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)),
             )
 
         fun fromSnapshot(snapshot: PrefsSnapshot): PolicyMembershipSnapshot =
             PolicyMembershipSnapshot(
-                mapOf(
+                sets = mapOf(
                     PolicyFlag.WHITE to snapshot.whiteAppSet,
                     PolicyFlag.MESSAGE to snapshot.messageAppSet,
                     PolicyFlag.FORCE_FREEZE to snapshot.forceFreezeSet,
@@ -126,7 +137,9 @@ class PolicyMembershipSnapshot(private val sets: Map<PolicyFlag, Set<String>>) {
                     PolicyFlag.FORBID_SYNC to snapshot.forbidSyncBinderSet,
                     PolicyFlag.NOT_FREEZE_FGS to snapshot.notFreezeWhenHasFgsSet,
                     PolicyFlag.IGNORE_NETWORK_WAKE to snapshot.ignoreNetworkWakeSet,
-                )
+                    PolicyFlag.DOWNLOAD_PROTECT to snapshot.downloadProtectSet,
+                ),
+                oomMap = snapshot.oomProtectMap,
             )
     }
 }
@@ -161,17 +174,19 @@ object PolicyTemplateApplier {
             AppUidUtils.validPolicyTarget(AppUidUtils.encodeQueryTarget(app.packageName, app.uid))
 
     /**
-     * 把 [apps] 的七项策略写成 [flags]；传空集合即「移除全部策略」。
+     * 把 [apps] 的八项策略写成 [flags]（可选同步写入 [oomLevel]）；传空集合即「移除全部布尔策略」。
      *
+     * @param oomLevel 为 null 时不改动应用当前的 OOM 后台留存档位；非 null 时一并覆盖写入
      * @param onPolicyChanged 每次落盘后回调（含省电策略回滚），宿主据此重建应用列表
      */
     fun apply(
         context: Context,
         apps: List<InstalledAppUiModel>,
         flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
         onPolicyChanged: () -> Unit,
     ): Result {
-        require(PolicyRules.isValid(flags)) { "Invalid policy combination: $flags" }
+        require(PolicyRules.isValid(flags, oomLevel)) { "Invalid policy combination: $flags / $oomLevel" }
         val appContext = context.applicationContext
         val prefs = PrefReader.openUiPrefs(appContext)
         val targets = apps.filter(::isTargetable)
@@ -179,12 +194,15 @@ object PolicyTemplateApplier {
         val skipped = apps.size - targets.size
         val snapshot = PolicyMembershipSnapshot.read(prefs)
         val previous = targets.associateWith { snapshot.flagsOf(it) }
-        val changed = targets.filter { previous[it] != flags }
+        val previousOom = targets.associateWith { snapshot.oomLevelOf(it) }
+        val changed = targets.filter {
+            previous[it] != flags || (oomLevel != null && previousOom[it] != oomLevel)
+        }
         if (changed.isEmpty()) {
             return Result(changed = 0, unchanged = targets.size, skipped = skipped, pendingBatterySync = 0)
         }
 
-        writeFlags(prefs, changed.associateWith { flags })
+        writeFlags(prefs, changed.associateWith { flags }, oomLevel)
         onPolicyChanged()
 
         val whiteOn = changed.filter {
@@ -204,10 +222,11 @@ object PolicyTemplateApplier {
         )
     }
 
-    /** 在一次事务里把每个应用的七项成员关系写成给定组合，只写真正变化的键。 */
+    /** 在一次事务里把每个应用的八项成员关系（及可选 OOM 档位）写成给定组合，只写真正变化的键。 */
     private fun writeFlags(
         prefs: SharedPreferences,
         changes: Map<InstalledAppUiModel, Set<PolicyFlag>>,
+        oomLevel: OomProtectLevel? = null,
     ) {
         if (changes.isEmpty()) return
         val updates = LinkedHashMap<String, Set<String>>()
@@ -219,6 +238,16 @@ object PolicyTemplateApplier {
                 if (flag in target) next.add(encoded) else next.remove(encoded)
             }
             if (next != original) updates[flag.key] = next
+        }
+        if (oomLevel != null) {
+            val originalOom = PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)
+            var nextOom: Set<String> = originalOom
+            for (app in changes.keys) {
+                nextOom = OomRetentionPolicy.updateEntry(nextOom, app.packageName, app.uid, oomLevel)
+            }
+            if (nextOom != originalOom) {
+                updates[PrefsKeys.OOM_PROTECT_SET] = nextOom
+            }
         }
         if (updates.isEmpty()) return
         PrefReader.putStringSetsAndNotify(prefs, updates, updates.keys.first())

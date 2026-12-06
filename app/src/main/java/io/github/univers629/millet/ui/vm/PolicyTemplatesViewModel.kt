@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.univers629.millet.core.OomProtectLevel
 import io.github.univers629.millet.core.PolicyFlag
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.ui.data.PolicyRepository
@@ -40,10 +41,10 @@ class PolicyTemplatesViewModel(
     ) { templates, prefs, apps ->
         val snapshot = PolicyMembershipSnapshot.fromSnapshot(prefs)
         val flagsByApp = apps.mapNotNull { app ->
-            snapshot.flagsOf(app).takeIf { it.isNotEmpty() }?.let { app to it }
+            snapshot.flagsOf(app).takeIf { it.isNotEmpty() }?.let { Triple(app, it, snapshot.oomLevelOf(app)) }
         }
         val usage = templates.associate { template ->
-            template.id to flagsByApp.count { (_, flags) -> template.matches(flags) }
+            template.id to flagsByApp.count { (_, flags, oom) -> template.matches(flags, oom) }
         }
         PolicyTemplatesUiState(
             templates = templates,
@@ -57,8 +58,12 @@ class PolicyTemplatesViewModel(
             initialValue = PolicyTemplatesUiState(templates = policyRepo.templatesFlow.value),
         )
 
-    fun createCustomTemplate(name: String, flags: Set<PolicyFlag>): PolicyTemplate? =
-        policyRepo.saveCustomTemplate(id = null, name = name, flags = flags)
+    fun createCustomTemplate(
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
+    ): PolicyTemplate? =
+        policyRepo.saveCustomTemplate(id = null, name = name, flags = flags, oomLevel = oomLevel)
 }
 
 @Immutable
@@ -88,7 +93,10 @@ class PolicyTemplateDetailViewModel(
         val users = if (template == null) {
             emptyList()
         } else {
-            apps.filter { PolicyTemplateApplier.isTargetable(it) && template.matches(snapshot.flagsOf(it)) }
+            apps.filter {
+                PolicyTemplateApplier.isTargetable(it) &&
+                    template.matches(snapshot.flagsOf(it), snapshot.oomLevelOf(it))
+            }
                 .sortedWith(compareBy<InstalledAppUiModel> { it.appName.lowercase() }.thenBy { it.isDualApp })
         }
         PolicyTemplateDetailUiState(
@@ -115,9 +123,10 @@ class PolicyTemplateDetailViewModel(
         context: Context,
         targets: List<InstalledAppUiModel>,
         flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
     ): PolicyTemplateApplier.Result {
         val appContext = context.applicationContext ?: context
-        val result = PolicyTemplateApplier.apply(appContext, targets, flags) {
+        val result = PolicyTemplateApplier.apply(appContext, targets, flags, oomLevel) {
             policyRepo.refreshAllFromPrefs()
             viewModelScope.launch {
                 runtimeRepo.refreshBatteryUnrestricted()
@@ -127,8 +136,12 @@ class PolicyTemplateDetailViewModel(
         return result
     }
 
-    fun saveCustomTemplate(name: String, flags: Set<PolicyFlag>): PolicyTemplate? =
-        policyRepo.saveCustomTemplate(id = templateId, name = name, flags = flags)
+    fun saveCustomTemplate(
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
+    ): PolicyTemplate? =
+        policyRepo.saveCustomTemplate(id = templateId, name = name, flags = flags, oomLevel = oomLevel)
 
     fun deleteCustomTemplate() {
         policyRepo.deleteCustomTemplate(templateId)

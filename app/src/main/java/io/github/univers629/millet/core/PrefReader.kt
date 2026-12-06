@@ -439,6 +439,7 @@ object PrefReader {
                 putStringSet(PrefsKeys.NOT_FREEZE_WHEN_HAS_FGS_SET, cleaned.notFreezeWhenHasFgsSet)
                 putStringSet(PrefsKeys.IGNORE_NETWORK_WAKE_SET, cleaned.ignoreNetworkWakeSet)
                 putStringSet(PrefsKeys.OOM_PROTECT_SET, cleaned.oomProtectSet)
+                putStringSet(PrefsKeys.DOWNLOAD_PROTECT_SET, cleaned.downloadProtectSet)
                 putString(PrefsKeys.LOG_TYPE, cleaned.logType)
                 putString(PrefsKeys.LOG_LEVEL, cleaned.logLevel)
             }

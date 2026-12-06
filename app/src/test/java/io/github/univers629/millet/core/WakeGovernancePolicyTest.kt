@@ -26,6 +26,32 @@ class WakeGovernancePolicyTest {
         assertFalse("未冻结目标单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, targetIsFrozen = false))
         assertFalse("豁免应用单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, targetIsExempt = true))
         assertFalse("系统闹钟单发不延后", deferAlarm(repeatIntervalMs = 0L, deferSingleShot = true, isAlarmClock = true))
+
+        // 禁止后台解冻（alwaysDeferWhenFrozen）在亮屏、充电、全局开关关闭时均延后非闹钟 Alarm，直至解冻
+        assertTrue(
+            "亮屏时禁止后台解冻应用延后 Alarm",
+            deferAlarm(repeatIntervalMs = 0L, isScreenOff = false, alwaysDeferWhenFrozen = true),
+        )
+        assertTrue(
+            "充电时禁止后台解冻应用延后 Alarm",
+            deferAlarm(repeatIntervalMs = 0L, isCharging = true, alwaysDeferWhenFrozen = true),
+        )
+        assertTrue(
+            "全局息屏延后开关关闭时禁止后台解冻应用仍延后 Alarm",
+            deferAlarm(repeatIntervalMs = 0L, enabled = false, isScreenOff = false, alwaysDeferWhenFrozen = true),
+        )
+        assertFalse(
+            "真实闹钟时钟始终放行",
+            deferAlarm(repeatIntervalMs = 0L, isAlarmClock = true, alwaysDeferWhenFrozen = true),
+        )
+        assertFalse(
+            "豁免应用始终放行",
+            deferAlarm(repeatIntervalMs = 0L, targetIsExempt = true, alwaysDeferWhenFrozen = true),
+        )
+        assertFalse(
+            "未冻结应用始终放行",
+            deferAlarm(repeatIntervalMs = 0L, targetIsFrozen = false, alwaysDeferWhenFrozen = true),
+        )
     }
 
     @Test
@@ -227,6 +253,7 @@ class WakeGovernancePolicyTest {
         targetIsExempt: Boolean = false,
         isRapidSelfRearm: Boolean = false,
         deferSingleShot: Boolean = false,
+        alwaysDeferWhenFrozen: Boolean = false,
     ): Boolean = FrozenAlarmPolicy.shouldDeferAlarmDelivery(
         enabled = enabled,
         isScreenOff = isScreenOff,
@@ -238,6 +265,7 @@ class WakeGovernancePolicyTest {
         repeatIntervalMs = repeatIntervalMs,
         isRapidSelfRearm = isRapidSelfRearm,
         deferSingleShot = deferSingleShot,
+        alwaysDeferWhenFrozen = alwaysDeferWhenFrozen,
     )
 
     private fun deferJob(

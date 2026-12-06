@@ -276,10 +276,12 @@ object FrozenAlarmPolicy {
         repeatIntervalMs: Long,
         isRapidSelfRearm: Boolean,
         deferSingleShot: Boolean = false,
+        alwaysDeferWhenFrozen: Boolean = false,
     ): Boolean {
-        if (!enabled || !isScreenOff || isCharging) return false
         if (isAlarmClock) return false
         if (!targetIsFrozen || targetIsSystemOrCore || targetIsExempt) return false
+        if (alwaysDeferWhenFrozen) return true
+        if (!enabled || !isScreenOff || isCharging) return false
         if (repeatIntervalMs > 0L || isRapidSelfRearm) return true
         return deferSingleShot
     }

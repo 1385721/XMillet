@@ -25,6 +25,12 @@ interface PolicyWriter {
     fun putDetailedLogging(enabled: Boolean)
     fun putStringSets(updates: Map<String, Set<String>>, notifyKey: String)
     fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate?
+    fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel?,
+    ): PolicyTemplate? = saveCustomTemplate(id, name, flags)
     fun deleteCustomTemplate(id: String)
 }
 
@@ -50,6 +56,13 @@ class PrefReaderPolicyWriter(private val prefs: SharedPreferences) : PolicyWrite
 
     override fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate? =
         PolicyTemplateStore.saveCustom(prefs, id, name, flags)
+
+    override fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel?,
+    ): PolicyTemplate? = PolicyTemplateStore.saveCustom(prefs, id, name, flags, oomLevel)
 
     override fun deleteCustomTemplate(id: String) {
         PolicyTemplateStore.deleteCustom(prefs, id)
@@ -142,6 +155,7 @@ class PolicyRepository(
             PolicyFlag.BLOCK_THAW to snapshot.blockThawSet,
             PolicyFlag.FORBID_SYNC to snapshot.forbidSyncBinderSet,
             PolicyFlag.IGNORE_NETWORK_WAKE to snapshot.ignoreNetworkWakeSet,
+            PolicyFlag.DOWNLOAD_PROTECT to snapshot.downloadProtectSet,
         )
         val currentFlags = java.util.EnumSet.noneOf(PolicyFlag::class.java)
         for (entry in PolicyFlag.entries) {
@@ -204,8 +218,13 @@ class PolicyRepository(
         _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
     }
 
-    fun saveCustomTemplate(id: String?, name: String, flags: Set<PolicyFlag>): PolicyTemplate? {
-        val saved = writer.saveCustomTemplate(id, name, flags)
+    fun saveCustomTemplate(
+        id: String?,
+        name: String,
+        flags: Set<PolicyFlag>,
+        oomLevel: OomProtectLevel? = null,
+    ): PolicyTemplate? {
+        val saved = writer.saveCustomTemplate(id, name, flags, oomLevel)
         if (saved != null) {
             _templatesFlow.value = PolicyTemplateStore.loadAll(prefs)
         }

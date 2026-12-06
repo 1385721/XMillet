@@ -83,12 +83,25 @@ object FrozenAlarmDeferral {
 
     fun onEnabledChanged(enabled: Boolean) {
         if (!enabled) {
-            replayAllAsync("toggle_off")
+            replayAllAsync("toggle_off", keepBlockThawFrozenQueued = true)
+        }
+    }
+
+    fun onBlockThawSetChanged() {
+        if (hotReloading) return
+        val prefs = PrefReader.systemPrefs
+        val standbyActive = ForegroundState.isScreenOff && !BroadcastAndDozeHooks.isChargingNow()
+        if (!prefs.deferFrozenPeriodic || !standbyActive) {
+            replayAllAsync("block_thaw_changed", keepBlockThawFrozenQueued = true)
         }
     }
 
     fun onStandbyExited(reason: String) {
-        replayAllAsync(reason, keepFrozenQueued = keepsFrozenAfterStandbyExit(reason))
+        replayAllAsync(
+            reason,
+            keepFrozenQueued = keepsFrozenAfterStandbyExit(reason),
+            keepBlockThawFrozenQueued = true,
+        )
     }
 
     /**
@@ -150,7 +163,10 @@ object FrozenAlarmDeferral {
                 deliverLockedMethod = param.method as? Method
             }
             val prefs = PrefReader.systemPrefs
-            if (!prefs.deferFrozenPeriodic || !SystemState.isGreezeReady || SystemState.greezeService == null) {
+            if ((!prefs.deferFrozenPeriodic && prefs.blockThawSet.isEmpty()) ||
+                !SystemState.isGreezeReady ||
+                SystemState.greezeService == null
+            ) {
                 return@HookSpec
             }
             val alarm = param.args.getOrNull(0) ?: return@HookSpec
@@ -175,7 +191,7 @@ object FrozenAlarmDeferral {
 
             val isScreenOff = ForegroundState.isScreenOff
             val isCharging = BroadcastAndDozeHooks.isChargingNow()
-            if (!isScreenOff || isCharging) {
+            if ((!isScreenOff || isCharging) && prefs.blockThawSet.isEmpty()) {
                 rearmHistory.recordDelivery(key, nowElapsed)
                 return@HookSpec
             }
@@ -200,8 +216,8 @@ object FrozenAlarmDeferral {
                 SystemState.isActiveLiveWallpaper(creatorUid, sourcePackage)
 
             val inBlockThaw = suppressed
-            // 用户明确要求「完全冻结」的应用（禁止后台解冻 / 强制冻结名单）连单次 Alarm 也不交给它唤醒，
-            // 否则每一次单发心跳闹钟都会让官方冻结器解冻一次，正是夜间异常唤醒的主要来源。
+            // 用户明确要求「禁止后台解冻」的应用在冻结期间全天候（含亮屏与充电）延后非闹钟 Alarm，
+            // 仅在应用被实际解冻时交还回放；「强制冻结」应用在息屏未充电时同样延后单次 Alarm。
             val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(
                 prefs.forceFreezeSet, packages, creatorUid,
             )
@@ -219,6 +235,7 @@ object FrozenAlarmDeferral {
                 repeatIntervalMs = repeatInterval,
                 isRapidSelfRearm = isKnownSelfRearm,
                 deferSingleShot = deferSingleShot,
+                alwaysDeferWhenFrozen = inBlockThaw,
             )
             if (!shouldDefer) {
                 rearmHistory.recordDelivery(key, nowElapsed)
@@ -314,25 +331,38 @@ object FrozenAlarmDeferral {
         deliverBatch(batch, reason)
     }
 
-    private fun replayAllAsync(reason: String, keepFrozenQueued: Boolean = false) {
+    private fun replayAllAsync(
+        reason: String,
+        keepFrozenQueued: Boolean = false,
+        keepBlockThawFrozenQueued: Boolean = false,
+    ) {
         if (hotReloading) return
         val hasAny = synchronized(deferredLock) { deferredAlarms.isNotEmpty() }
         if (!hasAny) return
         BackgroundMemoryExecutor.post {
             if (hotReloading) return@post
+            val prefs = PrefReader.systemPrefs
             val batch = synchronized(deferredLock) {
                 if (deferredAlarms.isEmpty()) return@post
-                if (!keepFrozenQueued) {
+                if (!keepFrozenQueued && (!keepBlockThawFrozenQueued || prefs.blockThawSet.isEmpty())) {
                     val copy = ArrayList(deferredAlarms.values)
                     deferredAlarms.clear()
                     return@synchronized copy
                 }
-                // 用户要求亮屏/插电后继续保持冻结时，仍冻结的目标继续排队，等真正解冻再交还
+                // 亮屏/插电后仍需保持冻结的目标或命中「禁止后台解冻」的冻结目标继续排队，等真正解冻再交还
                 val copy = ArrayList<DeferredAlarmEntry>()
                 val it = deferredAlarms.entries.iterator()
                 while (it.hasNext()) {
                     val entry = it.next()
-                    if (SystemState.isUidFrozen(entry.key.uid)) continue
+                    val uid = entry.key.uid
+                    val frozen = SystemState.isUidFrozen(uid)
+                    if (frozen) {
+                        if (keepFrozenQueued) continue
+                        if (keepBlockThawFrozenQueued) {
+                            val pkgs = SystemState.resolvePackagesForUid(uid, null)
+                            if (AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, uid)) continue
+                        }
+                    }
                     copy.add(entry.value)
                     it.remove()
                 }

@@ -10,9 +10,9 @@ enum class OomProtectLevel(
     val label: String,
     val shortLabel: String,
 ) {
-    OFF(-1, "关闭", "关闭"),
-    MODERATE(500, "适中", "留存 500"),
-    STRONG(200, "强力", "留存 200");
+    OFF(-1, "默认", "默认"),
+    MODERATE(500, "中", "中优先"),
+    STRONG(200, "高", "高优先");
 
     companion object {
         fun fromAdj(adj: Int?): OomProtectLevel = when (adj) {

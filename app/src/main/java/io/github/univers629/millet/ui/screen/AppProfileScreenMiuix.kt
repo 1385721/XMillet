@@ -704,11 +704,11 @@ fun AppProfileContent(
                         val oomSummary = when {
                             inWhite -> "当前已加入免冻结白名单，此项仅在应用处于冻结态时生效"
                             oomLevel == OomProtectLevel.OFF ->
-                                "冻结后保持系统原生优先级；切回后台易被 LMKD 查杀重载时可开启"
+                                "默认跟随系统内存回收顺序；低内存机型切回常重载时可调高优先级"
                             !uiState.postFreezeCompactEnabled ->
-                                "冻结期间压低 OOM 优先级防止被 LMKD 查杀，解冻或进前台自动恢复（建议在设置中开启「冻结后原生内存压缩」）"
+                                "冻结期间提升后台留存优先级（adj=${oomLevel.adj}）以降低 LMKD 查杀概率，解冻或回前台自动恢复（低内存机型建议开启「冻结后压缩内存」）"
                             else ->
-                                "冻结期间压低 OOM 优先级防止被 LMKD 查杀，解冻或进前台自动恢复"
+                                "冻结期间提升后台留存优先级（adj=${oomLevel.adj}）以降低 LMKD 查杀概率，解冻或回前台自动恢复"
                         }
                         GlassDropdownPreference(
                             backdrop = backdrop,
@@ -722,7 +722,7 @@ fun AppProfileContent(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "后台留存（低内存机型防误杀）",
+                            title = "后台留存优先级",
                             summary = oomSummary,
                             items = OomProtectLevel.entries.map { it.label },
                             selectedIndex = oomLevel.ordinal,

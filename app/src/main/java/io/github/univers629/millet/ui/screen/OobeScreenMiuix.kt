@@ -450,14 +450,18 @@ fun OobeScreenMiuix(
                                     bottom = navBarPadding + 96.dp + 62.dp * bottomHintCount,
                                 )
 
+                                val onPermOverscroll: (Float) -> Unit = remember(permScrollBehavior) {
+                                    { permScrollBehavior.state.overscrollOffset = it }
+                                }
                                 LazyColumn(
                                     state = permListState,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .scrollEndHaptic()
-                                        .overScrollVertical()
+                                        .overScrollVertical(onOffsetChanged = onPermOverscroll)
                                         .nestedScroll(permScrollBehavior.nestedScrollConnection),
                                     contentPadding = listContentPadding,
+                                    overscrollEffect = null,
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     // 1. 顶部 Header 区域：纯净安全图标 + 标题与副标题（严格不使用 textureBlur）

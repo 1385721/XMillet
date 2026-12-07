@@ -110,15 +110,15 @@ fun MilletTopAppBar(
         color.isSpecified -> GlassTopAppBarDefaults.bandBrush(color)
         else -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
     }
-    // 与 Miuix 一致：顶栏被内容遮挡时，按钮才浮起圆形液态玻璃。
-    // 「被遮挡」含三种情形：列表已滚过顶部、大标题已折叠（正文压在顶栏下方）、滚动或回弹偏移越过顶边。
-    // 三者都为 0 时页面静止且无遮挡，按钮保持纯图标；判定不随窗口宽度或屏幕密度变化。
+    // 与 Miuix 一致：顶栏被内容遮挡时，按钮浮起圆形液态玻璃。
+    // 「被遮挡」含三种情形：列表已滚过顶部（contentScrolledSignal）、大标题已折叠、向上弹性越界（overscrollOffset < -1f）。
+    // 不再叠加累计型 contentOffset < 0f，避免边缘越界或外层 overScrollVertical 拦截 fling 后 contentOffset 无法归零导致玻璃态锁死。
     // 菜单展开只抬该按钮的 popup 锚点，不改变整条顶栏的浮起态。
     val scrollState = scrollBehavior?.state
     val collapsedFraction = scrollState?.collapsedFraction ?: 0f
     val contentScrolled = contentScrolledSignal() ||
         collapsedFraction > 0f ||
-        (scrollState != null && (scrollState.contentOffset < 0f || scrollState.overscrollOffset < 0f))
+        (scrollState != null && scrollState.overscrollOffset < -1f)
     val floating = progressive && contentScrolled
     CompositionLocalProvider(
         LocalBarGlassFloating provides floating,

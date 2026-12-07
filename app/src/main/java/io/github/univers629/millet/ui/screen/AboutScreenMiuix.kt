@@ -380,15 +380,22 @@ fun AboutScreenMiuix(
                 }
             }
 
+            val onOverscrollChanged: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+                { offset ->
+                    overscrollPx = offset
+                    topAppBarScrollBehavior.state.overscrollOffset = offset
+                }
+            }
             // 内容列表区域（卡片透光、纯净无边框、无行间横线）
             LazyColumn(
                 state = lazyListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical(onOffsetChanged = { overscrollPx = it })
+                    .overScrollVertical(onOffsetChanged = onOverscrollChanged)
                     .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                 contentPadding = listContentPadding,
+                overscrollEffect = null,
             ) {
                 item(key = "logoSpacer") {
                     Box(
@@ -565,6 +572,9 @@ fun AboutKnowledgeScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onKnowledgeOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = lazyListState,
             modifier = Modifier
@@ -573,12 +583,13 @@ fun AboutKnowledgeScreenMiuix(
                 // 渐进模糊里，否则 backdrop 录不到任何东西，顶栏永远是空的。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onKnowledgeOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             items(knowledgeList.size) { index ->
                 val item = knowledgeList[index]
@@ -677,6 +688,9 @@ fun AboutRepoScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onRepoOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = repoListState,
             modifier = Modifier
@@ -684,12 +698,13 @@ fun AboutRepoScreenMiuix(
                 // 同上：采样源必须挂在列表上，顶栏才采得到滚动内容。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onRepoOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             item {
                 Card(
@@ -874,6 +889,9 @@ fun AboutLicensesScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onLicensesOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = licensesListState,
             modifier = Modifier
@@ -881,12 +899,13 @@ fun AboutLicensesScreenMiuix(
                 // 同上：采样源必须挂在列表上，顶栏才采得到滚动内容。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onLicensesOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             item {
                 Card(

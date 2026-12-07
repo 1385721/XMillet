@@ -930,7 +930,7 @@ object PowerKeeperBinderClient {
                 null
             }
             val liveDoze = DozeLiveState.decode(liveDozeRaw)
-            Logger.alwaysInfo(
+            Logger.info(
                 "运行状态: binderAlive=true, greezeReady=$greezeReady, aurogonReady=$aurogonReady, " +
                     "dozeReady=$dozeReady, pkConnected=$pkConnected, frozen=${frozenUids.size}, " +
                     "frameworkApiVersion=$frameworkApiVersion, hooks=${hookCoverage.ratioOrNull() ?: "未知"}, " +

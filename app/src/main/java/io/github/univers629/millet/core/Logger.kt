@@ -88,10 +88,17 @@ object Logger {
         }
         // 退出前把缓冲区落盘并关闭文件句柄（quitSafely 会先执行完已入队任务）
         try {
-            handler?.post { closeLocalWriter() }
+            handler?.post {
+                synchronized(fileOpLock) {
+                    closeLocalWriter()
+                }
+            }
         } catch (_: Throwable) {
         }
         thread?.quitSafely()
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(250L) } catch (_: Throwable) {}
+        }
     }
 
     /**
@@ -227,9 +234,12 @@ object Logger {
     }
 
     /**
-     * system_server 启动时将上一次的 `/data/system/XMillet/log` 轮转为 `last.log`。
+     * system_server 启动时声明本地日志轮转所有权，并在冷启动时将上一次的 `/data/system/XMillet/log` 轮转为 `last.log`。
+     * 热重载场景传入 `rotateExisting = false`，保留上次开机的 `last.log` 不被覆盖。
      */
-    fun initSystemLogRotation() {
+    fun initSystemLogRotation(rotateExisting: Boolean = true) {
+        ownsLocalLogRotation = true
+        if (!rotateExisting) return
         postIoTask {
             synchronized(fileOpLock) {
                 if (localWriteDisabled) return@synchronized
@@ -307,13 +317,15 @@ object Logger {
         forceLocal: Boolean = false
     ) {
         val minLevel = Level.fromConfig(prefs.logLevel)
-        if (level.priority < minLevel.priority && level != Level.ERROR) {
+        if (!forceLocal && level.priority < minLevel.priority && level != Level.ERROR) {
             return
         }
 
-        val formattedLine = "$TAG [${level.code}] $body"
+        val shouldWriteLocalFile = canWriteSystemLogDir &&
+            !localWriteDisabled &&
+            (prefs.logToLocal || prefs.logType == "file" || forceLocal)
 
-        // 1. 输出到 Modern LibXposed；框架未注入时退回 Android Logcat
+        // 1. 输出到 Modern LibXposed；非纯文件模式且框架未注入时退回 Android Logcat
         var loggedToXposed = false
         if (prefs.logType != "file") {
             try {
@@ -331,7 +343,8 @@ object Logger {
             }
         }
 
-        if (!loggedToXposed) {
+        val needLogcatFallback = !loggedToXposed && (prefs.logType != "file" || !shouldWriteLocalFile)
+        if (needLogcatFallback) {
             when (level) {
                 Level.DEBUG -> Log.d(TAG, "[${level.code}] $body")
                 Level.INFO -> Log.i(TAG, "[${level.code}] $body")
@@ -341,9 +354,9 @@ object Logger {
         }
 
         // 2. 如需写入本地文件，统一投递到单线程 IO Handler。
-        //    仅由 logToLocal / logType=file / forceLocal 决定，isLog 只控制 LSPosed 输出，避免同一条日志双写。
+        //    仅在系统特权进程（uid < FIRST_APPLICATION_UID）尝试落盘，避免 App UI 进程无权访问 /data/system/XMillet 反复报错。
         //    时间戳在事件发生时（Hook 线程）采集，避免 IO 队列积压导致时间漂移。
-        if (!localWriteDisabled && (prefs.logToLocal || prefs.logType == "file" || forceLocal)) {
+        if (shouldWriteLocalFile) {
             val eventTimeMs = System.currentTimeMillis()
             postIoTask {
                 appendLineToLocalFile(eventTimeMs, level, body)
@@ -353,10 +366,16 @@ object Logger {
 
     // ===== 本地文件写入状态（由 fileOpLock 保护，与清理目录操作互斥） =====
     private val fileOpLock = Any()
+    private val canWriteSystemLogDir: Boolean by lazy {
+        runCatching { Process.myUid() < Process.FIRST_APPLICATION_UID }.getOrDefault(false)
+    }
+    @Volatile
+    private var ownsLocalLogRotation: Boolean = false
     private const val MAX_LOCAL_LOG_BYTES = 2L * 1024 * 1024
     private const val FLUSH_DELAY_MS = 1500L
     private var localWriter: java.io.BufferedWriter? = null
     private var localWrittenBytes = 0L
+    @Volatile
     private var flushScheduled = false
     /** 本地文件因 SELinux 或文件系统异常永久降级标记。 */
     @Volatile
@@ -409,9 +428,9 @@ object Logger {
         localWriter = null
     }
 
-    /** 超过上限时轮转为 last.log，防止长时间开机后日志无限增长。 */
+    /** 超过上限时由 system_server 轮转为 last.log，避免多进程同时 rename 导致句柄指向旧 inode。 */
     private fun rotateLocalLogIfNeeded() {
-        if (localWrittenBytes < MAX_LOCAL_LOG_BYTES) return
+        if (!ownsLocalLogRotation || localWrittenBytes < MAX_LOCAL_LOG_BYTES) return
         closeLocalWriter()
         try {
             val lastFile = File(LOCAL_LAST_LOG_PATH)

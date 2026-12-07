@@ -602,13 +602,15 @@ object PrefReader {
 
     /**
      * UI 侧在单次事务中批量编辑配置（如 JSON 恢复 / 恢复默认），避免逐键反复触发推表。
+     *
+     * @return 是否已成功同步到远程配置并通知在线的系统服务
      */
     fun editAllAndNotify(
         prefs: SharedPreferences,
         clearFirst: Boolean = false,
         block: SharedPreferences.Editor.() -> Unit
-    ) {
+    ): Boolean {
         applyPrefsSuppressed(prefs, clearFirst = clearFirst, block = block)
-        XposedPrefsBridge.syncAndNotifyAll()
+        return XposedPrefsBridge.syncAndNotifyAll()
     }
 }

@@ -1374,7 +1374,7 @@ object FreezeGateHooks {
             val gateReason = GateDecision.decideFreeze(buildSystemGateContext(uid, pkg), prefs, checkFgs = false)
             if (!gateReason.blocksFreeze) return@HookSpec
             param.result = cannotFreeze
-            FreezeRejectionTracker.record(uid, gateReason.label, "ModuleGate")
+            FreezeRejectionTracker.record(uid, gateReason.key, "ModuleGate")
             if (gateReason.recordsProtectStat && prefs.freezeStats) {
                 FreezeStatsRecorder.recordProtect(uid, "isAllowFreeze", pkg)
             }
@@ -1564,7 +1564,9 @@ object FreezeGateHooks {
             val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
             val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
             if (param.result != true) {
-                if (policy == POLICY_CANNOT_FREEZE && AppUidUtils.isManagedAppUid(uid)) {
+                val isCannotFreezePolicy = policy == POLICY_CANNOT_FREEZE ||
+                    policy == (POLICY_CANNOT_FREEZE and MSG_FILTER_NO_RESTRICT_CASE.inv())
+                if (isCannotFreezePolicy && AppUidUtils.isManagedAppUid(uid)) {
                     val mask = try {
                         XReflect.getIntFieldOr(param.thisObject, "mContinueReason")
                     } catch (_: Throwable) {

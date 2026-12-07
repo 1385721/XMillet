@@ -218,11 +218,10 @@ object XposedPrefsBridge {
     }
 
     /** 供 [PrefReader] 在批量导入 / 重置配置后调用：先增量对齐远程配置，再发一次整表通知。 */
-    internal fun syncAndNotifyAll() {
-        val ctx = appContext
-        if (ctx != null && syncDiffInternal(ctx, targetKeys = null) != SyncResult.FAILED) {
-            notifySystemBinder(ALL_GROUPS_KEY)
-        }
+    internal fun syncAndNotifyAll(): Boolean {
+        val ctx = appContext ?: return false
+        if (syncDiffInternal(ctx, targetKeys = null) == SyncResult.FAILED) return false
+        return notifySystemBinder(ALL_GROUPS_KEY)
     }
 
     /** 把本应用 `Settings` 里的 Hook 键按增量差异同步到框架。 */
@@ -233,17 +232,21 @@ object XposedPrefsBridge {
         }
     }
 
-    private fun notifySystemBinder(notifyKey: String) {
+    private fun notifySystemBinder(notifyKey: String): Boolean {
         if (!PowerKeeperBinderClient.isSystemServiceReady) {
             // 常见于冷启动：推送先于 Binder 绑定完成，等 onSystemBinderReady 再补一次
             Logger.warn("系统服务 Binder 未就绪，配置将在连接后补推")
-            return
+            return false
         }
-        runCatching {
-            if (!PowerKeeperBinderClient.notifyPrefChanged(notifyKey)) {
+        return runCatching {
+            val accepted = PowerKeeperBinderClient.notifyPrefChanged(notifyKey)
+            if (!accepted) {
                 Logger.warn("配置通知未被系统服务接收")
             }
-        }.onFailure { Logger.warn("通知 Hook 重读配置失败: ${it.javaClass.simpleName}: ${it.message}") }
+            accepted
+        }.onFailure {
+            Logger.warn("通知 Hook 重读配置失败: ${it.javaClass.simpleName}: ${it.message}")
+        }.getOrDefault(false)
     }
 
     fun refreshFrameworkState(): XposedFrameworkState {

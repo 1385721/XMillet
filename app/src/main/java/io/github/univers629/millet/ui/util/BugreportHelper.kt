@@ -18,6 +18,7 @@ import java.io.OutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
 /**
@@ -36,6 +37,8 @@ object BugreportHelper {
     private const val BACKUP_SUFFIX = ".json"
     private const val TMP_DIR_NAME = "bugreport_tmp"
     private const val TAR_BLOCK_SIZE = 512
+    private const val LOGCAT_MAX_LINES = 15_000
+    private const val FALLBACK_CMD_TIMEOUT_SECONDS = 15L
 
     fun formatTimestamp(now: LocalDateTime = LocalDateTime.now()): String {
         return now.format(DateTimeFormatter.ofPattern(TIMESTAMP_PATTERN, Locale.ROOT))
@@ -168,25 +171,37 @@ object BugreportHelper {
             cat ${Logger.LOCAL_LOG_PATH} > "$dirPath/xmillet_log.txt" 2>/dev/null || rm -f "$dirPath/xmillet_log.txt"
             cat ${Logger.LOCAL_LAST_LOG_PATH} > "$dirPath/xmillet_last.log" 2>/dev/null || rm -f "$dirPath/xmillet_last.log"
             cat "${FreezeStatsRecorder.STATS_FILE_PATH}" > "$dirPath/stats.v1" 2>/dev/null || rm -f "$dirPath/stats.v1"
-            logcat -b all -v uid -d > "$dirPath/logcat.txt" 2>&1
-            dmesg -r > "$dirPath/dmesg.txt" 2>&1
+            getprop > "$dirPath/props.txt" 2>&1
             toybox ps -T -A -w -o PID,TID,UID,COMM,CMDLINE,CMD,LABEL,STAT,WCHAN > "$dirPath/process.txt" 2>&1
             dumpsys greezemanager > "$dirPath/dumpsys_greezemanager.txt" 2>&1
             dumpsys deviceidle > "$dirPath/dumpsys_deviceidle.txt" 2>&1
-            getprop > "$dirPath/props.txt" 2>&1
+            dmesg -r > "$dirPath/dmesg.txt" 2>&1
+            logcat -b all -v uid -t $LOGCAT_MAX_LINES -d > "$dirPath/logcat.txt" 2>&1
             chmod 0644 "$dirPath"/* 2>/dev/null || true
         """.trimIndent()
-        RootHelper.execSu(script)
+        try {
+            RootHelper.execSu(script)
+        } finally {
+            // 若上方脚本中途超时被终止，确保已落盘的 root 文件仍补齐可读权限，不被打包阶段静默过滤。
+            val hasUnreadable = dir.listFiles()?.any { it.isFile && !it.canRead() } == true
+            if (hasUnreadable) {
+                try {
+                    RootHelper.execSu("chmod 0644 \"$dirPath\"/* 2>/dev/null || true")
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private fun collectFallbackDiagnostics(dir: File) {
-        runCommandToFile(listOf("logcat", "-d", "-v", "threadtime"), File(dir, "logcat.txt"))
+        runCommandToFile(listOf("logcat", "-d", "-v", "threadtime", "-t", LOGCAT_MAX_LINES.toString()), File(dir, "logcat.txt"))
         runCommandToFile(listOf("getprop"), File(dir, "props.txt"))
     }
 
     private fun runCommandToFile(command: List<String>, outFile: File) {
+        var process: Process? = null
         try {
-            val process = ProcessBuilder(command)
+            process = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
             process.inputStream.use { input ->
@@ -194,8 +209,12 @@ object BugreportHelper {
                     input.copyTo(output)
                 }
             }
-            process.waitFor()
-        } catch (_: Throwable) {}
+            if (!process.waitFor(FALLBACK_CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+            }
+        } catch (_: Throwable) {
+            process?.destroyForcibly()
+        }
     }
 
     internal fun writeTarGz(files: List<File>, outputFile: File) {

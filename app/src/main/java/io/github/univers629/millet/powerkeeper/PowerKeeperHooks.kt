@@ -120,10 +120,13 @@ object PowerKeeperHooks {
                             PowerKeeperState.syncDualAppSupport(snapshot.freezeDualApp)
                         io.github.univers629.millet.core.PrefsKeys.BLOCK_CLOUD_FROZEN_WHITELIST ->
                             PowerKeeperState.syncCloudFrozenWhiteList(snapshot.blockCloudFrozenWhitelist)
+                        io.github.univers629.millet.core.PrefsKeys.DISABLE_CHARGE ->
+                            if (snapshot.disableCharge) healChargingFreezeGate()
                         "*" -> {
                             PowerKeeperState.syncDualAppSupport(snapshot.freezeDualApp)
                             PowerKeeperState.syncCloudFrozenWhiteList(snapshot.blockCloudFrozenWhitelist)
                             PowerKeeperState.syncFastScreenOffFreeze(true)
+                            if (snapshot.disableCharge) healChargingFreezeGate()
                         }
                     }
                 }

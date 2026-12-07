@@ -31,6 +31,7 @@ object FrozenSensorController {
 
     private val SENSOR_TOKEN = Any()
     private val serviceLock = Any()
+    private val dispatchLock = Any()
     private val state = FrozenSensorState()
 
     @Volatile
@@ -99,7 +100,7 @@ object FrozenSensorController {
         if (hotReloading || sensorControlUnsupported || uids.isEmpty()) return
         val hasNativeExternal = hasNativeExternalInterface()
         for (uid in uids) {
-            if (!AppUidUtils.isManagedAppUid(uid) || SystemState.isSystemAppUid(uid)) continue
+            if (!AppUidUtils.isManagedAppUid(uid)) continue
             val shouldLink = FrozenSensorState.shouldLinkSensorFreeze(
                 hasNativeGreezeExternalInterface = hasNativeExternal,
                 fromXMilletBridge = fromXMilletBridge,
@@ -112,9 +113,14 @@ object FrozenSensorController {
             val gen = state.onFreezeQueued(uid) ?: continue
             BackgroundMemoryExecutor.post(SENSOR_TOKEN) {
                 if (hotReloading || sensorControlUnsupported) return@post
+                if (SystemState.isSystemAppUid(uid)) return@post
                 val stillFrozen = SystemState.isUidFrozen(uid)
-                if (!state.shouldApplyStop(uid, gen, stillFrozen)) return@post
-                if (!dispatchSensorsControl(uid, allow = false)) {
+                val dispatched = synchronized(dispatchLock) {
+                    if (hotReloading || sensorControlUnsupported) return@post
+                    if (!state.shouldApplyStop(uid, gen, stillFrozen)) return@post
+                    dispatchSensorsControl(uid, allow = false)
+                }
+                if (!dispatched) {
                     state.onStopDispatchFailed(uid)
                 } else if (PrefReader.systemPrefs.isLog) {
                     Logger.info("传感器冻结联动已暂停: uid=$uid reason=$reason")
@@ -155,9 +161,18 @@ object FrozenSensorController {
 
     fun onProcessRemoved(uid: Int) {
         if (hotReloading || !AppUidUtils.isManagedAppUid(uid)) return
-        if (!SystemState.isUidFrozen(uid)) {
-            onUidThawed(uid)
-            state.clearUidSensors(uid)
+        if (!state.isStopped(uid) && state.activeSensorCount(uid) == 0) return
+        BackgroundMemoryExecutor.post(SENSOR_TOKEN) {
+            if (hotReloading) return@post
+            if (!SystemState.isUidFrozen(uid)) {
+                val shouldResume = state.onThaw(uid) && state.consumeStoppedForResume(uid)
+                if (shouldResume) {
+                    synchronized(dispatchLock) {
+                        dispatchSensorsControl(uid, allow = true)
+                    }
+                }
+                state.clearUidSensors(uid)
+            }
         }
     }
 
@@ -166,12 +181,14 @@ object FrozenSensorController {
     fun activeSensorCount(uid: Int): Int = state.activeSensorCount(uid)
 
     fun onHotReloading() {
-        hotReloading = true
-        try {
-            BackgroundMemoryExecutor.removeCallbacksAndMessages(SENSOR_TOKEN)
-        } catch (_: Throwable) {
+        val toResume = synchronized(dispatchLock) {
+            hotReloading = true
+            try {
+                BackgroundMemoryExecutor.removeCallbacksAndMessages(SENSOR_TOKEN)
+            } catch (_: Throwable) {
+            }
+            state.drainAllStoppedForCleanup()
         }
-        val toResume = state.drainAllStoppedForCleanup()
         for (uid in toResume) {
             try { dispatchSensorsControl(uid, allow = true) } catch (_: Throwable) {}
         }

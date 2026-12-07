@@ -76,5 +76,8 @@ internal object BackgroundMemoryExecutor {
         }
         try { existingHandler?.removeCallbacksAndMessages(null) } catch (_: Throwable) {}
         try { toQuit?.quitSafely() } catch (_: Throwable) {}
+        if (toQuit != null && toQuit !== Thread.currentThread()) {
+            try { toQuit.join(250L) } catch (_: Throwable) {}
+        }
     }
 }

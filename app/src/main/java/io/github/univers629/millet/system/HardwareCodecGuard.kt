@@ -3,6 +3,10 @@ package io.github.univers629.millet.system
 import android.os.Binder
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.HardwareCodecPolicy
 import io.github.univers629.millet.core.HookMode
@@ -14,6 +18,7 @@ import java.io.FileInputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Event-driven active hardware video codec tracker and low-latency decoder freeze guard.
@@ -31,13 +36,26 @@ object HardwareCodecGuard {
 
     private const val CLASS_BATTERY_STATS_SERVICE = "com.android.server.am.BatteryStatsService"
     private const val PROBE_DEBOUNCE_MS = 150L
-    private const val DUMP_JOIN_TIMEOUT_MS = 400L
+    private const val DUMP_READ_TIMEOUT_MS = 600L
+    private const val DUMP_JOIN_TIMEOUT_MS = 250L
+    private const val HOT_RELOAD_JOIN_TIMEOUT_MS = 200L
     private const val MAX_DUMP_BYTES = 256 * 1024
 
     private val PROBE_TOKEN = Any()
     private val binderLock = Any()
+    private val snapshotLock = Any()
+    private val dumpLifecycleLock = Any()
     private val dumpInFlight = AtomicBoolean(false)
     private val activeVideoCounts = ConcurrentHashMap<Int, AtomicInteger>()
+
+    @Volatile
+    private var activeDumpThread: Thread? = null
+
+    @Volatile
+    private var activeReadEnd: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var activeWriteEnd: ParcelFileDescriptor? = null
 
     @Volatile
     private var snapshotByUid: Map<Int, HardwareCodecPolicy.UidCodecSnapshot> = emptyMap()
@@ -136,8 +154,24 @@ object HardwareCodecGuard {
             BackgroundMemoryExecutor.removeCallbacksAndMessages(PROBE_TOKEN)
         } catch (_: Throwable) {
         }
+        val threadToJoin: Thread?
+        val readToClose: ParcelFileDescriptor?
+        val writeToClose: ParcelFileDescriptor?
+        synchronized(dumpLifecycleLock) {
+            threadToJoin = activeDumpThread
+            readToClose = activeReadEnd
+            writeToClose = activeWriteEnd
+        }
+        try { readToClose?.close() } catch (_: Throwable) {}
+        try { writeToClose?.close() } catch (_: Throwable) {}
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            try { threadToJoin.interrupt() } catch (_: Throwable) {}
+            try { threadToJoin.join(HOT_RELOAD_JOIN_TIMEOUT_MS) } catch (_: Throwable) {}
+        }
         activeVideoCounts.clear()
-        snapshotByUid = emptyMap()
+        synchronized(snapshotLock) {
+            snapshotByUid = emptyMap()
+        }
         synchronized(binderLock) {
             resourceManagerBinder = null
         }
@@ -157,9 +191,11 @@ object HardwareCodecGuard {
         val remaining = counter?.decrementAndGet() ?: 0
         if (remaining <= 0) {
             activeVideoCounts.remove(uid)
-            val current = snapshotByUid
-            if (current.containsKey(uid)) {
-                snapshotByUid = current - uid
+            synchronized(snapshotLock) {
+                val current = snapshotByUid
+                if (current.containsKey(uid)) {
+                    snapshotByUid = current - uid
+                }
             }
         }
         if (activeVideoCounts.isNotEmpty() || snapshotByUid.isNotEmpty()) {
@@ -182,8 +218,12 @@ object HardwareCodecGuard {
         val parsed = HardwareCodecPolicy.parseResourceManagerDump(raw) { pid ->
             SystemState.readUidFromProcStatus(pid)
         }
-        val previous = snapshotByUid
-        snapshotByUid = parsed
+        val previous = synchronized(snapshotLock) {
+            if (hotReloading) return null
+            val prev = snapshotByUid
+            snapshotByUid = parsed
+            prev
+        }
         if (PrefReader.systemPrefs.isLog) {
             for ((uid, snap) in parsed) {
                 if (snap.hasLowLatencyCodec && previous[uid]?.lowLatencyCodecs != snap.lowLatencyCodecs) {
@@ -211,23 +251,28 @@ object HardwareCodecGuard {
     }
 
     private fun dumpMediaResourceManager(): String? {
-        if (resourceManagerDumpUnsupported || !dumpInFlight.compareAndSet(false, true)) return null
+        if (hotReloading || resourceManagerDumpUnsupported || !dumpInFlight.compareAndSet(false, true)) return null
+        if (hotReloading) {
+            dumpInFlight.set(false)
+            return null
+        }
         var readEnd: ParcelFileDescriptor? = null
         var writeEnd: ParcelFileDescriptor? = null
+        var dumper: Thread? = null
         return try {
             val binder = resolveResourceManagerBinder() ?: return null
             val pipe = ParcelFileDescriptor.createPipe()
             readEnd = pipe[0]
             writeEnd = pipe[1]
             val writerFd = writeEnd
-            var dumpError: Throwable? = null
-            val dumper = Thread(
+            val dumpError = AtomicReference<Throwable?>(null)
+            val worker = Thread(
                 {
                     val token = Binder.clearCallingIdentity()
                     try {
                         binder.dump(writerFd.fileDescriptor, emptyArray())
                     } catch (t: Throwable) {
-                        dumpError = t
+                        dumpError.set(t)
                     } finally {
                         Binder.restoreCallingIdentity(token)
                         try { writerFd.close() } catch (_: Throwable) {}
@@ -236,24 +281,64 @@ object HardwareCodecGuard {
                 "XMillet-CodecDump",
             ).apply {
                 isDaemon = true
-                start()
             }
+            synchronized(dumpLifecycleLock) {
+                if (hotReloading) return null
+                activeDumpThread = worker
+                activeReadEnd = readEnd
+                activeWriteEnd = writeEnd
+            }
+            dumper = worker
+            worker.start()
 
             val output = ByteArrayOutputStream(8192)
+            val pollFds = arrayOf(
+                StructPollfd().apply {
+                    fd = readEnd.fileDescriptor
+                    events = OsConstants.POLLIN.toShort()
+                }
+            )
+            val deadlineMs = SystemClock.elapsedRealtime() + DUMP_READ_TIMEOUT_MS
+            var timedOut = false
             FileInputStream(readEnd.fileDescriptor).use { input ->
                 val buffer = ByteArray(4096)
                 var total = 0
-                while (total < MAX_DUMP_BYTES) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    val toWrite = minOf(read, MAX_DUMP_BYTES - total)
-                    output.write(buffer, 0, toWrite)
-                    total += toWrite
+                while (total < MAX_DUMP_BYTES && !hotReloading) {
+                    val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).toInt()
+                    if (remainingMs <= 0) {
+                        timedOut = true
+                        break
+                    }
+                    pollFds[0].revents = 0
+                    val ready = Os.poll(pollFds, remainingMs)
+                    if (ready == 0) {
+                        timedOut = true
+                        break
+                    }
+                    val revents = pollFds[0].revents.toInt()
+                    if ((revents and OsConstants.POLLIN) != 0) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        val toWrite = minOf(read, MAX_DUMP_BYTES - total)
+                        output.write(buffer, 0, toWrite)
+                        total += toWrite
+                    } else if ((revents and (OsConstants.POLLHUP or OsConstants.POLLERR or OsConstants.POLLNVAL)) != 0) {
+                        break
+                    }
                 }
             }
-            dumper.join(DUMP_JOIN_TIMEOUT_MS)
+            // Close readEnd before joining dumper so truncated or timed-out dumps trigger EPIPE immediately.
+            try { readEnd.close() } catch (_: Throwable) {}
+            readEnd = null
+            if (timedOut || hotReloading) {
+                try { writeEnd.close() } catch (_: Throwable) {}
+                writeEnd = null
+                try { worker.interrupt() } catch (_: Throwable) {}
+            }
+            worker.join(DUMP_JOIN_TIMEOUT_MS)
+            if (timedOut || hotReloading) return null
 
-            val err = dumpError
+            val err = dumpError.get()
             if (err != null) {
                 val cause = err.cause ?: err
                 if (cause is SecurityException || cause is UnsupportedOperationException) {
@@ -269,6 +354,13 @@ object HardwareCodecGuard {
             }
             null
         } finally {
+            synchronized(dumpLifecycleLock) {
+                if (activeDumpThread === dumper) {
+                    activeDumpThread = null
+                }
+                activeReadEnd = null
+                activeWriteEnd = null
+            }
             try { readEnd?.close() } catch (_: Throwable) {}
             try { writeEnd?.close() } catch (_: Throwable) {}
             dumpInFlight.set(false)

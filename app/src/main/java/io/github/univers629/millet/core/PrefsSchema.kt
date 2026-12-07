@@ -51,7 +51,12 @@ object PrefsSchema {
             PrefsKeys.DOWNLOAD_PROTECT_SET to raw.downloadProtectSet,
         )
         val (cleanSets, setsModified) = PolicyRules.sanitizePolicySets(rawSets)
+        val cleanWhiteSet = cleanSets.getValue(PrefsKeys.WHITE_APP_SET)
         val cleanOomProtect = OomRetentionPolicy.sanitizeEntries(raw.oomProtectSet)
+            .filterTo(LinkedHashSet()) { entry ->
+                val target = OomRetentionPolicy.parseEntry(entry)?.first
+                target != null && target !in cleanWhiteSet
+            }
         val oomModified = cleanOomProtect != raw.oomProtectSet
         val cleanLogType = normalizeLogType(raw.logType)
         val cleanLogLevel = normalizeLogLevel(raw.logLevel)

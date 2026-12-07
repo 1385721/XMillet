@@ -183,6 +183,18 @@ class FreezeDiagnosticsAndHotReloadTest {
         assertTrue(title.contains("云墓碑白名单"))
         assertEquals(DiagnosisSeverity.BLOCKER, severity)
 
+        for (code in listOf(
+            "VIBRATOR_APP",
+            "VALID_APP",
+            "CONTROLLER_APP",
+            "ZYGOTE_APP",
+            "INSTRUMENTATION_APP",
+            "APP_FUNCTION",
+        )) {
+            val (translated, _, _) = AppFreezeDiagnosisCodec.translateOfficialReason(code)
+            assertFalse("Expected dedicated translation for $code", translated.startsWith("官方拒冻码："))
+        }
+
         val original = AppFreezeDiagnosisReport(
             uid = 10234,
             packageName = "com.tencent.mm",

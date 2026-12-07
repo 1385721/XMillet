@@ -247,9 +247,9 @@ class ModernHookEntry : XposedModule() {
             // 1. 注册 system_server 侧跨进程 Binder 服务端实例
             SystemBinderService.registerToChannel(MilletIpcContract.BINDER_KEY_SYSTEM)
 
-            // 2. 初始化并加载 system_server 侧配置快照，轮转本地日志文件并恢复墓碑统计
+            // 2. 初始化并加载 system_server 侧配置快照，冷启动轮转本地日志文件并恢复墓碑统计
             PrefReader.initSystemPrefs(this)
-            Logger.initSystemLogRotation()
+            Logger.initSystemLogRotation(rotateExisting = scene != "热重载")
             FreezeStatsRecorder.init()
 
             // 3. 输出装配启动标志日志
@@ -261,7 +261,9 @@ class ModernHookEntry : XposedModule() {
 
             // 5. 热重载会摘掉广播接收器，重装后立刻补回来，避免亮灭屏、充电与卸载清理事件断链，并触发旧键迁移
             SystemState.systemContext?.let { ctx ->
+                val activePrefs = PrefReader.systemPrefs
                 try { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) } catch (_: Throwable) {}
+                try { BroadcastAndDozeHooks.updateBatteryObservation(activePrefs.isLog || activePrefs.batteryChangeObserve) } catch (_: Throwable) {}
                 try { FreezeStatsRecorder.registerScreenReceiver(ctx) } catch (_: Throwable) {}
                 try { ModuleCleanupManager.registerUninstallReceiver(ctx) } catch (_: Throwable) {}
                 try { ModuleCleanupManager.scheduleLegacyMigration(ctx) } catch (_: Throwable) {}

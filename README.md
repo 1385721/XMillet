@@ -120,4 +120,15 @@
 
 ---
 
+## 项目动态
+
+<p align="center">
+  <a href="https://www.star-history.com/#univers629/XMillet&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=univers629/XMillet&amp;type=Date&amp;theme=dark">
+      <img src="https://api.star-history.com/svg?repos=univers629/XMillet&amp;type=Date" width="760" alt="XMillet GitHub 星标增长趋势">
+    </picture>
+  </a>
+</p>
+
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

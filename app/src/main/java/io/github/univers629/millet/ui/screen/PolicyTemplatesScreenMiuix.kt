@@ -29,12 +29,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -56,8 +59,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -86,6 +92,7 @@ import io.github.univers629.millet.core.PolicyTemplateCodec
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.FlatSquircleRowCard
+import io.github.univers629.millet.ui.component.ListLoadingIndicator
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.component.StatusTagMiuix
@@ -96,11 +103,12 @@ import io.github.univers629.millet.ui.component.rememberTransitionSettledListRea
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.BlurredBar
-import io.github.univers629.millet.ui.util.PolicyMembershipSnapshot
 import io.github.univers629.millet.ui.util.PolicyTemplateApplier
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.vm.PolicyPickerUiState
 import io.github.univers629.millet.ui.vm.PolicyTemplateDetailViewModel
 import io.github.univers629.millet.ui.vm.PolicyTemplatesViewModel
+import io.github.univers629.millet.ui.vm.TemplatePickerCandidate
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -316,20 +324,6 @@ internal fun PolicyAppRowCard(
         insideMargin = cardMargin,
     ) {
         rowContent()
-    }
-}
-
-private fun policyStateLabel(
-    flags: Set<PolicyFlag>,
-    oomLevel: OomProtectLevel,
-    templates: List<PolicyTemplate>,
-): String {
-    if (flags.isEmpty()) return if (oomLevel == OomProtectLevel.OFF) "未配置" else "仅后台留存（${oomLevel.shortLabel}）"
-    val matched = templates.firstOrNull { it.matches(flags, oomLevel) }
-    return if (matched != null) {
-        "当前：${matched.name}"
-    } else {
-        "当前：自定义组合（${PolicyFlag.describe(flags, oomLevel.takeIf { it != OomProtectLevel.OFF })}）"
     }
 }
 
@@ -568,15 +562,18 @@ fun PolicyTemplateDetailRoute(
         )
     }
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val pickerUiState by vm.pickerUiState.collectAsStateWithLifecycle()
 
     PolicyTemplateDetailContent(
         template = uiState.template,
         allTemplates = uiState.allTemplates,
-        apps = uiState.apps,
-        snapshot = uiState.snapshot,
         users = uiState.users,
+        pickerUiState = pickerUiState,
         onBack = onBack,
         onOpenAppProfile = onOpenAppProfile,
+        onSetPickerOpen = vm::setPickerOpen,
+        onPickerQueryChange = vm::setPickerQuery,
+        onTogglePickerIncludeSystem = vm::togglePickerIncludeSystem,
         onApplyFlags = { targets, flags, oomLevel -> vm.applyTemplate(context, targets, flags, oomLevel) },
         onSaveTemplate = vm::saveCustomTemplate,
         onDeleteTemplate = vm::deleteCustomTemplate,
@@ -587,11 +584,13 @@ fun PolicyTemplateDetailRoute(
 private fun PolicyTemplateDetailContent(
     template: PolicyTemplate?,
     allTemplates: List<PolicyTemplate>,
-    apps: List<InstalledAppUiModel>,
-    snapshot: PolicyMembershipSnapshot,
     users: List<InstalledAppUiModel>,
+    pickerUiState: PolicyPickerUiState,
     onBack: () -> Unit,
     onOpenAppProfile: (InstalledAppUiModel) -> Unit,
+    onSetPickerOpen: (Boolean) -> Unit,
+    onPickerQueryChange: (String) -> Unit,
+    onTogglePickerIncludeSystem: () -> Unit,
     onApplyFlags: (List<InstalledAppUiModel>, Set<PolicyFlag>, OomProtectLevel?) -> PolicyTemplateApplier.Result,
     onSaveTemplate: (name: String, flags: Set<PolicyFlag>, oomLevel: OomProtectLevel?) -> PolicyTemplate?,
     onDeleteTemplate: () -> Unit,
@@ -625,6 +624,17 @@ private fun PolicyTemplateDetailContent(
     var pendingResync by remember { mutableStateOf<Triple<List<InstalledAppUiModel>, Set<PolicyFlag>, OomProtectLevel?>?>(null) }
     val usersReady = rememberTransitionSettledListReady()
     val usersAlpha = rememberListRevealAlpha(usersReady)
+    val closeIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Close1)
+
+    fun openPicker() {
+        onSetPickerOpen(true)
+        showPicker = true
+    }
+
+    fun closePicker() {
+        showPicker = false
+        onSetPickerOpen(false)
+    }
 
     fun applyTo(
         targets: List<InstalledAppUiModel>,
@@ -846,7 +856,7 @@ private fun PolicyTemplateDetailContent(
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    onClick = { showPicker = true },
+                    onClick = ::openPicker,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColorsPrimary()
                 ) {
@@ -864,14 +874,16 @@ private fun PolicyTemplateDetailContent(
             SmallTitle(text = "正在使用 (${users.size})")
         }
         if (!usersReady) {
-            // 转场期间暂不渲染下方应用行，落定后整批淡入。
+            item(key = "users_loading", contentType = "loading") {
+                ListLoadingIndicator(label = null)
+            }
         } else if (users.isEmpty()) {
             item(key = "users_empty") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
-                    onClick = { showPicker = true },
+                    onClick = ::openPicker,
                     showIndication = true
                 ) {
                     BasicComponent(
@@ -897,7 +909,7 @@ private fun PolicyTemplateDetailContent(
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
+                                painter = closeIconPainter,
                                 contentDescription = "移除策略",
                                 tint = colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.size(18.dp)
@@ -912,12 +924,12 @@ private fun PolicyTemplateDetailContent(
     PolicyAppPickerSheet(
         show = showPicker,
         template = template,
-        apps = apps,
-        snapshot = snapshot,
-        templates = allTemplates,
-        onDismiss = { showPicker = false },
+        pickerUiState = pickerUiState,
+        onQueryChange = onPickerQueryChange,
+        onToggleIncludeSystem = onTogglePickerIncludeSystem,
+        onDismiss = ::closePicker,
         onConfirm = { selected ->
-            showPicker = false
+            closePicker()
             applyTo(selected, template.flags, template.oomLevel) { "已将「${template.name}」套用到 $it 个应用" }
         }
     )
@@ -1065,8 +1077,6 @@ private fun PolicyTemplateEditorSheetMounted(
         flags.isEmpty() -> "至少开启一项策略"
         else -> null
     }
-    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-        WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
     val scrollState = rememberScrollState()
     LaunchedEffect(show) {
         if (show) scrollState.scrollTo(0)
@@ -1078,6 +1088,7 @@ private fun PolicyTemplateEditorSheetMounted(
         backdrop = backdrop,
         show = show,
         title = if (initial == null) "新建自定义模板" else "编辑模板",
+        defaultWindowInsetsPadding = false,
         insideMargin = DpSize(16.dp, 0.dp),
         progressiveBlur = progressiveBlur,
         scrollOffset = { scrollState.value.toFloat() },
@@ -1088,7 +1099,13 @@ private fun PolicyTemplateEditorSheetMounted(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = navBottomPadding + 16.dp)
+                .windowInsetsPadding(
+                    WindowInsets.ime
+                        .union(WindowInsets.navigationBars)
+                        .union(WindowInsets.captionBar)
+                        .only(WindowInsetsSides.Bottom)
+                )
+                .padding(bottom = 16.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1278,9 +1295,9 @@ private fun TemplateNameField(
 private fun PolicyAppPickerSheet(
     show: Boolean,
     template: PolicyTemplate,
-    apps: List<InstalledAppUiModel>,
-    snapshot: PolicyMembershipSnapshot,
-    templates: List<PolicyTemplate>,
+    pickerUiState: PolicyPickerUiState,
+    onQueryChange: (String) -> Unit,
+    onToggleIncludeSystem: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (List<InstalledAppUiModel>) -> Unit,
 ) {
@@ -1288,9 +1305,9 @@ private fun PolicyAppPickerSheet(
         PolicyAppPickerSheetMounted(
             show = show,
             template = template,
-            apps = apps,
-            snapshot = snapshot,
-            templates = templates,
+            pickerUiState = pickerUiState,
+            onQueryChange = onQueryChange,
+            onToggleIncludeSystem = onToggleIncludeSystem,
             onDismiss = onDismiss,
             onDismissFinished = onDismissFinished,
             onConfirm = onConfirm,
@@ -1302,75 +1319,58 @@ private fun PolicyAppPickerSheet(
 private fun PolicyAppPickerSheetMounted(
     show: Boolean,
     template: PolicyTemplate,
-    apps: List<InstalledAppUiModel>,
-    snapshot: PolicyMembershipSnapshot,
-    templates: List<PolicyTemplate>,
+    pickerUiState: PolicyPickerUiState,
+    onQueryChange: (String) -> Unit,
+    onToggleIncludeSystem: () -> Unit,
     onDismiss: () -> Unit,
     onDismissFinished: () -> Unit,
     onConfirm: (List<InstalledAppUiModel>) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    var includeSystem by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sheetListReady by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     LaunchedEffect(show) {
         if (show) {
-            query = ""
             selected = emptySet()
+            sheetListReady = false
+            // 留出弹窗滑入首帧后再挂载候选列表；不可在此处调用 listState.scrollToItem(0)，
+            // 否则 LazyColumn 尚未挂载会导致挂起死锁，列表永远停在加载指示器。
+            withFrameNanos { }
+            sheetListReady = true
         }
     }
 
-    // 全部可套用对象（不含已处于该组合的应用）；按搜索词切换时不丢失此前勾选项。
-    val allEligible = remember(apps, snapshot, template) {
-        apps.asSequence()
-            .filter { PolicyTemplateApplier.isTargetable(it) }
-            .map { Triple(it, snapshot.flagsOf(it), snapshot.oomLevelOf(it)) }
-            .filter { (_, flags, oom) -> !template.matches(flags, oom) }
-            .sortedWith(
-                compareByDescending<Triple<InstalledAppUiModel, Set<PolicyFlag>, OomProtectLevel>> {
-                    it.second.isNotEmpty()
-                }
-                    .thenBy { it.first.appName.lowercase() }
-                    .thenBy { it.first.isDualApp }
-            )
-            .toList()
-    }
-    // 当前列表可见候选：系统应用默认隐藏，但已有配置的始终可见。
-    val candidates = remember(allEligible, query, includeSystem) {
-        val q = query.trim().lowercase()
-        allEligible.filter { (app, flags, _) ->
-            (includeSystem || !app.isSystem || flags.isNotEmpty()) &&
-                (q.isEmpty() ||
-                    app.appName.lowercase().contains(q) ||
-                    app.packageName.lowercase().contains(q))
-        }
-    }
-    val keyOf: (InstalledAppUiModel) -> String = { "${it.packageName}:${it.uid}" }
-    val chosenApps = remember(allEligible, selected) {
-        allEligible.map { it.first }.filter { keyOf(it) in selected }
-    }
+    val candidates = pickerUiState.candidates
+    val query = pickerUiState.query
+    val includeSystem = pickerUiState.includeSystem
+    val isPickerBusy = !sheetListReady || pickerUiState.isLoading
+    val selectedCount = selected.size
+    val okIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Ok)
     val listMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.5f).dp
-    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-        WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
-    val listState = rememberLazyListState()
-    LaunchedEffect(show) {
-        if (show) listState.scrollToItem(0)
-    }
     val backdrop = PopupBackdropHolder.current
     val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
+    // 保持 scrollOffset lambda 引用稳定并在内部读取 Compose State，
+    // 避免重组时反复取消重建 GlassBottomSheet 内部的滚动监听协程或捕获旧状态。
+    val hasScrollableListState = rememberUpdatedState(!isPickerBusy && candidates.isNotEmpty())
+    val sheetScrollOffset = remember(listState, hasScrollableListState) {
+        { if (hasScrollableListState.value) listState.sheetScrollOffsetPx() else 0f }
+    }
 
     GlassBottomSheet(
         backdrop = backdrop,
         show = show,
         title = "套用「${template.name}」",
+        // IME 与导航栏内边距放在弹窗内容内部，确保键盘顶起动画期间毛玻璃底板始终延展到底边无漏空。
+        defaultWindowInsetsPadding = false,
         insideMargin = DpSize(16.dp, 0.dp),
         progressiveBlur = progressiveBlur,
-        scrollOffset = { if (candidates.isEmpty()) 0f else listState.sheetScrollOffsetPx() },
+        scrollOffset = sheetScrollOffset,
         headerBottomContent = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 MiuixCapsuleSearchBar(
                     query = query,
-                    onQueryChange = { query = it },
-                    placeholder = "搜索应用名称或包名..."
+                    onQueryChange = onQueryChange,
+                    placeholder = "搜索应用名称、包名或 UID..."
                 )
                 Row(
                     modifier = Modifier
@@ -1382,13 +1382,13 @@ private fun PolicyAppPickerSheetMounted(
                     PickerChip(
                         text = "含系统应用",
                         selected = includeSystem,
-                        onClick = { includeSystem = !includeSystem }
+                        onClick = onToggleIncludeSystem
                     )
                     Spacer(Modifier.weight(1f))
                     PickerChip(
                         text = "全选结果",
                         selected = false,
-                        onClick = { selected = selected + candidates.map { keyOf(it.first) } }
+                        onClick = { selected = selected + candidates.map { it.key } }
                     )
                     PickerChip(
                         text = "清空",
@@ -1405,11 +1405,37 @@ private fun PolicyAppPickerSheetMounted(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = navBottomPadding + 16.dp)
+                .windowInsetsPadding(
+                    WindowInsets.ime
+                        .union(WindowInsets.navigationBars)
+                        .union(WindowInsets.captionBar)
+                        .only(WindowInsetsSides.Bottom)
+                )
+                .padding(bottom = 16.dp)
         ) {
-            if (candidates.isEmpty()) {
+            if (isPickerBusy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 160.dp, max = listMaxHeight)
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ListLoadingIndicator(
+                        modifier = Modifier.padding(vertical = 0.dp),
+                        label = "正在加载可选应用…",
+                    )
+                }
+            } else if (candidates.isEmpty()) {
+                val emptyText = when {
+                    query.isBlank() -> "没有可套用的应用"
+                    pickerUiState.alreadyUsingMatchCount > 0 ->
+                        "匹配到的 ${pickerUiState.alreadyUsingMatchCount} 个应用已在使用「${template.name}」"
+                    else -> "没有匹配的应用"
+                }
                 Text(
-                    text = if (query.isBlank()) "没有可套用的应用" else "没有匹配的应用",
+                    text = emptyText,
                     fontSize = 14.sp,
                     color = colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier
@@ -1422,76 +1448,102 @@ private fun PolicyAppPickerSheetMounted(
                     contentPadding = innerPadding,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .heightIn(max = listMaxHeight + innerPadding.calculateTopPadding())
                 ) {
-                    items(candidates, key = { "pick:${keyOf(it.first)}" }) { (app, flags, oom) ->
-                        val key = keyOf(app)
+                    items(
+                        items = candidates,
+                        key = { "pick:${it.key}" },
+                        contentType = { "picker_app" },
+                    ) { candidate ->
+                        val key = candidate.key
                         val checked = key in selected
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { selected = if (checked) selected - key else selected + key }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SelectionIndicator(checked = checked)
-                            AppIconImage(
-                                iconSource = app.iconSource,
-                                label = app.appName,
-                                modifier = Modifier
-                                    .padding(start = 12.dp, end = 12.dp)
-                                    .size(38.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
-                                    fontWeight = FontWeight(550),
-                                    color = colorScheme.onSurface,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = policyStateLabel(flags, oom, templates),
-                                    fontSize = 12.sp,
-                                    color = if (flags.isEmpty() && oom == OomProtectLevel.OFF) {
-                                        colorScheme.onSurfaceVariantSummary
-                                    } else {
-                                        colorScheme.primary
-                                    },
-                                    maxLines = 1
-                                )
-                            }
-                        }
+                        PickerAppRow(
+                            candidate = candidate,
+                            checked = checked,
+                            okIconPainter = okIconPainter,
+                            onToggle = { selected = if (checked) selected - key else selected + key },
+                        )
                     }
                 }
             }
-            Text(
-                text = if (template.oomLevel != null) {
-                    "所选应用现有的 8 项策略与后台留存优先级会被替换为「${template.name}」的组合。"
-                } else {
-                    "所选应用现有的 8 项策略会被替换为「${template.name}」的组合（原有后台留存优先级保持不变）。"
-                },
-                fontSize = 12.sp,
-                color = colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-            )
+            Spacer(Modifier.height(12.dp))
             Button(
                 onClick = {
-                    onConfirm(chosenApps)
+                    val chosen = selected.mapNotNull { pickerUiState.eligibleByKey[it] }
+                    onConfirm(chosen)
                     dismissState?.invoke()
                 },
-                enabled = chosenApps.isNotEmpty(),
+                enabled = selectedCount > 0,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp),
                 colors = ButtonDefaults.buttonColorsPrimary()
             ) {
                 Text(
-                    text = if (chosenApps.isNotEmpty()) "套用到 ${chosenApps.size} 个应用" else "请选择应用",
+                    text = if (selectedCount > 0) "套用到 $selectedCount 个应用" else "请选择应用",
                     color = colorScheme.onPrimary,
                     fontWeight = FontWeight.SemiBold
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PickerAppRow(
+    candidate: TemplatePickerCandidate,
+    checked: Boolean,
+    okIconPainter: Painter,
+    onToggle: () -> Unit,
+) {
+    val app = candidate.app
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SelectionIndicator(checked = checked, okIconPainter = okIconPainter)
+        AppIconImage(
+            iconSource = app.iconSource,
+            label = app.appName,
+            modifier = Modifier
+                .padding(start = 12.dp, end = 12.dp)
+                .size(38.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (app.isDualApp) "${app.appName}（双开）" else app.appName,
+                    fontWeight = FontWeight(550),
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (app.isSystem) {
+                    StatusTagMiuix(
+                        label = "SYSTEM",
+                        backgroundColor = colorScheme.secondaryContainer,
+                        contentColor = colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+            Text(
+                text = candidate.stateLabel,
+                fontSize = 12.sp,
+                color = if (!candidate.isConfigured) {
+                    colorScheme.onSurfaceVariantSummary
+                } else {
+                    colorScheme.primary
+                },
+                maxLines = 1
+            )
         }
     }
 }
@@ -1520,7 +1572,10 @@ internal fun PickerChip(
 
 /** 自绘勾选指示器：不依赖 Miuix `Checkbox` 的签名（不同版本差异较大）。 */
 @Composable
-private fun SelectionIndicator(checked: Boolean) {
+private fun SelectionIndicator(
+    checked: Boolean,
+    okIconPainter: Painter,
+) {
     Box(
         modifier = Modifier
             .size(22.dp)
@@ -1533,7 +1588,7 @@ private fun SelectionIndicator(checked: Boolean) {
     ) {
         if (checked) {
             Icon(
-                painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
+                painter = okIconPainter,
                 contentDescription = null,
                 tint = colorScheme.onPrimary,
                 modifier = Modifier.size(14.dp)

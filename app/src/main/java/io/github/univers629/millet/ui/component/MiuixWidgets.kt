@@ -54,6 +54,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.DropdownColors
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -151,6 +152,32 @@ fun rememberListRevealAlpha(ready: Boolean): State<Float> = animateFloatAsState(
     animationSpec = tween(durationMillis = 120),
     label = "ListRevealAlpha",
 )
+
+/**
+ * 列表首次加载或页面转场期间展示的轻量级居中绕圈指示器。
+ */
+@Composable
+fun ListLoadingIndicator(
+    modifier: Modifier = Modifier,
+    label: String? = "正在加载列表…",
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        InfiniteProgressIndicator(color = colorScheme.primary)
+        if (!label.isNullOrEmpty()) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariantSummary,
+            )
+        }
+    }
+}
 
 @Composable
 fun StatusTagMiuix(

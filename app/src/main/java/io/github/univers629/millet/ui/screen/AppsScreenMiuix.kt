@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.FlatSquircleRowCard
+import io.github.univers629.millet.ui.component.ListLoadingIndicator
 import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.rememberListRevealAlpha
@@ -56,6 +57,7 @@ import io.github.univers629.millet.ui.component.rememberTransitionSettledListRea
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.theme.isInDarkTheme
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.AppsUiState
@@ -188,7 +190,10 @@ fun AppsRoute(
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
     AppsContent(
-        uiState = uiState.copy(isRefreshing = uiState.isRefreshing && isCurrentPage),
+        uiState = uiState.copy(
+            isRefreshing = uiState.isRefreshing && isCurrentPage,
+            isInitialLoading = uiState.isInitialLoading && isCurrentPage,
+        ),
         bottomInnerPadding = bottomInnerPadding,
         onSearchQueryChange = vm::setSearchQuery,
         onSelectedCategoryIndexChange = vm::setSelectedCategoryIndex,
@@ -357,8 +362,12 @@ fun AppsContent(
                         }
                     }
 
-                    if (!listReady) {
-                        // 转场期间保持空白列表区，滑移停稳后一次性以最终高度淡入，避免骨架与真实卡片高度差引起的波动。
+                    if (!listReady || uiState.isInitialLoading) {
+                        item(key = "apps_loading", contentType = "loading") {
+                            ListLoadingIndicator(
+                                label = if (uiState.isInitialLoading) "正在加载应用列表…" else null,
+                            )
+                        }
                     } else if (filteredApps.isEmpty()) {
                         item(key = "empty_apps") {
                             Card(
@@ -378,7 +387,7 @@ fun AppsContent(
                         items(
                             items = filteredApps,
                             key = { "${it.packageName}:${it.uid}" },
-                            contentType = { "app_card" },
+                            contentType = { if (it.hasAnyTag) "app_card_tagged" else "app_card_plain" },
                         ) { app ->
                             AppItemCardMiuix(
                                 app = app,
@@ -406,14 +415,26 @@ internal fun MiuixCapsuleSearchBar(
     // Miuix InputField 只要 expanded == true 就会无条件 requestFocus（见 SearchBar 里的
     // LaunchedEffect(expanded)）。把 expanded 存进 rememberSaveable 且只允许置 true 时，
     // 列表把搜索栏滑出视口再滑回来会恢复成 true → 抢焦点 → 弹键盘 + bring-into-view 吸附。
-    // 这里改成普通 remember 且允许回落：只有用户主动点搜索框才展开。
+    // 同时在本地同步持有输入文本，避免异步 StateFlow 回传导致 legacy BasicTextField(String) 光标跳回第 0 格；
+    // 仅当外部主动重置 query（例如清空或重置筛选）时同步回输入框。
     var expanded by remember { mutableStateOf(false) }
+    var localQuery by remember { mutableStateOf(query) }
+    var lastObservedQuery by remember { mutableStateOf(query) }
+    if (query != lastObservedQuery) {
+        lastObservedQuery = query
+        if (query.isEmpty() && localQuery.isNotEmpty()) {
+            localQuery = ""
+        }
+    }
     InputField(
-        query = query,
+        query = localQuery,
         onQueryChange = { value ->
             // 折叠时 Miuix 会回调 onQueryChange("") 清空文本，这种被动清空要忽略，
             // 否则列表页的查询结果会在搜索框收起后被一起清掉；用户手动删空时 expanded 仍为 true。
-            if (value.isNotEmpty() || expanded) onQueryChange(value)
+            if (value.isNotEmpty() || expanded) {
+                localQuery = value
+                onQueryChange(value)
+            }
         },
         onSearch = { },
         expanded = expanded,
@@ -428,6 +449,15 @@ internal fun MiuixCapsuleSearchBar(
 
 private val AppItemCardInsideMargin = PaddingValues(start = 12.dp, end = 14.dp, top = 10.dp, bottom = 10.dp)
 
+@Immutable
+private data class AppTagMeta(
+    val label: String,
+    val bg: Color,
+    val fg: Color,
+    val fontSizeSp: Float = 8f,
+    val border: Color? = null,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppItemCardMiuix(
@@ -436,6 +466,65 @@ private fun AppItemCardMiuix(
     alphaProvider: () -> Float = { 1f },
     onClick: () -> Unit,
 ) {
+    val isDark = isInDarkTheme()
+    val scheme = colorScheme
+    val tags = remember(app, isDark, scheme) {
+        if (!app.hasAnyTag) {
+            emptyList()
+        } else {
+            buildList(4) {
+                if (app.isDualApp) {
+                    add(AppTagMeta("双开", scheme.tertiaryContainer, scheme.onTertiaryContainer))
+                }
+                if (app.inBatteryWhiteSet) {
+                    add(AppTagMeta("电池白名单", scheme.primary, scheme.onPrimary, fontSizeSp = 9f))
+                }
+                if (app.isSystem) {
+                    add(AppTagMeta("SYSTEM", scheme.secondaryContainer, scheme.onSecondaryContainer))
+                }
+                if (app.inWhiteSet) {
+                    add(AppTagMeta("免冻白名单", scheme.primary, scheme.onPrimary, fontSizeSp = 9f))
+                }
+                if (app.inMessageSet) {
+                    add(AppTagMeta("消息应用", scheme.tertiaryContainer, scheme.onTertiaryContainer, fontSizeSp = 9f))
+                }
+                if (app.inForceFreezeSet) {
+                    add(AppTagMeta("强制冻结", scheme.error, scheme.onError, fontSizeSp = 9f))
+                }
+                if (app.inNotFreezeFgsSet) {
+                    add(AppTagMeta("FGS免冻", Color.Transparent, scheme.primary, border = scheme.primary))
+                }
+                app.oomProtectAdj?.let { adj ->
+                    add(
+                        AppTagMeta(
+                            label = io.github.univers629.millet.core.OomProtectLevel.fromAdj(adj).shortLabel,
+                            bg = Color.Transparent,
+                            fg = scheme.primary,
+                            border = scheme.primary,
+                        )
+                    )
+                }
+                if (app.inDownloadProtectSet) {
+                    add(AppTagMeta("下载防冻", Color.Transparent, scheme.primary, border = scheme.primary))
+                }
+                if (app.inBlockThawSet) {
+                    add(AppTagMeta("禁止解冻", Color.Transparent, scheme.error, border = scheme.error))
+                }
+                if (app.inForbidSyncSet) {
+                    add(AppTagMeta("禁止同步", Color.Transparent, scheme.error, border = scheme.error))
+                }
+                if (app.inCloudDozeWhite) {
+                    add(AppTagMeta("云免冻", Color.Transparent, scheme.onSurfaceVariantSummary, border = scheme.outline))
+                }
+                if (app.inCloudFrozenWhite) {
+                    add(AppTagMeta("云墓碑白", Color.Transparent, scheme.onSurfaceVariantSummary, border = scheme.outline))
+                }
+                if (app.inCloudLaunchAllow) {
+                    add(AppTagMeta("云启动放行", Color.Transparent, scheme.onSurfaceVariantSummary, border = scheme.outline))
+                }
+            }
+        }
+    }
     FlatSquircleRowCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -464,134 +553,28 @@ private fun AppItemCardMiuix(
                 Text(
                     text = app.appName,
                     fontWeight = FontWeight(550),
-                    color = colorScheme.onSurface,
+                    color = scheme.onSurface,
                     maxLines = 1
                 )
                 Text(
                     text = if (app.isDualApp) "${app.packageName} · UID: ${app.uid}" else app.packageName,
                     fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariantSummary,
+                    color = scheme.onSurfaceVariantSummary,
                     maxLines = 1
                 )
-                if (app.hasAnyTag) {
+                if (tags.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (app.isDualApp) {
+                        for (tag in tags) {
                             StatusTagMiuix(
-                                label = "双开",
-                                backgroundColor = colorScheme.tertiaryContainer,
-                                contentColor = colorScheme.onTertiaryContainer
-                            )
-                        }
-                        // 标签分两段：强调类（实心底、饱和色）在前，普通胶囊（浅底色）在后。
-                        // 电池白名单/黑名单代表系统级省电状态，排在第一位；SYSTEM 紧随其后，
-                        // 再是免冻白名单 / 消息应用 / 强制冻结；依附性的 FGS免冻、禁止解冻、
-                        // 禁止同步 与云下发名单放在第二段，避免抢视觉焦点。
-                        if (app.inBatteryWhiteSet) {
-                            StatusTagMiuix(
-                                label = "电池白名单",
-                                backgroundColor = colorScheme.primary,
-                                contentColor = colorScheme.onPrimary,
-                                fontSize = 9.sp
-                            )
-                        }
-                        if (app.isSystem) {
-                            StatusTagMiuix(
-                                label = "SYSTEM",
-                                backgroundColor = colorScheme.secondaryContainer,
-                                contentColor = colorScheme.onSecondaryContainer
-                            )
-                        }
-                        if (app.inWhiteSet) {
-                            StatusTagMiuix(
-                                label = "免冻白名单",
-                                backgroundColor = colorScheme.primary,
-                                contentColor = colorScheme.onPrimary,
-                                fontSize = 9.sp
-                            )
-                        }
-                        if (app.inMessageSet) {
-                            StatusTagMiuix(
-                                label = "消息应用",
-                                backgroundColor = colorScheme.tertiaryContainer,
-                                contentColor = colorScheme.onTertiaryContainer,
-                                fontSize = 9.sp
-                            )
-                        }
-                        if (app.inForceFreezeSet) {
-                            StatusTagMiuix(
-                                label = "强制冻结",
-                                backgroundColor = colorScheme.error,
-                                contentColor = colorScheme.onError,
-                                fontSize = 9.sp
-                            )
-                        }
-
-                        if (app.inNotFreezeFgsSet) {
-                            StatusTagMiuix(
-                                label = "FGS免冻",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.primary,
-                                borderColor = colorScheme.primary
-                            )
-                        }
-                        app.oomProtectAdj?.let { adj ->
-                            StatusTagMiuix(
-                                label = io.github.univers629.millet.core.OomProtectLevel.fromAdj(adj).shortLabel,
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.primary,
-                                borderColor = colorScheme.primary
-                            )
-                        }
-                        if (app.inDownloadProtectSet) {
-                            StatusTagMiuix(
-                                label = "下载防冻",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.primary,
-                                borderColor = colorScheme.primary
-                            )
-                        }
-                        if (app.inBlockThawSet) {
-                            StatusTagMiuix(
-                                label = "禁止解冻",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.error,
-                                borderColor = colorScheme.error
-                            )
-                        }
-                        if (app.inForbidSyncSet) {
-                            StatusTagMiuix(
-                                label = "禁止同步",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.error,
-                                borderColor = colorScheme.error
-                            )
-                        }
-                        if (app.inCloudDozeWhite) {
-                            StatusTagMiuix(
-                                label = "云免冻",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.onSurfaceVariantSummary,
-                                borderColor = colorScheme.outline
-                            )
-                        }
-                        if (app.inCloudFrozenWhite) {
-                            StatusTagMiuix(
-                                label = "云墓碑白",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.onSurfaceVariantSummary,
-                                borderColor = colorScheme.outline
-                            )
-                        }
-                        if (app.inCloudLaunchAllow) {
-                            StatusTagMiuix(
-                                label = "云启动放行",
-                                backgroundColor = Color.Transparent,
-                                contentColor = colorScheme.onSurfaceVariantSummary,
-                                borderColor = colorScheme.outline
+                                label = tag.label,
+                                backgroundColor = tag.bg,
+                                contentColor = tag.fg,
+                                fontSize = tag.fontSizeSp.sp,
+                                borderColor = tag.border,
                             )
                         }
                     }
@@ -600,7 +583,7 @@ private fun AppItemCardMiuix(
             Icon(
                 painter = nextIconPainter,
                 contentDescription = null,
-                tint = colorScheme.onSurfaceVariantActions,
+                tint = scheme.onSurfaceVariantActions,
                 modifier = Modifier.size(16.dp)
             )
         }

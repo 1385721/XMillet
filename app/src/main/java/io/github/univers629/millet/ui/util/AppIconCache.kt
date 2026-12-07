@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import io.github.univers629.millet.ui.model.AppIconSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -17,39 +19,62 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
- * 异步应用图标内存缓存池（对齐 KernelSU AppIconCache，支持高刷列表流畅滚动）。
+ * 异步应用图标内存缓存池（采用 GPU Hardware Bitmap 管线）。
  *
- * 在 IO 线程解码阶段直接烘焙圆角，渲染侧无需再挂 `Modifier.clip(RoundedCornerShape)`，
- * 消除列表同屏多图标带来的逐帧 GPU Stencil 裁剪开销。
+ * 在 IO 线程解码阶段直接烘焙圆角并上传至 `Bitmap.Config.HARDWARE`，同时缓存 `ImageBitmap` 包装对象，
+ * 消除快速滚动时的主线程/RenderThread 纹理上传尖峰与逐帧 Stencil 裁剪开销。
  */
 object AppIconCache {
 
     private const val CORNER_RADIUS_RATIO = 0.25f
 
+    private class CachedIcon(
+        val bitmap: Bitmap,
+        val imageBitmap: ImageBitmap,
+    )
+
     private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
     private val cacheSizeKb = (maxMemoryKb / 8).coerceAtLeast(4096)
     private val loadSemaphore = Semaphore(4)
 
-    private val lruCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return (value.allocationByteCount / 1024).coerceAtLeast(1)
+    private val lruCache = object : LruCache<String, CachedIcon>(cacheSizeKb) {
+        override fun sizeOf(key: String, value: CachedIcon): Int {
+            return (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
         }
     }
 
-    private fun buildKey(pkg: String, uid: Int, sizePx: Int): String = "$pkg:$uid:$sizePx"
+    private fun buildKey(pkg: String, uid: Int, sourceDir: String?, sizePx: Int): String =
+        "$pkg:$uid:${sourceDir.orEmpty()}:$sizePx"
+
+    private fun getCachedEntry(key: String): CachedIcon? {
+        val entry = lruCache.get(key) ?: return null
+        if (!entry.bitmap.isRecycled) return entry
+        lruCache.remove(key)
+        return null
+    }
 
     fun getCached(source: AppIconSource, sizePx: Int): Bitmap? {
-        val key = buildKey(source.packageName, source.uid, sizePx)
-        return lruCache.get(key)?.takeIf { !it.isRecycled }
+        val key = buildKey(source.packageName, source.uid, source.sourceDir, sizePx)
+        return getCachedEntry(key)?.bitmap
+    }
+
+    fun getCachedImage(source: AppIconSource, sizePx: Int): ImageBitmap? {
+        val key = buildKey(source.packageName, source.uid, source.sourceDir, sizePx)
+        return getCachedEntry(key)?.imageBitmap
     }
 
     suspend fun loadIcon(context: Context, source: AppIconSource, sizePx: Int): Bitmap? {
         val appInfo = source.applicationInfo ?: return null
-        return loadIcon(context, appInfo, sizePx)
+        return loadIconEntry(context, appInfo, sizePx)?.bitmap
+    }
+
+    suspend fun loadIconImage(context: Context, source: AppIconSource, sizePx: Int): ImageBitmap? {
+        val appInfo = source.applicationInfo ?: return null
+        return loadIconEntry(context, appInfo, sizePx)?.imageBitmap
     }
 
     /**
-     * 在后台 IO 线程预热首屏可见应用图标，消除进入「应用策略」子页时的占位图闪动与并发解码抖动。
+     * 在后台 IO 线程预热首屏可见应用图标，消除进入应用列表时的占位图闪动与并发解码抖动。
      * 仅预热有界前 [maxCount] 项且跳过已命中缓存项，不引入轮询或无界内存占用。
      */
     suspend fun prewarmIcons(
@@ -62,30 +87,47 @@ object AppIconCache {
         val limit = sources.size.coerceAtMost(maxCount)
         for (i in 0 until limit) {
             val source = sources[i]
-            if (getCached(source, sizePx) != null) continue
-            loadIcon(context, source, sizePx)
+            if (getCachedImage(source, sizePx) != null) continue
+            loadIconImage(context, source, sizePx)
         }
     }
 
     fun getCached(appInfo: ApplicationInfo, sizePx: Int): Bitmap? {
-        val key = buildKey(appInfo.packageName, appInfo.uid, sizePx)
-        return lruCache.get(key)?.takeIf { !it.isRecycled }
+        val key = buildKey(appInfo.packageName, appInfo.uid, appInfo.sourceDir, sizePx)
+        return getCachedEntry(key)?.bitmap
     }
 
-    suspend fun loadIcon(context: Context, appInfo: ApplicationInfo, sizePx: Int): Bitmap? {
-        val key = buildKey(appInfo.packageName, appInfo.uid, sizePx)
-        lruCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+    suspend fun loadIcon(context: Context, appInfo: ApplicationInfo, sizePx: Int): Bitmap? =
+        loadIconEntry(context, appInfo, sizePx)?.bitmap
+
+    private suspend fun loadIconEntry(
+        context: Context,
+        appInfo: ApplicationInfo,
+        sizePx: Int,
+    ): CachedIcon? {
+        val key = buildKey(appInfo.packageName, appInfo.uid, appInfo.sourceDir, sizePx)
+        getCachedEntry(key)?.let { return it }
 
         return loadSemaphore.withPermit {
-            lruCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withPermit it }
+            getCachedEntry(key)?.let { return@withPermit it }
             withContext(Dispatchers.IO) {
                 try {
                     val pm = context.packageManager
                     val drawable = appInfo.loadIcon(pm) ?: pm.defaultActivityIcon
-                    val bmp = drawableToRoundedBitmap(drawable, sizePx)
-                    bmp.prepareToDraw()
-                    lruCache.put(key, bmp)
-                    bmp
+                    val softwareBmp = drawableToRoundedBitmap(drawable, sizePx)
+                    val finalBmp = try {
+                        softwareBmp.copy(Bitmap.Config.HARDWARE, false)?.also {
+                            softwareBmp.recycle()
+                        } ?: softwareBmp.also { it.prepareToDraw() }
+                    } catch (_: Throwable) {
+                        softwareBmp.also { it.prepareToDraw() }
+                    }
+                    val entry = CachedIcon(
+                        bitmap = finalBmp,
+                        imageBitmap = finalBmp.asImageBitmap(),
+                    )
+                    lruCache.put(key, entry)
+                    entry
                 } catch (_: Throwable) {
                     null
                 }

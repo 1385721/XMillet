@@ -15,7 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -39,46 +39,40 @@ fun AppIconImage(
     val context = LocalContext.current
     val targetSizePx = with(density) { 48.dp.roundToPx() }
 
+    val cachedImage = remember(iconSource, targetSizePx) {
+        AppIconCache.getCachedImage(iconSource, targetSizePx)
+    }
+    if (cachedImage != null) {
+        Image(
+            bitmap = cachedImage,
+            contentDescription = label,
+            modifier = modifier,
+        )
+        return
+    }
+
     Box(modifier = modifier) {
-        val initialBitmap = remember(iconSource, targetSizePx) {
-            AppIconCache.getCached(iconSource, targetSizePx)
-        }
-        val initiallyCached = initialBitmap != null
-
-        var appBitmap by remember(iconSource, targetSizePx) {
-            mutableStateOf(initialBitmap)
+        var loadedImage by remember(iconSource, targetSizePx) {
+            mutableStateOf<ImageBitmap?>(null)
         }
 
-        if (!initiallyCached) {
-            LaunchedEffect(iconSource, targetSizePx) {
-                appBitmap = AppIconCache.loadIcon(context, iconSource, targetSizePx)
-            }
+        LaunchedEffect(iconSource, targetSizePx) {
+            loadedImage = AppIconCache.loadIconImage(context, iconSource, targetSizePx)
         }
 
-        val icon = appBitmap
-        if (initiallyCached && icon != null) {
-            val imageBitmap = remember(icon) { icon.asImageBitmap() }
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = label,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Crossfade(
-                targetState = icon,
-                animationSpec = tween(durationMillis = 150),
-                label = "IconFade"
-            ) { bitmap ->
-                if (bitmap != null) {
-                    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = label,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    PlaceHolderBox(Modifier.fillMaxSize())
-                }
+        Crossfade(
+            targetState = loadedImage,
+            animationSpec = tween(durationMillis = 120),
+            label = "IconFade",
+        ) { imageBitmap ->
+            if (imageBitmap != null) {
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = label,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                PlaceHolderBox(Modifier.fillMaxSize())
             }
         }
     }

@@ -39,13 +39,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 慢流包元数据（仅随应用安装/卸载/下拉刷新变化，与策略集合解耦）。
@@ -174,6 +177,7 @@ interface RuntimeEnvironmentSource {
     suspend fun refreshFrameworkState() = Unit
     suspend fun isPowerKeeperSilentWakeEligible(): Boolean = false
     suspend fun wakePowerKeeperIfEnabled(): Int? = null
+    fun updatePackageMetaCache(packages: List<RawPackageMeta>) = Unit
 }
 
 internal class AndroidInstalledPackageSource(
@@ -185,6 +189,41 @@ internal class AndroidInstalledPackageSource(
 
     override suspend fun loadPrimaryPackages(): List<RawPackageMeta> = withContext(ioDispatcher) {
         val pm = appContext.packageManager
+        // 单次 getInstalledPackages(0) 批量取得 versionName / versionCode / ApplicationInfo，
+        // 避免逐包调用 getPackageInfo 产生 400+ 次同步 Binder IPC。
+        val pkgInfos = runCatching {
+            @Suppress("DEPRECATION")
+            pm.getInstalledPackages(0)
+        }.getOrNull()
+        if (pkgInfos != null) {
+            val result = ArrayList<RawPackageMeta>(pkgInfos.size)
+            val seenKeys = HashSet<String>(pkgInfos.size)
+            for (pInfo in pkgInfos) {
+                val info = pInfo.applicationInfo ?: continue
+                val pkg = pInfo.packageName.ifEmpty { info.packageName ?: continue }
+                if (!seenKeys.add("$pkg:${info.uid}")) continue
+                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrNull().orEmpty().ifEmpty { pkg }
+                val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    pInfo.versionCode.toLong()
+                }
+                result.add(
+                    RawPackageMeta(
+                        appName = label,
+                        packageName = pkg,
+                        uid = info.uid,
+                        versionName = pInfo.versionName.orEmpty(),
+                        versionCode = versionCode,
+                        isSystem = isSys,
+                        iconSource = AppIconSource.fromOrNull(info),
+                    )
+                )
+            }
+            return@withContext result
+        }
         @Suppress("DEPRECATION")
         val installedList = pm.getInstalledApplications(0)
         val result = ArrayList<RawPackageMeta>(installedList.size)
@@ -270,7 +309,37 @@ internal class AndroidRuntimeEnvironmentSource(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RuntimeEnvironmentSource {
 
+    private class CachedPkgLabel(
+        val appName: String,
+        val isSystem: Boolean,
+        val iconSource: AppIconSource?,
+    )
+
     private val appContext: Context = context.applicationContext ?: context
+
+    @Volatile
+    private var primaryPkgCache: Map<String, CachedPkgLabel> = emptyMap()
+    private val fallbackPkgCache = ConcurrentHashMap<String, CachedPkgLabel>()
+
+    override fun updatePackageMetaCache(packages: List<RawPackageMeta>) {
+        if (packages.isEmpty()) {
+            primaryPkgCache = emptyMap()
+            fallbackPkgCache.clear()
+            return
+        }
+        val next = HashMap<String, CachedPkgLabel>(packages.size)
+        for (meta in packages) {
+            if (!AppUidUtils.isDualAppUid(meta.uid) || !next.containsKey(meta.packageName)) {
+                next[meta.packageName] = CachedPkgLabel(
+                    appName = meta.appName,
+                    isSystem = meta.isSystem,
+                    iconSource = meta.iconSource,
+                )
+            }
+        }
+        primaryPkgCache = next
+        fallbackPkgCache.clear()
+    }
 
     override suspend fun queryRuntimeStatus(): PowerKeeperBinderClient.RuntimeStatusSnapshot =
         withContext(ioDispatcher) {
@@ -298,17 +367,31 @@ internal class AndroidRuntimeEnvironmentSource(
                 if (!AppUidUtils.isManagedAppUid(uid, includeDualApp = true)) {
                     return@mapNotNull null
                 }
-                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
-                val label = appInfo?.let {
-                    runCatching { pm.getApplicationLabel(it).toString().trim() }.getOrNull()
-                }.orEmpty().ifEmpty { pkg }
+                val cached = primaryPkgCache[pkg] ?: fallbackPkgCache[pkg]
+                val label: String
+                val isSys: Boolean
+                val iconSource: AppIconSource?
+                if (cached != null) {
+                    label = cached.appName
+                    isSys = cached.isSystem
+                    iconSource = cached.iconSource
+                } else {
+                    val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                    label = appInfo?.let {
+                        runCatching { pm.getApplicationLabel(it).toString().trim() }.getOrNull()
+                    }.orEmpty().ifEmpty { pkg }
+                    isSys = ((appInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+                    iconSource = AppIconSource.fromOrNull(appInfo)
+                    if (appInfo != null && fallbackPkgCache.size < 128) {
+                        fallbackPkgCache[pkg] = CachedPkgLabel(label, isSys, iconSource)
+                    }
+                }
                 val pids = rawEntries.map { it.pid }
                 val totalMemKb = rawEntries.sumOf { it.rssKb }
                 val fTypes = rawEntries.map { it.freezerType }
                     .filter { it != RootHelper.FreezerType.UNKNOWN }.toSet()
                 val kernelFrozenCount = rawEntries.count { it.freezeState == RootHelper.FreezeState.FROZEN }
                 val unknownCount = rawEntries.count { it.freezeState == RootHelper.FreezeState.UNKNOWN }
-                val isSys = ((appInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
 
                 RunningProcessUiModel(
                     appName = label,
@@ -324,7 +407,7 @@ internal class AndroidRuntimeEnvironmentSource(
                     formattedMemSize = RootHelper.formatMemSize(totalMemKb),
                     isSystem = isSys,
                     isDualApp = AppUidUtils.isDualAppUid(uid),
-                    iconSource = AppIconSource.fromOrNull(appInfo),
+                    iconSource = iconSource,
                 )
             }.sortedWith(
                 compareByDescending<RunningProcessUiModel> { it.isFrozen }
@@ -460,11 +543,25 @@ class RuntimeAndAppsRepository(
     val processSnapshotUnavailableFlow: StateFlow<Boolean> =
         _processSnapshotUnavailableFlow.asStateFlow()
 
+    private data class RunningAppIdentity(
+        val packageName: String,
+        val uid: Int,
+        val appName: String,
+        val isSystem: Boolean,
+        val iconSource: AppIconSource?,
+    )
+
     private val _isAppsRefreshingFlow = MutableStateFlow(false)
     val isAppsRefreshingFlow: StateFlow<Boolean> = _isAppsRefreshingFlow.asStateFlow()
 
+    private val _hasLoadedAppsFlow = MutableStateFlow(false)
+    val hasLoadedAppsFlow: StateFlow<Boolean> = _hasLoadedAppsFlow.asStateFlow()
+
     private val _isProcessesRefreshingFlow = MutableStateFlow(false)
     val isProcessesRefreshingFlow: StateFlow<Boolean> = _isProcessesRefreshingFlow.asStateFlow()
+
+    private val _hasLoadedProcessesFlow = MutableStateFlow(false)
+    val hasLoadedProcessesFlow: StateFlow<Boolean> = _hasLoadedProcessesFlow.asStateFlow()
 
     @Volatile
     private var lastPrewarmedSignature: List<String> = emptyList()
@@ -476,19 +573,35 @@ class RuntimeAndAppsRepository(
         status.cloudLists?.takeUnless { it.isEmpty } ?: fallback
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
+    // 提取运行中受管应用身份并去重：既能补全被 PackageManager 列表权限或可见性遗漏的系统/双开应用，
+    // 又避免 5 秒进程轮询因内存/冻结数变动反复触发全量应用重算。
+    private val runningAppIdentitiesFlow = _runningProcessesFlow
+        .map { procs ->
+            procs.map { proc ->
+                RunningAppIdentity(
+                    packageName = proc.packageName,
+                    uid = proc.uid,
+                    appName = proc.appName,
+                    isSystem = proc.isSystem,
+                    iconSource = proc.iconSource,
+                )
+            }
+        }
+        .distinctUntilChanged()
+
     val installedAppsFlow: StateFlow<List<InstalledAppUiModel>> = combine(
         _rawPackagesFlow,
         policyRepository.prefsFlow,
         effectiveCloudListsFlow,
         _batteryUnrestrictedFlow,
-        _runningProcessesFlow,
-    ) { rawPackages, prefs, cloudLists, batteryUnrestricted, procs ->
+        runningAppIdentitiesFlow,
+    ) { rawPackages, prefs, cloudLists, batteryUnrestricted, runningApps ->
         assembleInstalledApps(
             rawPackages = rawPackages,
             prefs = prefs,
             cloudLists = cloudLists,
             batteryUnrestricted = batteryUnrestricted,
-            runningProcesses = procs,
+            runningApps = runningApps,
         )
     }
         .flowOn(computeDispatcher)
@@ -540,8 +653,10 @@ class RuntimeAndAppsRepository(
                 val primaryByPkg = primary.associateBy { it.packageName }
                 val (dual, dualLoaded) = packageSource.loadDualPackages(primaryByPkg)
                 val merged = mergeRawPackages(primary, dual)
+                environmentSource.updatePackageMetaCache(merged)
                 _rawPackagesFlow.value = merged
                 hasLoadedPrimaryPackages = true
+                _hasLoadedAppsFlow.value = true
                 if (dualLoaded) {
                     dualAppsSyncedFromBinder = true
                 }
@@ -549,6 +664,7 @@ class RuntimeAndAppsRepository(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
+            _hasLoadedAppsFlow.value = true
             Logger.error("加载应用策略失败", t)
         } finally {
             if (visible) _isAppsRefreshingFlow.value = false
@@ -599,6 +715,7 @@ class RuntimeAndAppsRepository(
                     _runningProcessesFlow.value = procs
                 }
                 _processSnapshotUnavailableFlow.value = procs == null
+                _hasLoadedProcessesFlow.value = true
 
                 if (!status.binderAlive) {
                     _kernelReportFlow.value = null
@@ -619,6 +736,7 @@ class RuntimeAndAppsRepository(
             _isPowerKeeperSettlingFlow.value = false
             _runtimeCheckedFlow.value = true
             _processSnapshotUnavailableFlow.value = true
+            _hasLoadedProcessesFlow.value = true
             Logger.error("刷新进程快照失败", t)
         } finally {
             if (visible) _isProcessesRefreshingFlow.value = false
@@ -823,12 +941,12 @@ class RuntimeAndAppsRepository(
         prefs: PrefsSnapshot,
         cloudLists: CloudListCodec.CloudLists?,
         batteryUnrestricted: Set<String>,
-        runningProcesses: List<RunningProcessUiModel>,
+        runningApps: List<RunningAppIdentity>,
     ): List<InstalledAppUiModel> {
-        if (rawPackages.isEmpty() && runningProcesses.isEmpty()) return emptyList()
-        val seenKeys = HashSet<String>(rawPackages.size + 8)
+        if (rawPackages.isEmpty() && runningApps.isEmpty()) return emptyList()
+        val seenKeys = HashSet<String>(rawPackages.size + 16)
         val primaryByPkg = HashMap<String, RawPackageMeta>(rawPackages.size)
-        val result = ArrayList<InstalledAppUiModel>(rawPackages.size + 8)
+        val result = ArrayList<InstalledAppUiModel>(rawPackages.size + 16)
 
         fun toUiModel(meta: RawPackageMeta): InstalledAppUiModel {
             val pkg = meta.packageName
@@ -868,8 +986,8 @@ class RuntimeAndAppsRepository(
             result.add(toUiModel(meta))
         }
 
-        for (proc in runningProcesses) {
-            if (!proc.isDualApp) continue
+        for (proc in runningApps) {
+            if (!AppUidUtils.isManagedAppUid(proc.uid)) continue
             if (!seenKeys.add("${proc.packageName}:${proc.uid}")) continue
             val primary = primaryByPkg[proc.packageName]
             val fallbackMeta = RawPackageMeta(

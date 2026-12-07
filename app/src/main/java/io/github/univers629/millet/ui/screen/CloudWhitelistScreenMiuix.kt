@@ -14,21 +14,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.univers629.millet.core.CloudListCodec
+import io.github.univers629.millet.ui.component.FlatSquircleRowCard
+import io.github.univers629.millet.ui.component.ListLoadingIndicator
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
@@ -36,6 +34,8 @@ import io.github.univers629.millet.ui.component.rememberListRevealAlpha
 import io.github.univers629.millet.ui.component.rememberTransitionSettledListReady
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.isInDarkTheme
+import io.github.univers629.millet.ui.vm.CloudWhitelistTab
+import io.github.univers629.millet.ui.vm.CloudWhitelistUiState
 import io.github.univers629.millet.ui.vm.CloudWhitelistViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -55,41 +55,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
 import top.yukonga.miuix.kmp.utils.PressFeedbackType
 import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
 
-/** PowerKeeper 云端配置库的三条白名单分类。 */
-private enum class CloudWhitelistTab(
-    val title: String,
-    val configKey: String,
-    /** 界面上展示的名单键名：首字母大写（系统云端配置库里是驼峰 / 小驼峰）。 */
-    val displayKey: String,
-    val description: String,
-) {
-    DOZE(
-        title = "云免冻",
-        configKey = "dozeWhiteListApps",
-        displayKey = "DozeWhiteListApps",
-        description = "Doze 深度休眠云端白名单：进入深度休眠时由系统豁免的应用。",
-    ),
-    FROZEN(
-        title = "云墓碑白",
-        configKey = "FrozenNewWhiteList",
-        displayKey = "FrozenNewWhiteList",
-        description = "新版墓碑云端白名单：PowerKeeper / Greezer 官方默认免冻结名单。",
-    ),
-    LAUNCH(
-        title = "云启动放行",
-        configKey = "launchRestrict",
-        displayKey = "LaunchRestrict",
-        description = "启动限制云端放行名单：受限时段内仍允许后台启动的应用。",
-    );
-
-    fun packagesOf(lists: CloudListCodec.CloudLists): Set<String> = when (this) {
-        DOZE -> lists.dozeWhiteList
-        FROZEN -> lists.frozenNewWhiteList
-        LAUNCH -> lists.launchRestrict
-    }
-}
-
 private val CLOUD_TAB_TITLES: List<String> = CloudWhitelistTab.entries.map { it.title }
+private val UninstalledRowInsideMargin = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
 
 /**
  * 官方云白名单子页面入口：连接 [CloudWhitelistViewModel] 与纯展示 [CloudWhitelistContent]。
@@ -110,11 +77,11 @@ fun CloudWhitelistRoute(
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
     CloudWhitelistContent(
-        cloudLists = uiState.cloudLists,
-        apps = uiState.apps,
-        blockCloudDoze = uiState.blockCloudDoze,
-        blockCloudFrozen = uiState.blockCloudFrozen,
-        isRefreshing = uiState.isRefreshing,
+        uiState = uiState,
+        onSelectTab = vm::setSelectedTabIndex,
+        onSearchQueryChange = vm::setSearchQuery,
+        onToggleShowUninstalled = vm::toggleShowUninstalled,
+        onRevealUninstalled = { vm.setShowUninstalled(true) },
         onUpdateCloudDozeEnabled = vm::setCloudDozeEnabled,
         onUpdateCloudFrozenEnabled = vm::setCloudFrozenEnabled,
         onRefresh = vm::refresh,
@@ -125,11 +92,11 @@ fun CloudWhitelistRoute(
 
 @Composable
 private fun CloudWhitelistContent(
-    cloudLists: CloudListCodec.CloudLists?,
-    apps: List<InstalledAppUiModel>,
-    blockCloudDoze: Boolean,
-    blockCloudFrozen: Boolean,
-    isRefreshing: Boolean,
+    uiState: CloudWhitelistUiState,
+    onSelectTab: (Int) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleShowUninstalled: () -> Unit,
+    onRevealUninstalled: () -> Unit,
     onUpdateCloudDozeEnabled: (Boolean) -> Unit,
     onUpdateCloudFrozenEnabled: (Boolean) -> Unit,
     onRefresh: () -> Unit,
@@ -151,81 +118,18 @@ private fun CloudWhitelistContent(
     } else {
         Color(0xFFB45309)
     }
+    val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
-    val updateCloudDozeEnabled = onUpdateCloudDozeEnabled
-    val updateCloudFrozenEnabled = onUpdateCloudFrozenEnabled
-
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var showUninstalled by rememberSaveable { mutableStateOf(false) }
-
-    // 优先使用完整的云名单（包含未安装包名）；若调用方未传，则回退复用应用列表上的云标记。
-    val effectiveLists = remember(cloudLists, apps) {
-        if (cloudLists != null && !cloudLists.isEmpty) {
-            cloudLists
-        } else {
-            val fromApps = CloudListCodec.CloudLists(
-                dozeWhiteList = apps.asSequence().filter { it.inCloudDozeWhite }.map { it.packageName }.toSet(),
-                frozenNewWhiteList = apps.asSequence().filter { it.inCloudFrozenWhite }.map { it.packageName }.toSet(),
-                launchRestrict = apps.asSequence().filter { it.inCloudLaunchAllow }.map { it.packageName }.toSet(),
-            )
-            fromApps.takeUnless { it.isEmpty }
-        }
-    }
-
+    val effectiveLists = uiState.effectiveLists
+    val selectedTabIndex = uiState.selectedTabIndex
+    val searchQuery = uiState.searchQuery
+    val showUninstalled = uiState.showUninstalled
     val currentTab = CloudWhitelistTab.entries.getOrElse(selectedTabIndex) { CloudWhitelistTab.DOZE }
-    val appsByPackage = remember(apps) { apps.groupBy { it.packageName } }
-
-    val tabPackages = remember(effectiveLists, currentTab) {
-        effectiveLists?.let { currentTab.packagesOf(it) }.orEmpty()
-    }
-    val allInstalledInTab = remember(tabPackages, appsByPackage) {
-        tabPackages.asSequence()
-            .flatMap { pkg -> appsByPackage[pkg].orEmpty().asSequence() }
-            .sortedWith(
-                compareByDescending<InstalledAppUiModel> { it.hasAnyConfig }
-                    .thenBy { it.appName.lowercase() }
-                    .thenBy { it.packageName }
-                    .thenBy { it.isDualApp }
-            )
-            .toList()
-    }
-    val uninstalledCount = remember(tabPackages, appsByPackage) {
-        tabPackages.count { it !in appsByPackage }
-    }
-    // 未展开未安装包名且无搜索词时跳过全量包名排序，降低进场首帧计算开销。
-    val allUninstalledInTab = remember(tabPackages, appsByPackage, showUninstalled, searchQuery) {
-        if (!showUninstalled && searchQuery.isBlank()) {
-            emptyList()
-        } else {
-            tabPackages.asSequence()
-                .filter { it !in appsByPackage }
-                .sorted()
-                .toList()
-        }
-    }
-
-    val installedMatches = remember(allInstalledInTab, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            allInstalledInTab
-        } else {
-            allInstalledInTab.filter { app ->
-                app.appName.lowercase().contains(q) ||
-                    app.packageName.lowercase().contains(q) ||
-                    app.uid.toString().contains(q)
-            }
-        }
-    }
-    val uninstalledMatches = remember(allUninstalledInTab, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) {
-            allUninstalledInTab
-        } else {
-            allUninstalledInTab.filter { pkg -> pkg.lowercase().contains(q) }
-        }
-    }
-    val uninstalledBadgeCount = if (searchQuery.isBlank()) uninstalledCount else uninstalledMatches.size
+    val installedMatches = uiState.installedMatches
+    val uninstalledMatches = uiState.uninstalledMatches
+    val blockCloudDoze = uiState.blockCloudDoze
+    val blockCloudFrozen = uiState.blockCloudFrozen
+    val isRefreshing = uiState.isRefreshing
     val listReady = rememberTransitionSettledListReady()
     val listAlpha = rememberListRevealAlpha(listReady)
 
@@ -237,7 +141,7 @@ private fun CloudWhitelistContent(
                 GlassSegmentedTabRow(
                     tabs = CLOUD_TAB_TITLES,
                     selectedIndex = selectedTabIndex,
-                    onSelect = { selectedTabIndex = it },
+                    onSelect = onSelectTab,
                     backdrop = tabBackdrop,
                     surfaceAlpha = if (underBar) 1f else 0f,
                     modifier = Modifier
@@ -297,7 +201,7 @@ private fun CloudWhitelistContent(
                             "允许系统使用官方云端 Doze 免休眠名单"
                         },
                         checked = !blockCloudDoze,
-                        onCheckedChange = updateCloudDozeEnabled
+                        onCheckedChange = onUpdateCloudDozeEnabled
                     )
                     SwitchPreference(
                         title = "启用官方云墓碑白",
@@ -307,7 +211,7 @@ private fun CloudWhitelistContent(
                             "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
                         },
                         checked = !blockCloudFrozen,
-                        onCheckedChange = updateCloudFrozenEnabled
+                        onCheckedChange = onUpdateCloudFrozenEnabled
                     )
                     BasicComponent(
                         title = "云启动放行（launchRestrict · 只读）",
@@ -330,7 +234,7 @@ private fun CloudWhitelistContent(
             )
             MiuixCapsuleSearchBar(
                 query = searchQuery,
-                onQueryChange = { searchQuery = it },
+                onQueryChange = onSearchQueryChange,
                 placeholder = "搜索应用名称或包名..."
             )
             Spacer(Modifier.height(12.dp))
@@ -338,7 +242,6 @@ private fun CloudWhitelistContent(
 
         // 2. 当前名单摘要、总开关与未安装切换
         item(key = "cloud_tab_meta") {
-            val installedPkgCount = tabPackages.size - uninstalledCount
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -396,7 +299,7 @@ private fun CloudWhitelistContent(
                             )
                         }
                         StatusTagMiuix(
-                            label = "已装 $installedPkgCount / 共 ${tabPackages.size}",
+                            label = "已装 ${uiState.installedPkgCount} / 共 ${uiState.tabPackageCount}",
                             backgroundColor = colorScheme.secondaryContainer,
                             contentColor = colorScheme.onSecondaryContainer,
                             fontSize = 13.sp
@@ -420,7 +323,7 @@ private fun CloudWhitelistContent(
                             "允许 PowerKeeper 按官方云端名单豁免 Doze 深度休眠"
                         },
                         checked = !blockCloudDoze,
-                        onCheckedChange = updateCloudDozeEnabled
+                        onCheckedChange = onUpdateCloudDozeEnabled
                     )
 
                     CloudWhitelistTab.FROZEN -> SwitchPreference(
@@ -431,7 +334,7 @@ private fun CloudWhitelistContent(
                             "允许系统按官方云端名单免冻后台应用；本地「强制冻结」仍优先"
                         },
                         checked = !blockCloudFrozen,
-                        onCheckedChange = updateCloudFrozenEnabled
+                        onCheckedChange = onUpdateCloudFrozenEnabled
                     )
 
                     CloudWhitelistTab.LAUNCH -> BasicComponent(
@@ -441,7 +344,7 @@ private fun CloudWhitelistContent(
                 }
             }
 
-            if (uninstalledCount > 0) {
+            if (uiState.uninstalledCount > 0) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -450,9 +353,9 @@ private fun CloudWhitelistContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PickerChip(
-                        text = "显示未安装包名 ($uninstalledBadgeCount)",
+                        text = "显示未安装包名 (${uiState.uninstalledBadgeCount})",
                         selected = showUninstalled,
-                        onClick = { showUninstalled = !showUninstalled }
+                        onClick = onToggleShowUninstalled
                     )
                 }
             }
@@ -462,11 +365,15 @@ private fun CloudWhitelistContent(
         item(key = "cloud_installed_title") {
             SmallTitle(text = "本机已安装 (${installedMatches.size})")
         }
-        if (!listReady) {
-            // 转场期间暂不渲染下方应用行，落定后整批淡入避免高度跳动。
+        if (!listReady || uiState.isComputing) {
+            item(key = "cloud_loading", contentType = "loading") {
+                ListLoadingIndicator(
+                    label = if (uiState.isComputing) "正在整理云白名单…" else null,
+                )
+            }
         } else if (installedMatches.isEmpty()) {
             item(key = "cloud_installed_empty") {
-                val canRevealUninstalled = !showUninstalled && uninstalledBadgeCount > 0
+                val canRevealUninstalled = !showUninstalled && uiState.uninstalledBadgeCount > 0
                 val canResetSearch = searchQuery.isNotBlank()
                 Card(
                     modifier = Modifier
@@ -475,8 +382,8 @@ private fun CloudWhitelistContent(
                         .padding(bottom = 10.dp),
                     onClick = {
                         when {
-                            canRevealUninstalled -> showUninstalled = true
-                            canResetSearch -> searchQuery = ""
+                            canRevealUninstalled -> onRevealUninstalled()
+                            canResetSearch -> onSearchQueryChange("")
                         }
                     },
                     showIndication = canRevealUninstalled || canResetSearch,
@@ -490,13 +397,13 @@ private fun CloudWhitelistContent(
                         title = when {
                             canRevealUninstalled -> "已安装应用中无匹配项"
                             canResetSearch -> "没有匹配的应用或包名"
-                            tabPackages.isEmpty() -> "该云端名单为空"
+                            uiState.tabPackageCount == 0 -> "该云端名单为空"
                             else -> "本机未安装该名单中的任何应用"
                         },
                         summary = when {
-                            canRevealUninstalled -> "另有 $uninstalledBadgeCount 个未安装的云端包名匹配，点击展开查看"
+                            canRevealUninstalled -> "另有 ${uiState.uninstalledBadgeCount} 个未安装的云端包名匹配，点击展开查看"
                             canResetSearch -> "点击清空搜索词"
-                            tabPackages.isEmpty() -> "PowerKeeper 返回的该项配置当前不包含包名"
+                            uiState.tabPackageCount == 0 -> "PowerKeeper 返回的该项配置当前不包含包名"
                             else -> "可在上方开启「显示未安装包名」查看完整名单"
                         }
                     )
@@ -506,38 +413,19 @@ private fun CloudWhitelistContent(
             items(
                 items = installedMatches,
                 key = { "cloud:${currentTab.name}:${it.packageName}:${it.uid}" },
-                contentType = { "cloud_installed_card" },
+                contentType = { if (it.hasAnyConfig) "cloud_installed_configured" else "cloud_installed_plain" },
             ) { app ->
-                PolicyAppRowCard(
+                CloudInstalledRowCard(
                     app = app,
-                    subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
+                    nextIconPainter = nextIconPainter,
+                    alphaProvider = { listAlpha.value },
                     onClick = { onOpenAppProfile(app) },
-                    modifier = Modifier.graphicsLayer { alpha = listAlpha.value },
-                    trailing = {
-                        if (app.hasAnyConfig) {
-                            StatusTagMiuix(
-                                label = "已配置",
-                                backgroundColor = colorScheme.primary,
-                                contentColor = colorScheme.onPrimary,
-                                fontSize = 9.sp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Icon(
-                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
-                            contentDescription = null,
-                            tint = colorScheme.onSurfaceVariantActions,
-                            modifier = Modifier
-                                .padding(end = 6.dp)
-                                .size(16.dp)
-                        )
-                    }
                 )
             }
         }
 
         // 4. 未安装包的原始云端包名（可选展开）
-        if (showUninstalled && uninstalledMatches.isNotEmpty()) {
+        if (listReady && !uiState.isComputing && showUninstalled && uninstalledMatches.isNotEmpty()) {
             item(key = "cloud_uninstalled_title") {
                 SmallTitle(text = "未安装 (${uninstalledMatches.size})")
             }
@@ -546,37 +434,77 @@ private fun CloudWhitelistContent(
                 key = { "cloud_raw:${currentTab.name}:$it" },
                 contentType = { "cloud_uninstalled_card" },
             ) { pkg ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 8.dp),
-                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pkg,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        StatusTagMiuix(
-                            label = "未安装",
-                            backgroundColor = Color.Transparent,
-                            contentColor = colorScheme.onSurfaceVariantSummary,
-                            borderColor = colorScheme.outline,
-                            fontSize = 9.sp
-                        )
-                    }
-                }
+                CloudUninstalledRowCard(pkg = pkg)
             }
+        }
+    }
+}
+
+@Composable
+private fun CloudInstalledRowCard(
+    app: InstalledAppUiModel,
+    nextIconPainter: Painter,
+    alphaProvider: () -> Float,
+    onClick: () -> Unit,
+) {
+    PolicyAppRowCard(
+        app = app,
+        subtitle = if (app.isDualApp) "${app.packageName} · UID ${app.uid}" else app.packageName,
+        onClick = onClick,
+        modifier = Modifier.graphicsLayer { alpha = alphaProvider() },
+        trailing = {
+            if (app.hasAnyConfig) {
+                StatusTagMiuix(
+                    label = "已配置",
+                    backgroundColor = colorScheme.primary,
+                    contentColor = colorScheme.onPrimary,
+                    fontSize = 9.sp
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Icon(
+                painter = nextIconPainter,
+                contentDescription = null,
+                tint = colorScheme.onSurfaceVariantActions,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(16.dp)
+            )
+        }
+    )
+}
+
+@Composable
+private fun CloudUninstalledRowCard(pkg: String) {
+    FlatSquircleRowCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp),
+        insideMargin = UninstalledRowInsideMargin,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pkg,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusTagMiuix(
+                label = "未安装",
+                backgroundColor = Color.Transparent,
+                contentColor = colorScheme.onSurfaceVariantSummary,
+                borderColor = colorScheme.outline,
+                fontSize = 9.sp
+            )
         }
     }
 }

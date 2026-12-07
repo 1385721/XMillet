@@ -33,8 +33,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.StatsWindow
-import io.github.univers629.millet.ui.component.DropdownItem
-import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.model.TombSection
@@ -52,16 +50,16 @@ import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.MilletRefreshTexts
 import io.github.univers629.millet.ui.util.BarIconButton
 import io.github.univers629.millet.ui.util.BlurredBar
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
-import io.github.univers629.millet.ui.util.ListPopupColumn
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.util.MilletMenuItem
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.StatsQueryScope
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.util.resolveStatsDetail
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import io.github.univers629.millet.ui.vm.TombStatsUiState
 import io.github.univers629.millet.ui.vm.TombStatsViewModel
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
@@ -160,6 +158,7 @@ fun TombStatsContent(
     }
 
     var showTopPopup by remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
     var showResetDialog by remember { mutableStateOf(false) }
     var showMethodologyDialog by remember { mutableStateOf(false) }
 
@@ -197,42 +196,7 @@ fun TombStatsContent(
                             contentDescription = "更多操作",
                             onClick = { showTopPopup = true },
                             holdDownState = showTopPopup,
-                        )
-                        GlassOverlayListPopup(
-                            show = showTopPopup,
-                            popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                            alignment = PopupPositionProvider.Align.TopEnd,
-                            onDismissRequest = { showTopPopup = false },
-                            content = {
-                                val canReset = uiState.serviceAlive && uiState.statsEnabled && !uiState.useSample &&
-                                    effectiveState !is StatsLoadState.BackendUnsupported &&
-                                    effectiveState !is StatsLoadState.ServiceUnavailable
-                                val menuItems = buildList {
-                                    if (canReset) add("重置统计数据")
-                                    add("统计口径说明")
-                                    if (BuildConfig.DEBUG) {
-                                        add(if (uiState.useSample) "退出示例数据" else "预览示例数据")
-                                    }
-                                }
-                                ListPopupColumn {
-                                    menuItems.forEachIndexed { idx, label ->
-                                        DropdownItem(
-                                            text = label,
-                                            optionSize = menuItems.size,
-                                            index = idx,
-                                            onSelectedIndexChange = {
-                                                showTopPopup = false
-                                                when (label) {
-                                                    "重置统计数据" -> showResetDialog = true
-                                                    "统计口径说明" -> showMethodologyDialog = true
-                                                    "预览示例数据" -> onSetUseSample(true)
-                                                    "退出示例数据" -> onSetUseSample(false)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            },
+                            anchor = menuAnchor,
                         )
                     },
                     scrollBehavior = scrollBehavior,
@@ -249,6 +213,39 @@ fun TombStatsContent(
                                 .padding(horizontal = 12.dp)
                                 .padding(top = 6.dp, bottom = 12.dp),
                         )
+                    },
+                )
+                MilletListPopup(
+                    show = showTopPopup,
+                    anchor = menuAnchor,
+                    onDismissRequest = { showTopPopup = false },
+                    content = {
+                        val canReset = uiState.serviceAlive && uiState.statsEnabled && !uiState.useSample &&
+                            effectiveState !is StatsLoadState.BackendUnsupported &&
+                            effectiveState !is StatsLoadState.ServiceUnavailable
+                        val menuItems = buildList {
+                            if (canReset) add("重置统计数据")
+                            add("统计口径说明")
+                            if (BuildConfig.DEBUG) {
+                                add(if (uiState.useSample) "退出示例数据" else "预览示例数据")
+                            }
+                        }
+                        menuItems.forEachIndexed { idx, label ->
+                            MilletMenuItem(
+                                text = label,
+                                optionSize = menuItems.size,
+                                index = idx,
+                                onSelectedIndexChange = {
+                                    showTopPopup = false
+                                    when (label) {
+                                        "重置统计数据" -> showResetDialog = true
+                                        "统计口径说明" -> showMethodologyDialog = true
+                                        "预览示例数据" -> onSetUseSample(true)
+                                        "退出示例数据" -> onSetUseSample(false)
+                                    }
+                                },
+                            )
+                        }
                     },
                 )
             }

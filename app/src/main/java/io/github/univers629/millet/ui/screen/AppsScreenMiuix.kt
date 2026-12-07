@@ -1,8 +1,8 @@
 package io.github.univers629.millet.ui.screen
 import top.yukonga.miuix.kmp.basic.InputField
 import io.github.univers629.millet.ui.util.MilletRefreshTexts
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
@@ -50,7 +50,6 @@ import io.github.univers629.millet.core.CloudListCodec
 import io.github.univers629.millet.ui.component.AppIconImage
 import io.github.univers629.millet.ui.component.FlatSquircleRowCard
 import io.github.univers629.millet.ui.component.ListLoadingIndicator
-import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.rememberListRevealAlpha
 import io.github.univers629.millet.ui.component.rememberTransitionSettledListReady
@@ -66,11 +65,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
-import io.github.univers629.millet.ui.util.GlassMenuItem
+import io.github.univers629.millet.ui.util.MilletMenuItem
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.univers629.millet.ui.util.ListPopupColumn
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
@@ -229,6 +227,7 @@ fun AppsContent(
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
     val showTopPopup = remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
     val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
     val filteredApps = uiState.filteredApps
@@ -263,32 +262,30 @@ fun AppsContent(
                             contentDescription = "更多选项",
                             onClick = { showTopPopup.value = true },
                             holdDownState = showTopPopup.value,
-                        )
-                        GlassOverlayListPopup(
-                            show = showTopPopup.value,
-                            popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                            alignment = PopupPositionProvider.Align.TopEnd,
-                            onDismissRequest = {
-                                showTopPopup.value = false
-                            },
-                            content = {
-                                ListPopupColumn {
-                                    GlassMenuItem(
-                                        text = "显示系统应用",
-                                        isSelected = showSystemApps,
-                                        optionSize = 1,
-                                        onSelectedIndexChange = {
-                                            onToggleShowSystemApps()
-                                            showTopPopup.value = false
-                                        },
-                                        index = 0
-                                    )
-                                }
-                            }
+                            anchor = menuAnchor,
                         )
                     },
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
+                )
+                MilletListPopup(
+                    show = showTopPopup.value,
+                    anchor = menuAnchor,
+                    onDismissRequest = {
+                        showTopPopup.value = false
+                    },
+                    content = {
+                        MilletMenuItem(
+                            text = "显示系统应用",
+                            isSelected = showSystemApps,
+                            optionSize = 1,
+                            onSelectedIndexChange = {
+                                onToggleShowSystemApps()
+                                showTopPopup.value = false
+                            },
+                            index = 0
+                        )
+                    }
                 )
             }
         },
@@ -352,12 +349,11 @@ fun AppsContent(
                                 .padding(horizontal = 12.dp)
                                 .padding(top = 4.dp, bottom = 10.dp)
                         ) {
-                            GlassDropdownPreference(
+                            MilletDropdownPreference(
                                 title = "策略分类",
                                 items = categoryItems,
                                 selectedIndex = selectedCategoryIndex.coerceIn(0, AppCategoryFilter.entries.lastIndex),
                                 onSelectedIndexChange = onSelectedCategoryIndexChange,
-                                backdrop = backdrop,
                             )
                         }
                     }

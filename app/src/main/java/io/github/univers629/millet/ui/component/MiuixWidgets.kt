@@ -1,6 +1,5 @@
 package io.github.univers629.millet.ui.component
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
-import top.yukonga.miuix.kmp.glass.GlassPopupItem
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -39,26 +38,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.univers629.millet.ui.theme.LocalPopupMaterial
+import io.github.univers629.millet.ui.theme.PopupMaterial
 import io.github.univers629.millet.ui.theme.isInDarkTheme
 import kotlin.math.abs
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.basic.DropdownColors
-import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.nav.core.LocalNavTransitionScope
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.theme.MiuixTheme.isDynamicColor
@@ -271,48 +269,52 @@ fun WarningCard(
     }
 }
 
+/**
+ * 设置项下拉：按 [LocalPopupMaterial] 分派玻璃下拉菜单或 Miuix 经典下拉菜单。
+ *
+ * 玻璃档从 [PopupBackdropHolder] 取当前页面采样，纯色档不采样背景，直接走
+ * `OverlayDropdownPreference`，调用方无需再传 backdrop。
+ */
 @Composable
-fun DropdownItem(
+fun MilletDropdownPreference(
+    title: String,
+    items: List<String>,
+    selectedIndex: Int,
+    onSelectedIndexChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    text: String,
-    optionSize: Int,
-    index: Int,
-    dropdownColors: DropdownColors = DropdownDefaults.dropdownColors(),
-    onSelectedIndexChange: (Int) -> Unit
+    summary: String? = null,
+    startAction: @Composable (() -> Unit)? = null,
+    bottomAction: (@Composable () -> Unit)? = null,
+    insideMargin: PaddingValues = BasicComponentDefaults.InsideMargin,
+    enabled: Boolean = true,
 ) {
-    // OS4 玻璃菜单项：按压即时高亮、松手渐隐，与 GlassPopup 动效一致
-    GlassPopupItem(
-        text = text,
-        modifier = modifier,
-        onClick = { onSelectedIndexChange(index) },
-    )
-}
+    when (LocalPopupMaterial.current) {
+        PopupMaterial.Glass -> GlassDropdownPreference(
+            onSelectedIndexChange = onSelectedIndexChange,
+            items = items,
+            selectedIndex = selectedIndex,
+            title = title,
+            backdrop = PopupBackdropHolder.current,
+            modifier = modifier,
+            enabled = enabled,
+            summary = summary,
+            startAction = startAction,
+            bottomAction = bottomAction,
+            insideMargin = insideMargin,
+        )
 
-object ListPopupDefaults {
-    val MenuPositionProvider = object : PopupPositionProvider {
-        override fun calculatePosition(
-            anchorBounds: IntRect,
-            windowBounds: IntRect,
-            layoutDirection: LayoutDirection,
-            popupContentSize: IntSize,
-            popupMargin: IntRect,
-            alignment: PopupPositionProvider.Align,
-        ): IntOffset {
-            val offsetX = anchorBounds.right - popupContentSize.width - popupMargin.right
-            val offsetY = anchorBounds.bottom + popupMargin.top
-            return IntOffset(
-                x = offsetX.coerceIn(
-                    windowBounds.left,
-                    (windowBounds.right - popupContentSize.width - popupMargin.right).coerceAtLeast(windowBounds.left),
-                ),
-                y = offsetY.coerceIn(
-                    (windowBounds.top + popupMargin.top).coerceAtMost(windowBounds.bottom - popupContentSize.height - popupMargin.bottom),
-                    windowBounds.bottom - popupContentSize.height - popupMargin.bottom,
-                ),
-            )
-        }
-
-        override fun getMargins(): PaddingValues = PaddingValues(start = 20.dp)
+        PopupMaterial.Solid -> OverlayDropdownPreference(
+            items = items,
+            selectedIndex = selectedIndex,
+            title = title,
+            modifier = modifier,
+            summary = summary,
+            startAction = startAction,
+            bottomAction = bottomAction,
+            insideMargin = insideMargin,
+            enabled = enabled,
+            onSelectedIndexChange = onSelectedIndexChange,
+        )
     }
 }
 

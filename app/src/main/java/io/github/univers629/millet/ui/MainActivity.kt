@@ -26,6 +26,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -76,14 +77,19 @@ import io.github.univers629.millet.ui.screen.ProcessListRoute
 import io.github.univers629.millet.ui.screen.SettingsRoute
 import io.github.univers629.millet.ui.screen.ThemeSettingsScreenMiuix
 import io.github.univers629.millet.ui.screen.TombStatsScreenMiuix
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.milletNavTransition
 import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.theme.LocalPopupMaterial
+import io.github.univers629.millet.ui.theme.PopupMaterial
 import io.github.univers629.millet.ui.theme.UiThemeState
 import io.github.univers629.millet.ui.theme.XMilletMiuixTheme
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateDownloadState
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
+import io.github.univers629.millet.ui.util.LocalPopupMenuBackdrop
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.MainShellViewModel
@@ -95,7 +101,9 @@ import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.nav.core.NavBackStack
+import top.yukonga.miuix.kmp.nav.core.NavCornerClipMode
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.NavKey
@@ -359,6 +367,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val enableBlur = LocalEnableBlur.current
+        val shaderSupported = isRuntimeShaderSupported()
+        // 底部面板与对话框严格跟随「背景模糊」；玻璃弹出菜单独立使用 LocalPopupMenuBackdrop，
+        // 两者共用同一个底层 LayerBackdrop 实例，避免开启时多付一层离屏渲染，同时确保关闭背景模糊后底部面板退回纯色。
+        val popupGlass = LocalPopupMaterial.current == PopupMaterial.Glass
+        val rootBackdropNeeded = shaderSupported && (enableBlur || popupGlass)
+        val sheetBackdropNeeded = shaderSupported && enableBlur
         val floatingBottomBarStyle = LocalFloatingBottomBarStyle.current
         val surfaceColor = MiuixTheme.colorScheme.surface
 
@@ -371,8 +385,9 @@ class MainActivity : ComponentActivity() {
         val bottomBarBackdrop = rememberBlurBackdrop(enableBlur)
         val fallbackBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
         val popupBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
-        DisposableEffect(popupBackdrop, enableBlur) {
-            PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null
+        val menuBackdrop = if (rootBackdropNeeded) popupBackdrop else null
+        DisposableEffect(popupBackdrop, sheetBackdropNeeded) {
+            PopupBackdropHolder.current = if (sheetBackdropNeeded) popupBackdrop else null
             onDispose {
                 if (PopupBackdropHolder.current === popupBackdrop) {
                     PopupBackdropHolder.current = null
@@ -380,13 +395,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
-        // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        ) {
+        CompositionLocalProvider(LocalPopupMenuBackdrop provides menuBackdrop) {
+            // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
+            // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
             if (updateNoticeDialog) {
                 MiuixConfirmDialog(
                     show = true,
@@ -430,7 +446,7 @@ class MainActivity : ComponentActivity() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (enableBlur) Modifier.layerBackdrop(popupBackdrop) else Modifier)
+                    .then(if (rootBackdropNeeded) Modifier.layerBackdrop(popupBackdrop) else Modifier)
             ) {
                 AnimatedContent(
                     targetState = isProvisioned,
@@ -471,9 +487,24 @@ class MainActivity : ComponentActivity() {
                                 NavSwipeDirection.LeftToRight
                             }
 
+                        val navTransition = remember(themeState.backAnimation, themeState.backExitDirection) {
+                            milletNavTransition(
+                                mode = themeState.backAnimation,
+                                exitDirection = themeState.backExitDirection,
+                            )
+                        }
+                        val cornerClipMode = if (themeState.backAnimation == BackAnimationMode.Scale) {
+                            NavCornerClipMode.All
+                        } else {
+                            NavCornerClipMode.Leading
+                        }
                         NavDisplay(
                             backStack = navigator.backStack,
-                            effects = NavDisplayEffects(cornerClipRadius = rememberNavSystemCornerRadius()),
+                            effects = NavDisplayEffects(
+                                cornerClipRadius = rememberNavSystemCornerRadius(),
+                                cornerClipMode = cornerClipMode,
+                            ),
+                            transition = navTransition,
                             onBack = { navigator.pop() },
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -655,6 +686,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
     }
 
     @Composable
@@ -685,3 +717,4 @@ class MainActivity : ComponentActivity() {
 /** 旧版「桌面图标取色」开关的持久化键，仅用于一次性迁移。 */
 private const val KEY_THEMED_ICON_LEGACY = "ui_themed_icon_enabled"
 private const val KEY_THEMED_ICON_MIGRATED = "ui_themed_icon_migration_done"
+

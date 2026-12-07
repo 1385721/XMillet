@@ -1,5 +1,7 @@
 package io.github.univers629.millet.ui.screen
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.util.MilletMenuItem
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.MilletTopAppBar
@@ -90,10 +92,8 @@ import io.github.univers629.millet.core.PolicyRules
 import io.github.univers629.millet.core.PolicyTemplate
 import io.github.univers629.millet.core.PolicyTemplateCodec
 import io.github.univers629.millet.ui.component.AppIconImage
-import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.FlatSquircleRowCard
 import io.github.univers629.millet.ui.component.ListLoadingIndicator
-import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
@@ -117,9 +117,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import io.github.univers629.millet.ui.util.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -161,6 +159,7 @@ internal fun PolicySubPageScaffold(
     title: String,
     onBack: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
+    popupContent: @Composable () -> Unit = {},
     bottomContent: (@Composable (backdrop: Backdrop, contentUnderTopBar: Boolean) -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
@@ -230,6 +229,7 @@ internal fun PolicySubPageScaffold(
                         }
                     },
                 )
+                popupContent()
             }
         },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
@@ -647,40 +647,43 @@ private fun PolicyTemplateDetailContent(
         Toast.makeText(context, applyResultMessage(describeChanged, result), Toast.LENGTH_LONG).show()
     }
 
+    val showTopPopup = remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
     PolicySubPageScaffold(
         title = template.name,
         onBack = onBack,
         actions = {
             if (!template.builtIn) {
-                val showTopPopup = remember { mutableStateOf(false) }
                 BarIconButton(
                     icon = MiuixIcons.Symbol.MoreCircle,
                     contentDescription = "模板操作",
                     onClick = { showTopPopup.value = true },
                     holdDownState = showTopPopup.value,
+                    anchor = menuAnchor,
                 )
-                GlassOverlayListPopup(
+            }
+        },
+        popupContent = {
+            if (!template.builtIn) {
+                MilletListPopup(
                     show = showTopPopup.value,
-                    popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                    alignment = PopupPositionProvider.Align.TopEnd,
+                    anchor = menuAnchor,
                     onDismissRequest = { showTopPopup.value = false },
                     content = {
-                        ListPopupColumn {
-                            val items = listOf("编辑模板", "删除模板")
-                            items.forEachIndexed { idx, text ->
-                                DropdownItem(
-                                    text = text,
-                                    optionSize = items.size,
-                                    index = idx,
-                                    onSelectedIndexChange = {
-                                        showTopPopup.value = false
-                                        when (idx) {
-                                            0 -> showEditor = true
-                                            1 -> showDeleteConfirm = true
-                                        }
+                        val items = listOf("编辑模板", "删除模板")
+                        items.forEachIndexed { idx, text ->
+                            MilletMenuItem(
+                                text = text,
+                                optionSize = items.size,
+                                index = idx,
+                                onSelectedIndexChange = {
+                                    showTopPopup.value = false
+                                    when (idx) {
+                                        0 -> showEditor = true
+                                        1 -> showDeleteConfirm = true
                                     }
-                                )
-                            }
+                                }
+                            )
                         }
                     }
                 )

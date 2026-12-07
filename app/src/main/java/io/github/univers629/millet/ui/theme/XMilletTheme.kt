@@ -1,6 +1,5 @@
 package io.github.univers629.millet.ui.theme
 
-import android.app.Activity
 import android.content.SharedPreferences
 import android.os.Build
 import android.window.BackEvent
@@ -40,6 +39,8 @@ import androidx.navigationevent.findViewTreeNavigationEventDispatcherOwner
 import androidx.navigationevent.setViewTreeNavigationEventDispatcherOwner
 import androidx.navigationevent.toNavigationEvent
 import io.github.univers629.millet.ui.model.TombSection
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.BackExitDirection
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.core.PrefReader
@@ -47,6 +48,7 @@ import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -54,7 +56,6 @@ import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
 
 val LocalColorMode = staticCompositionLocalOf { 0 }
 val LocalEnableBlur = compositionLocalOf { true }
-val LocalEnableFloatingBottomBar = compositionLocalOf { true }
 val LocalEnableFloatingBottomBarBlur = compositionLocalOf { true }
 
 /** 0 = 关闭，1 = Miuix 悬浮底栏，2 = iOS 液态玻璃。 */
@@ -79,9 +80,11 @@ class UiThemeState(private val prefs: SharedPreferences) {
 
     companion object {
         private const val KEY_THEME_DARK_MODE = "ui_theme_dark_mode" // 0: 跟随系统, 1: 浅色, 2: 深色
-        private const val KEY_MONET_ENABLED = "ui_monet_enabled"     // 默认 false（不启用莫奈动态取色，沿用品牌蓝）
+        private const val KEY_LAST_CUSTOM_KEY_COLOR = "ui_last_custom_key_color" // 手动强调色（关闭动态取色时恢复）
+        private val DEFAULT_CUSTOM_KEY_COLOR = 0xFF2196F3.toInt() // 默认强调色（小米蓝）
         private const val KEY_KEY_COLOR = "ui_key_color"             // 0: 系统壁纸取色, 其余为 ARGB
-        private const val KEY_PALETTE_STYLE = "ui_palette_style"     // ThemePaletteStyle.name
+        private const val KEY_PALETTE_STYLE = "ui_palette_style"      // ThemePaletteStyle.name
+        private const val KEY_COLOR_CUSTOMIZATION = "ui_color_customization" // 取色定制总开关
         private const val KEY_COLOR_SPEC = "ui_color_spec"           // ThemeColorSpec.name
         private const val KEY_ENABLE_BLUR = "ui_enable_blur"         // 顶栏/底栏毛玻璃
         private const val KEY_FLOATING_BAR = "ui_floating_bar"       // 悬浮底栏
@@ -90,7 +93,12 @@ class UiThemeState(private val prefs: SharedPreferences) {
         private const val KEY_PREDICTIVE_BACK = "ui_predictive_back"   // 预测性返回（OnBackInvoked 通道），默认关闭
         private const val KEY_SWIPE_BACK = "ui_swipe_back"             // 横移返回手势，默认开启
         private const val KEY_PROGRESSIVE_BLUR = "ui_progressive_blur" // 顶栏/底栏渐进式模糊
+        private const val KEY_POPUP_MATERIAL = "ui_popup_material"     // 弹出菜单材质（0 玻璃 / 1 纯色）
+        private const val KEY_AMOLED_BLACK = "ui_amoled_black"         // AMOLED 纯黑背景，默认关闭
         private const val KEY_TOMB_SECTIONS = "ui_tomb_sections"       // 墓碑统计页显示的板块
+        private const val KEY_BACK_ANIMATION = "ui_back_animation"     // 返回动画（0 Miuix 默认 / 1 无动画 / 2 Scale）
+        private const val KEY_BACK_EXIT_DIRECTION = "ui_back_exit_direction" // Scale 档的退出方向（0 跟随手势 / 1 向右 / 2 向左）
+        private const val KEY_COLOR_CUSTOMIZATION_V2 = "ui_color_customization_v2" // 旧版莫奈开关迁移标记
         private const val KEY_TOMB_SECTIONS_V2 = "ui_tomb_sections_v2" // 板块偏好迁移标记（新增「深睡归因」后置位）
         private const val KEY_TOMB_SECTIONS_V3 = "ui_tomb_sections_v3" // 板块偏好迁移标记（补回「系统记录」后置位）
     }
@@ -164,7 +172,7 @@ class UiThemeState(private val prefs: SharedPreferences) {
     var darkMode by mutableIntStateOf(prefs.getInt(KEY_THEME_DARK_MODE, 0))
         private set
 
-    var monetEnabled by mutableStateOf(prefs.getBoolean(KEY_MONET_ENABLED, false))
+    var lastCustomKeyColor by mutableIntStateOf(prefs.getInt(KEY_LAST_CUSTOM_KEY_COLOR, DEFAULT_CUSTOM_KEY_COLOR))
         private set
 
     var keyColor by mutableIntStateOf(prefs.getInt(KEY_KEY_COLOR, 0))
@@ -189,6 +197,31 @@ class UiThemeState(private val prefs: SharedPreferences) {
         }.getOrDefault(ThemeColorSpec.Spec2021)
     )
         private set
+
+    /** 取色定制总开关：默认关闭（不使用莫奈取色，沿用默认品牌色）。 */
+    var colorCustomizationEnabled by mutableStateOf(
+        prefs.getBoolean(KEY_COLOR_CUSTOMIZATION, false)
+    )
+        private set
+
+    init {
+        if (!prefs.getBoolean(KEY_COLOR_CUSTOMIZATION_V2, false)) {
+            val editor = prefs.edit().putBoolean(KEY_COLOR_CUSTOMIZATION_V2, true)
+            if (!prefs.contains(KEY_COLOR_CUSTOMIZATION)) {
+                val legacyMonet = prefs.getBoolean("ui_monet_enabled", false)
+                if (legacyMonet) {
+                    colorCustomizationEnabled = true
+                    editor.putBoolean(KEY_COLOR_CUSTOMIZATION, true)
+                }
+            }
+            val existingKeyColor = prefs.getInt(KEY_KEY_COLOR, 0)
+            if (existingKeyColor != 0 && !prefs.contains(KEY_LAST_CUSTOM_KEY_COLOR)) {
+                lastCustomKeyColor = existingKeyColor
+                editor.putInt(KEY_LAST_CUSTOM_KEY_COLOR, existingKeyColor)
+            }
+            editor.apply()
+        }
+    }
 
     var enableBlur by mutableStateOf(prefs.getBoolean(KEY_ENABLE_BLUR, true))
         private set
@@ -217,6 +250,22 @@ class UiThemeState(private val prefs: SharedPreferences) {
     var enableSwipeBack by mutableStateOf(prefs.getBoolean(KEY_SWIPE_BACK, true))
         private set
 
+    /** 子页返回动画档位，默认跟随 Miuix 官方转场。 */
+    var backAnimation by mutableStateOf(
+        BackAnimationMode.fromPreferenceIndex(
+            prefs.getInt(KEY_BACK_ANIMATION, BackAnimationMode.Miuix.preferenceIndex)
+        )
+    )
+        private set
+
+    /** Scale 档的退出方向，仅在该档生效。 */
+    var backExitDirection by mutableStateOf(
+        BackExitDirection.fromPreferenceIndex(
+            prefs.getInt(KEY_BACK_EXIT_DIRECTION, BackExitDirection.FollowGesture.preferenceIndex)
+        )
+    )
+        private set
+
     var enableProgressiveBlur by mutableStateOf(prefs.getBoolean(KEY_PROGRESSIVE_BLUR, true))
         private set
 
@@ -240,9 +289,29 @@ class UiThemeState(private val prefs: SharedPreferences) {
             .apply()
     }
 
-    fun updateEnableProgressiveBlur(enabled: Boolean) {
-        enableProgressiveBlur = enabled
-        prefs.edit().putBoolean(KEY_PROGRESSIVE_BLUR, enabled).apply()
+    /**
+     * AMOLED 纯黑背景：仅在深色模式下生效，把背景与表面压到纯黑、容器保留最小台阶，
+     * 让 OLED 屏省电并得到干净的纯黑观感。
+     */
+    var amoledBlack by mutableStateOf(prefs.getBoolean(KEY_AMOLED_BLACK, false))
+        private set
+
+    fun updateAmoledBlack(enabled: Boolean) {
+        amoledBlack = enabled
+        prefs.edit().putBoolean(KEY_AMOLED_BLACK, enabled).apply()
+    }
+
+    /** 弹出菜单材质：玻璃（从按钮变形展开）或纯色（Miuix 经典 ListPopup 面板）。 */
+    var popupMaterial by mutableStateOf(
+        PopupMaterial.fromPreferenceIndex(
+            prefs.getInt(KEY_POPUP_MATERIAL, PopupMaterial.Glass.preferenceIndex)
+        )
+    )
+        private set
+
+    fun updatePopupMaterial(material: PopupMaterial) {
+        popupMaterial = material
+        prefs.edit().putInt(KEY_POPUP_MATERIAL, material.preferenceIndex).apply()
     }
 
     fun updateDarkMode(mode: Int) {
@@ -250,14 +319,28 @@ class UiThemeState(private val prefs: SharedPreferences) {
         prefs.edit().putInt(KEY_THEME_DARK_MODE, darkMode).apply()
     }
 
-    fun updateMonetEnabled(enabled: Boolean) {
-        monetEnabled = enabled
-        prefs.edit().putBoolean(KEY_MONET_ENABLED, enabled).apply()
+    fun updateColorCustomization(enabled: Boolean) {
+        colorCustomizationEnabled = enabled
+        prefs.edit().putBoolean(KEY_COLOR_CUSTOMIZATION, enabled).apply()
+    }
+
+    /** 强调色是否来自壁纸取色（keyColor == 0 即动态取色）。 */
+    val dynamicColor: Boolean
+        get() = keyColor == 0
+
+    /** 在「动态取色（壁纸）」与「上次手动选择的强调色」之间切换。 */
+    fun setDynamicColor(enabled: Boolean) {
+        updateKeyColor(if (enabled) 0 else lastCustomKeyColor)
     }
 
     fun updateKeyColor(colorArgb: Int) {
         keyColor = colorArgb
-        prefs.edit().putInt(KEY_KEY_COLOR, colorArgb).apply()
+        val editor = prefs.edit().putInt(KEY_KEY_COLOR, colorArgb)
+        if (colorArgb != 0) {
+            lastCustomKeyColor = colorArgb
+            editor.putInt(KEY_LAST_CUSTOM_KEY_COLOR, colorArgb)
+        }
+        editor.apply()
     }
 
     fun updatePaletteStyle(style: ThemePaletteStyle) {
@@ -268,11 +351,6 @@ class UiThemeState(private val prefs: SharedPreferences) {
     fun updateColorSpec(spec: ThemeColorSpec) {
         colorSpec = spec
         prefs.edit().putString(KEY_COLOR_SPEC, spec.name).apply()
-    }
-
-    fun updateEnableBlur(enabled: Boolean) {
-        enableBlur = enabled
-        prefs.edit().putBoolean(KEY_ENABLE_BLUR, enabled).apply()
     }
 
     fun updateFloatingBottomBarStyle(style: Int) {
@@ -294,11 +372,22 @@ class UiThemeState(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_SWIPE_BACK, enabled).apply()
     }
 
+    fun updateBackAnimation(mode: BackAnimationMode) {
+        backAnimation = mode
+        prefs.edit().putInt(KEY_BACK_ANIMATION, mode.preferenceIndex).apply()
+    }
+
+    fun updateBackExitDirection(direction: BackExitDirection) {
+        backExitDirection = direction
+        prefs.edit().putInt(KEY_BACK_EXIT_DIRECTION, direction.preferenceIndex).apply()
+    }
+
     /**
-     * 计算传给 Miuix ThemeController 的 ColorSchemeMode 编码（对齐 KernelSU MiuixTheme）。
+     * 计算传给 Miuix ThemeController 的 ColorSchemeMode 编码：
+     * 关闭取色定制时不使用莫奈（保持默认品牌蓝），开启后使用对应莫奈模式。
      */
     val effectiveColorMode: Int
-        get() = if (monetEnabled) {
+        get() = if (colorCustomizationEnabled) {
             when (darkMode) {
                 1 -> 4 // MonetLight
                 2 -> 5 // MonetDark
@@ -359,7 +448,7 @@ private fun registerPredictiveBackInput(
 }
 
 /**
- * XMillet 全局 Miuix 主题包装器（复刻 KernelSU MiuixTheme 实现，支持莫奈壁纸取色、15 色种子、PaletteStyle 与 ColorSpec）。
+ * XMillet 全局 Miuix 主题包装器（默认品牌蓝，开启取色定制后支持莫奈壁纸取色、16 色种子、PaletteStyle 与 ColorSpec）。
  */
 @Composable
 fun XMilletMiuixTheme(
@@ -369,12 +458,23 @@ fun XMilletMiuixTheme(
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val colorMode = themeState.effectiveColorMode
-    val isDark = isInDarkTheme(colorMode, systemDark)
+    val isDark = when (colorMode) {
+        1, 4 -> false
+        2, 5, 6 -> true
+        else -> systemDark
+    }
     // 全局卡片点击锁：跳转与折叠动画期间忽略其它卡片点击，避免连点触发多次跳转。
     val cardClickLock = remember { CardClickLock() }
 
-    val dynamicSeedColor: Color? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (themeState.keyColor == 0) {
+    val customizationOn = themeState.colorCustomizationEnabled
+    val seedKeyColor = if (customizationOn) themeState.keyColor else 0
+    val effectivePaletteStyle = if (customizationOn) themeState.paletteStyle else ThemePaletteStyle.TonalSpot
+    val effectiveColorSpec = if (customizationOn) themeState.colorSpec else ThemeColorSpec.Spec2021
+
+    val dynamicSeedColor: Color? = if (!customizationOn) {
+        null
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (seedKeyColor == 0) {
             val dynamicScheme = if (isDark) {
                 dynamicDarkColorScheme(context)
             } else {
@@ -382,10 +482,10 @@ fun XMilletMiuixTheme(
             }
             dynamicScheme.primary
         } else {
-            Color(themeState.keyColor)
+            Color(seedKeyColor)
         }
-    } else if (themeState.keyColor != 0) {
-        Color(themeState.keyColor)
+    } else if (seedKeyColor != 0) {
+        Color(seedKeyColor)
     } else {
         Color(0xFF2196F3)
     }
@@ -394,8 +494,8 @@ fun XMilletMiuixTheme(
         colorMode,
         dynamicSeedColor,
         isDark,
-        themeState.paletteStyle,
-        themeState.colorSpec
+        effectivePaletteStyle,
+        effectiveColorSpec
     ) {
         when (colorMode) {
             1 -> ThemeController(ColorSchemeMode.Light)
@@ -404,134 +504,162 @@ fun XMilletMiuixTheme(
                 ColorSchemeMode.MonetSystem,
                 keyColor = dynamicSeedColor,
                 isDark = isDark,
-                paletteStyle = themeState.paletteStyle,
-                colorSpec = themeState.colorSpec,
+                paletteStyle = effectivePaletteStyle,
+                colorSpec = effectiveColorSpec,
             )
             4 -> ThemeController(
                 ColorSchemeMode.MonetLight,
                 keyColor = dynamicSeedColor,
                 isDark = false,
-                paletteStyle = themeState.paletteStyle,
-                colorSpec = themeState.colorSpec,
+                paletteStyle = effectivePaletteStyle,
+                colorSpec = effectiveColorSpec,
             )
             5 -> ThemeController(
                 ColorSchemeMode.MonetDark,
                 keyColor = dynamicSeedColor,
                 isDark = true,
-                paletteStyle = themeState.paletteStyle,
-                colorSpec = themeState.colorSpec,
+                paletteStyle = effectivePaletteStyle,
+                colorSpec = effectiveColorSpec,
             )
             else -> ThemeController(ColorSchemeMode.System)
         }
     }
 
     MiuixTheme(controller = controller) {
-        LaunchedEffect(isDark) {
-            val activity = context as? ComponentActivity ?: return@LaunchedEffect
-            val statusBarStyle = if (isDark) {
-                SystemBarStyle.dark(Color.Transparent.toArgb())
-            } else {
-                SystemBarStyle.light(Color.Transparent.toArgb(), Color.Transparent.toArgb())
-            }
-            val navigationBarStyle = if (isDark) {
-                SystemBarStyle.dark(Color.Transparent.toArgb())
-            } else {
-                SystemBarStyle.light(Color.Transparent.toArgb(), Color.Transparent.toArgb())
-            }
-            activity.enableEdgeToEdge(
-                statusBarStyle = statusBarStyle,
-                navigationBarStyle = navigationBarStyle,
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                (activity as? Activity)?.window?.isNavigationBarContrastEnforced = false
-            }
+        // AMOLED 纯黑在 MiuixTheme(controller) 内部读取 colorScheme，避免外层重复触发整套莫奈色板计算。
+        val amoledColors = if (isDark && themeState.amoledBlack) {
+            MiuixTheme.colorScheme.amoledPalette()
+        } else {
+            null
         }
-
-        val view = LocalView.current
-        val activity = context as? ComponentActivity
-        // 只在首次组合时决定返回事件分发器的归属，并在 activity/view 不变期间保持稳定。
-        // 旧实现每次重组都重新读取 LocalNavigationEventDispatcherOwner：首次组合后自建分发器会被
-        // 挂到 decorView 上，下一次重组（例如切换外观开关）就会把它误判为「宿主已提供」，
-        // 进而移除返回输入并清空 ViewTree 归属，导致返回手势直接退到桌面；
-        // 再切一次开关又会新建分发器恢复功能，表现为返回首页随开关状态时好时坏。
-        val (navOwner, ownsDispatcher) = remember(activity, view) {
-            val existing = (activity as? NavigationEventDispatcherOwner)
-                ?: view.findViewTreeNavigationEventDispatcherOwner()
-            if (existing != null) {
-                existing to false
-            } else {
-                // 没有任何处理器消费返回时，交回 Activity 的默认行为（结束当前页面）。
-                val dispatcher = NavigationEventDispatcher(
-                    onBackCompletedFallback = OnBackCompletedFallback { activity?.finish() }
+        AmoledColors(amoledColors) {
+            LaunchedEffect(isDark) {
+                val activity = context as? ComponentActivity ?: return@LaunchedEffect
+                val statusBarStyle = if (isDark) {
+                    SystemBarStyle.dark(Color.Transparent.toArgb())
+                } else {
+                    SystemBarStyle.light(Color.Transparent.toArgb(), Color.Transparent.toArgb())
+                }
+                val navigationBarStyle = if (isDark) {
+                    SystemBarStyle.dark(Color.Transparent.toArgb())
+                } else {
+                    SystemBarStyle.light(Color.Transparent.toArgb(), Color.Transparent.toArgb())
+                }
+                activity.enableEdgeToEdge(
+                    statusBarStyle = statusBarStyle,
+                    navigationBarStyle = navigationBarStyle,
                 )
-                val owner: NavigationEventDispatcherOwner = object : NavigationEventDispatcherOwner {
-                    override val navigationEventDispatcher: NavigationEventDispatcher = dispatcher
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    activity.window?.isNavigationBarContrastEnforced = false
                 }
-                owner to true
             }
-        }
-        if (ownsDispatcher) {
-            DisposableEffect(navOwner, activity, view, themeState.enablePredictiveBack) {
-                val targetView = activity?.window?.decorView ?: view
-                if (targetView.findViewTreeNavigationEventDispatcherOwner() == null) {
-                    targetView.setViewTreeNavigationEventDispatcherOwner(navOwner)
+
+            val view = LocalView.current
+            val activity = context as? ComponentActivity
+            // 只在首次组合时决定返回事件分发器的归属，并在 activity/view 不变期间保持稳定。
+            // 旧实现每次重组都重新读取 LocalNavigationEventDispatcherOwner：首次组合后自建分发器会被
+            // 挂到 decorView 上，下一次重组（例如切换外观开关）就会把它误判为「宿主已提供」，
+            // 进而移除返回输入并清空 ViewTree 归属，导致返回手势直接退到桌面；
+            // 再次切换开关时又会新建分发器，使返回导航随开关切换交替失效。
+            val (navOwner, ownsDispatcher) = remember(activity, view) {
+                val existing = (activity as? NavigationEventDispatcherOwner)
+                    ?: view.findViewTreeNavigationEventDispatcherOwner()
+                if (existing != null) {
+                    existing to false
+                } else {
+                    // 没有任何处理器消费返回时，交回 Activity 的默认行为（结束当前页面）。
+                    val dispatcher = NavigationEventDispatcher(
+                        onBackCompletedFallback = OnBackCompletedFallback { activity?.finish() }
+                    )
+                    val owner: NavigationEventDispatcherOwner = object : NavigationEventDispatcherOwner {
+                        override val navigationEventDispatcher: NavigationEventDispatcher = dispatcher
+                    }
+                    owner to true
                 }
-                val dispatcher = navOwner.navigationEventDispatcher
-                // Android 14 及以上且开关开启时才走 OnBackInvoked 通道：注册一个常驻回调
-                // （而不是交给 navigationevent 的 OnBackInvokedInput，后者只在存在启用中的
-                // handler 时才注册，空档期会让位给 framework 的 CompatOnBackInvokedCallback，
-                // 该回调把返回重新合成成 BACK 键事件，又被 NativePreImeInputStage 拦回
-                // onBackInvoked，形成自循环）。13 上没有预测动画，且 ROM 的兼容回调会与自建
-                // 回调互相触发，因此始终走下面的 onBackPressed 通道。
-                val predictiveInput =
-                    if (activity != null && supportsPredictiveBack && themeState.enablePredictiveBack) {
-                        registerPredictiveBackInput(activity, dispatcher)
+            }
+            if (ownsDispatcher) {
+                DisposableEffect(navOwner, activity, view, themeState.enablePredictiveBack) {
+                    val targetView = activity?.window?.decorView ?: view
+                    if (targetView.findViewTreeNavigationEventDispatcherOwner() == null) {
+                        targetView.setViewTreeNavigationEventDispatcherOwner(navOwner)
+                    }
+                    val dispatcher = navOwner.navigationEventDispatcher
+                    // Android 14 及以上且开关开启时才走 OnBackInvoked 通道：注册一个常驻回调
+                    // （而不是交给 navigationevent 的 OnBackInvokedInput，后者只在存在启用中的
+                    // handler 时才注册，空档期会让位给 framework 的 CompatOnBackInvokedCallback，
+                    // 该回调把返回重新合成成 BACK 键事件，又被 NativePreImeInputStage 拦回
+                    // onBackInvoked，形成自循环）。13 上没有预测动画，且 ROM 的兼容回调会与自建
+                    // 回调互相触发，因此始终走下面的 onBackPressed 通道。
+                    val predictiveInput =
+                        if (activity != null && supportsPredictiveBack && themeState.enablePredictiveBack) {
+                            registerPredictiveBackInput(activity, dispatcher)
+                        } else {
+                            null
+                        }
+                    // 其余情况 framework 不会把返回键交给 OnBackInvoked 通道，需要自己把
+                    // onBackPressed 通道的事件转发成导航事件，浮层与 NavDisplay 才能继续仲裁。
+                    val legacyCallback = if (activity != null && predictiveInput == null) {
+                        val bridge = DirectNavigationEventInput()
+                        dispatcher.addInput(bridge, NavigationEventDispatcher.PRIORITY_DEFAULT)
+                        val callback = object : OnBackPressedCallback(true) {
+                            override fun handleOnBackPressed() {
+                                bridge.backCompleted()
+                            }
+                        }
+                        activity.onBackPressedDispatcher.addCallback(activity, callback)
+                        (bridge to callback)
                     } else {
                         null
                     }
-                // 其余情况 framework 不会把返回键交给 OnBackInvoked 通道，需要自己把
-                // onBackPressed 通道的事件转发成导航事件，浮层与 NavDisplay 才能继续仲裁。
-                val legacyCallback = if (activity != null && predictiveInput == null) {
-                    val bridge = DirectNavigationEventInput()
-                    dispatcher.addInput(bridge, NavigationEventDispatcher.PRIORITY_DEFAULT)
-                    val callback = object : OnBackPressedCallback(true) {
-                        override fun handleOnBackPressed() {
-                            bridge.backCompleted()
+                    onDispose {
+                        predictiveInput?.let { (callback, bridge) ->
+                            try { activity?.onBackInvokedDispatcher?.unregisterOnBackInvokedCallback(callback) } catch (_: Throwable) {}
+                            try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
                         }
-                    }
-                    activity.onBackPressedDispatcher.addCallback(activity, callback)
-                    (bridge to callback)
-                } else {
-                    null
-                }
-                onDispose {
-                    predictiveInput?.let { (callback, bridge) ->
-                        try { activity?.onBackInvokedDispatcher?.unregisterOnBackInvokedCallback(callback) } catch (_: Throwable) {}
-                        try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
-                    }
-                    legacyCallback?.let { (bridge, callback) ->
-                        callback.remove()
-                        try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
-                    }
-                    if (targetView.findViewTreeNavigationEventDispatcherOwner() === navOwner) {
-                        targetView.setViewTreeNavigationEventDispatcherOwner(null)
+                        legacyCallback?.let { (bridge, callback) ->
+                            callback.remove()
+                            try { dispatcher.removeInput(bridge) } catch (_: Throwable) {}
+                        }
+                        if (targetView.findViewTreeNavigationEventDispatcherOwner() === navOwner) {
+                            targetView.setViewTreeNavigationEventDispatcherOwner(null)
+                        }
                     }
                 }
             }
-        }
 
-        CompositionLocalProvider(
-            LocalNavigationEventDispatcherOwner provides navOwner,
-            LocalColorMode provides colorMode,
-            LocalBlurMode provides themeState.blurMode,
-            LocalCardClickLock provides cardClickLock,
-            LocalEnableBlur provides themeState.blurMode.enabled,
-            LocalEnableFloatingBottomBar provides themeState.enableFloatingBottomBar,
-            LocalEnableFloatingBottomBarBlur provides themeState.enableFloatingBottomBarBlur,
-            LocalFloatingBottomBarStyle provides themeState.floatingBottomBarStyle,
-            LocalEnableProgressiveBlur provides themeState.blurMode.progressive,
-        ) {
-            content()
+            CompositionLocalProvider(
+                LocalNavigationEventDispatcherOwner provides navOwner,
+                LocalColorMode provides colorMode,
+                LocalBlurMode provides themeState.blurMode,
+                LocalCardClickLock provides cardClickLock,
+                LocalEnableBlur provides themeState.blurMode.enabled,
+                LocalEnableFloatingBottomBarBlur provides themeState.enableFloatingBottomBarBlur,
+                LocalFloatingBottomBarStyle provides themeState.floatingBottomBarStyle,
+                LocalEnableProgressiveBlur provides themeState.blurMode.progressive,
+                LocalPopupMaterial provides themeState.popupMaterial,
+            ) {
+                content()
+            }
         }
     }
 }
+
+/** 在同一层级稳定套用 AMOLED 纯黑配色或沿用当前主题配色，避免分支重建子树。 */
+@Composable
+private fun AmoledColors(colors: Colors?, content: @Composable () -> Unit) {
+    // 结构必须保持稳定：无论是否开启 AMOLED 都走同一层 MiuixTheme(colors = …)。
+    // 若按 colors 是否为 null 分支，切换时 Compose 会把整棵子树重建，
+    // 导致页面栈丢失并重置回主页。
+    MiuixTheme(colors = colors ?: MiuixTheme.colorScheme, content = content)
+}
+
+/** AMOLED 纯黑：背景与表面纯黑，容器用极小的明度台阶保持层次。 */
+private fun Colors.amoledPalette(): Colors = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceVariant = Color(0xFF080808),
+    surfaceContainer = Color(0xFF0D0D0D),
+    surfaceContainerHigh = Color(0xFF141414),
+    surfaceContainerHighest = Color(0xFF1B1B1B),
+)
+

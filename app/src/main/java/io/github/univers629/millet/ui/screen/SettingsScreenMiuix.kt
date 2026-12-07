@@ -2,7 +2,7 @@ package io.github.univers629.millet.ui.screen
 import io.github.univers629.millet.ui.component.ProgressiveDialogLayout
 import io.github.univers629.millet.ui.component.FoldablePreferenceCard
 import io.github.univers629.millet.ui.component.FoldablePreferenceSection
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
 import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 
@@ -368,7 +368,7 @@ fun SettingsContent(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 12.dp)
                     ) {
-                        GlassDropdownPreference(backdrop = backdrop, 
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
@@ -385,6 +385,23 @@ fun SettingsContent(
                             onSelectedIndexChange = { themeState.updateDarkMode(it) }
                         )
 
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.DisplayBrightness),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "AMOLED 纯黑背景",
+                            summary = "仅在深色模式下生效",
+                            checked = themeState.amoledBlack,
+                            onCheckedChange = { themeState.updateAmoledBlack(it) }
+                        )
+
                         ArrowPreference(
                             startAction = {
                                 Icon(
@@ -397,7 +414,7 @@ fun SettingsContent(
                                 )
                             },
                             title = "外观个性化",
-                            summary = "悬浮底栏、玻璃材质和动态取色",
+                            summary = "悬浮底栏、弹出菜单材质、模糊与动态取色",
                             onClick = onOpenAppearance
                         )
                     }

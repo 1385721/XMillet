@@ -20,6 +20,7 @@ enum class GateReason(
     ACCESSIBILITY_SERVICE("accessibility", "已启用无障碍服务", blocksFreeze = true, recordsProtectStat = false),
     UNKNOWN_SERVICE_ROLES("unknown_service_roles", "服务角色未就绪保守保护", blocksFreeze = true, recordsProtectStat = false),
     AUTOFILL_CREDENTIAL_SESSION("autofill_credential_session", "自动填充/通行密钥会话", blocksFreeze = true, recordsProtectStat = false),
+    ACTIVE_LOW_LATENCY_CODEC("low_latency_codec", "低延迟硬件视频解码保护", blocksFreeze = true, recordsProtectStat = true),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
     ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
@@ -76,6 +77,7 @@ internal class AppGateContext(
     private val isActiveAutofillService: () -> Boolean = { false },
     private val isInActiveAutofillOrCredentialSession: () -> Boolean = { false },
     private val isActiveNetworkTransfer: () -> Boolean = { false },
+    private val hasActiveLowLatencyCodec: () -> Boolean = { false },
     private val isForegroundBinderBound: () -> Boolean = { false },
     private val isWidgetApp: () -> Boolean = { false },
 ) {
@@ -95,6 +97,7 @@ internal class AppGateContext(
     private var cachedAutofillService: Boolean? = null
     private var cachedAutofillOrCredentialSession: Boolean? = null
     private var cachedNetworkTransfer: Boolean? = null
+    private var cachedLowLatencyCodec: Boolean? = null
     private var cachedForegroundBinder: Boolean? = null
     private var cachedWidgetApp: Boolean? = null
 
@@ -122,6 +125,9 @@ internal class AppGateContext(
 
     fun isActiveNetworkTransfer(): Boolean =
         cachedNetworkTransfer ?: isActiveNetworkTransfer.invoke().also { cachedNetworkTransfer = it }
+
+    fun hasActiveLowLatencyCodec(): Boolean =
+        cachedLowLatencyCodec ?: hasActiveLowLatencyCodec.invoke().also { cachedLowLatencyCodec = it }
 
     fun isForegroundBinderBound(): Boolean =
         cachedForegroundBinder ?: isForegroundBinderBound.invoke().also { cachedForegroundBinder = it }
@@ -166,6 +172,9 @@ internal object GateDecision {
         }
         if (ctx.isInActiveAutofillOrCredentialSession()) {
             return GateReason.AUTOFILL_CREDENTIAL_SESSION
+        }
+        if (ctx.uid >= 10000 && ctx.hasActiveLowLatencyCodec()) {
+            return GateReason.ACTIVE_LOW_LATENCY_CODEC
         }
         val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (checkFgs &&

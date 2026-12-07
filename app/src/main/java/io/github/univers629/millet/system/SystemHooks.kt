@@ -197,6 +197,11 @@ object SystemHooks {
         AutofillCredentialShield.buildS58AutofillEndHook(),
         AutofillCredentialShield.buildS59CredentialStartHook(),
         AutofillCredentialShield.buildS60CredentialEndHook(),
+        HardwareCodecGuard.buildS61NoteStartVideoHook(),
+        HardwareCodecGuard.buildS62NoteStopVideoHook(),
+        HardwareCodecGuard.buildS63NoteResetVideoHook(),
+        FrozenSensorController.buildS64NoteStartSensorHook(),
+        FrozenSensorController.buildS65NoteStopSensorHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -290,6 +295,9 @@ object SystemHooks {
         try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
         try { OnDemandDownloadShield.onHotReloading() } catch (_: Throwable) {}
         try { AutofillCredentialShield.onHotReloading() } catch (_: Throwable) {}
+        // 冻结联动暂停的传感器必须在卸载前恢复，且先于 BackgroundMemoryExecutor 退出
+        try { FrozenSensorController.onHotReloading() } catch (_: Throwable) {}
+        try { HardwareCodecGuard.onHotReloading() } catch (_: Throwable) {}
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.ModernInvokerCache.clear() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}

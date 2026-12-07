@@ -132,7 +132,10 @@ object ForceFreezeBridge {
                 skipped++
                 continue
             }
-            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
+            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) } ||
+                HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
+                SystemState.isUseDynamicIsLand(uid)
+            ) {
                 complete = false
                 skipped++
                 continue
@@ -141,6 +144,12 @@ object ForceFreezeBridge {
                 is FreezeOutcome.Done -> if (outcome.accepted) {
                     frozen++
                     MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                    FrozenSensorController.onUidsFrozen(
+                        uids = listOf(uid),
+                        fromXMilletBridge = true,
+                        fromWho = FROM_WHO_MILLET,
+                        reason = FORCE_FREEZE_REASON,
+                    )
                 } else {
                     complete = false
                     Logger.info("强制冻结 $policyTarget($uid) 未被原生接口接受")
@@ -213,11 +222,24 @@ object ForceFreezeBridge {
                         skipDetails.add("$uid($pkg):fgs")
                         continue
                     }
+                    if (HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
+                        SystemState.isUseDynamicIsLand(uid)
+                    ) {
+                        skipped++
+                        skipDetails.add("$uid($pkg):media_or_island")
+                        continue
+                    }
                     when (val outcome = invoker(service, uid, "XMillet DualScrOff", !inForce)) {
                         is FreezeOutcome.Done -> {
                             if (outcome.accepted) {
                                 frozen++
                                 MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                                FrozenSensorController.onUidsFrozen(
+                                    uids = listOf(uid),
+                                    fromXMilletBridge = true,
+                                    fromWho = FROM_WHO_MILLET,
+                                    reason = "XMillet DualScrOff",
+                                )
                             } else {
                                 skipped++
                                 skipDetails.add("$uid($pkg):false")
@@ -279,6 +301,12 @@ object ForceFreezeBridge {
             is FreezeOutcome.Done -> {
                 if (outcome.accepted) {
                     MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                    FrozenSensorController.onUidsFrozen(
+                        uids = listOf(uid),
+                        fromXMilletBridge = true,
+                        fromWho = FROM_WHO_MILLET,
+                        reason = reason,
+                    )
                 }
                 outcome.accepted
             }

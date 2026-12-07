@@ -153,6 +153,34 @@ object SystemState {
     @Volatile
     private var isUidFrozenMethod: java.lang.reflect.Method? = null
 
+    @Volatile
+    private var dynamicIslandResolved: Boolean = false
+
+    @Volatile
+    private var dynamicIslandMethod: java.lang.reflect.Method? = null
+
+    /**
+     * 查询指定 uid 当前是否处于 HyperOS 3/4 超级岛或焦点通知活跃态。
+     * 在不支持 `isUseDynamicIsLand(int)` 的 MIUI 14 / HyperOS 1-2 上返回 false。
+     */
+    fun isUseDynamicIsLand(uid: Int): Boolean {
+        if (uid < 10000) return false
+        val service = greezeService ?: return false
+        val method = if (dynamicIslandResolved) {
+            dynamicIslandMethod
+        } else {
+            runCatching {
+                XReflect.findMethodExact(service.javaClass, "isUseDynamicIsLand", Int::class.javaPrimitiveType!!)
+            }.getOrNull().also {
+                dynamicIslandMethod = it
+                dynamicIslandResolved = true
+            }
+        } ?: return false
+        return runCatching {
+            (io.github.univers629.millet.core.ModernInvokerCache.invokeOrigin(method, service, uid) as? Boolean) ?: false
+        }.getOrDefault(false)
+    }
+
     /**
      * 查询指定 uid 当前是否处于冻结态。
      * 真机声明：`com.miui.server.greeze.GreezeManagerService#isUidFrozen(int) : boolean`
@@ -1717,6 +1745,8 @@ object SystemState {
         appLabelCache.clear()
         processCacheByName.clear()
         isUidFrozenMethod = null
+        dynamicIslandMethod = null
+        dynamicIslandResolved = false
         pidFreezeLock.lock()
         try {
             uidPidFreezeTable.clear()

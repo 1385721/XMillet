@@ -96,6 +96,8 @@ object AppFreezeDiagnoser {
         val liveForeground = SystemState.isUidGreezeForegroundForThaw(uid) ||
             probeIsAppShowOnWindows(uid) == true ||
             allPackages.any { ForegroundState.isForeground(it) == true }
+        val liveCodecSnapshot = HardwareCodecGuard.probeLiveSnapshotForUid(uid)
+        val hasLowLatencyCodec = liveCodecSnapshot?.hasLowLatencyCodec == true
         val gateCtx = AppGateContext(
             uid = uid,
             packageName = pkg,
@@ -119,6 +121,7 @@ object AppFreezeDiagnoser {
             isActiveAutofillService = {
                 allPackages.any { ActiveImeTracker.isActiveAutofillService(SystemState.systemContext, it, uid) }
             },
+            hasActiveLowLatencyCodec = { hasLowLatencyCodec },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
             isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
         )
@@ -127,16 +130,27 @@ object AppFreezeDiagnoser {
             val suggestion = when (gateReason) {
                 GateReason.WHITE_LIST -> "如需恢复冻结，请在当前页关闭「免冻白名单」开关"
                 GateReason.FOREGROUND_SERVICE -> "如需冻结带前台服务的应用，可关闭「活跃前台服务不冻结」或开启「强制冻结」"
+                GateReason.ACTIVE_LOW_LATENCY_CODEC -> "结束远程桌面、云游戏或实时视频通话后将自动恢复冻结；如需立即释放功耗可先划掉该应用"
                 GateReason.DEFAULT_IME, GateReason.ACCESSIBILITY_SERVICE, GateReason.BUILTIN_PROTECT ->
                     "属于系统核心交互硬保护，为防卡死不建议冻结"
                 else -> null
             }
+            val detail = if (gateReason == GateReason.ACTIVE_LOW_LATENCY_CODEC && liveCodecSnapshot != null) {
+                val codecList = liveCodecSnapshot.lowLatencyCodecs.joinToString("、")
+                "检测到该应用正持有低延迟硬件视频解码器（$codecList）。若直接冻结，媒体服务可能无法释放 CPU 最低频锁频，模块已暂缓冻结。"
+            } else {
+                "XMillet 主动拦截了对该应用的冻结请求（原因：${gateReason.label}）。"
+            }
             items.add(
                 AppFreezeDiagnosisItem(
                     code = "module_gate_${gateReason.key}",
-                    severity = DiagnosisSeverity.BLOCKER,
+                    severity = if (gateReason == GateReason.ACTIVE_LOW_LATENCY_CODEC) {
+                        DiagnosisSeverity.ACTIVE
+                    } else {
+                        DiagnosisSeverity.BLOCKER
+                    },
                     title = "模块冻结闸门保护：${gateReason.label}",
-                    detail = "XMillet 主动拦截了对该应用的冻结请求（原因：${gateReason.label}）。",
+                    detail = detail,
                     suggestion = suggestion,
                 )
             )
@@ -247,6 +261,58 @@ object AppFreezeDiagnoser {
                     severity = DiagnosisSeverity.ACTIVE,
                     title = "正在使用 GPS 定位",
                     detail = "官方定位感知接口报告该应用正在定位，结束定位后即可恢复冻结。",
+                )
+            )
+        }
+        if (SystemState.isUseDynamicIsLand(uid)) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_dynamic_island",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "正在展示超级岛 / 焦点通知",
+                    detail = "官方 Greeze 检测到该应用当前处于超级岛或焦点通知活跃态，系统与强制冻结均暂缓冻结。",
+                )
+            )
+        }
+        if (hasLowLatencyCodec && gateReason != GateReason.ACTIVE_LOW_LATENCY_CODEC) {
+            val codecList = liveCodecSnapshot.lowLatencyCodecs.joinToString("、")
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_low_latency_codec",
+                    severity = DiagnosisSeverity.ACTIVE,
+                    title = "正持有低延迟硬件视频解码器",
+                    detail = "检测到低延迟硬解实例（$codecList）。若直接冻结，媒体服务可能持续锁高 CPU 最低频。",
+                    suggestion = "断开远程连接或划掉该应用后即可释放硬件解码器",
+                )
+            )
+        } else if (liveCodecSnapshot != null && liveCodecSnapshot.hwVideoCodecs.isNotEmpty()) {
+            val codecList = liveCodecSnapshot.hwVideoCodecs.joinToString("、")
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_hw_video_codec",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "保留硬件视频解码器实例",
+                    detail = "当前进程仍持有常规硬解实例（$codecList）；暂停状态不会阻断冻结，但长驻后台可能占用媒体服务资源。",
+                )
+            )
+        }
+        val activeSensors = FrozenSensorController.activeSensorCount(uid)
+        if (FrozenSensorController.isControlledByModule(uid)) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "sensor_freeze_linked",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "已联动暂停硬件传感器",
+                    detail = "冻结期间模块已通知 sensorservice 暂停该应用传感器上报，解冻后将自动恢复。",
+                )
+            )
+        } else if (activeSensors > 0) {
+            items.add(
+                AppFreezeDiagnosisItem(
+                    code = "active_hardware_sensors",
+                    severity = DiagnosisSeverity.INFO,
+                    title = "正持有活跃硬件传感器（$activeSensors 个）",
+                    detail = "检测到该应用已注册硬件传感器监听；退到后台冻结后系统与模块将联动 sensorservice 暂停上报。",
                 )
             )
         }
@@ -371,6 +437,7 @@ object AppFreezeDiagnoser {
             itemCode == "active_gps" && norm in setOf("active gps", "gps_app") -> true
             itemCode == "active_foreground" && norm in setOf("visible_app", "top_app") -> true
             itemCode == "active_fgs" && norm in setOf("fgservice", "foreground_service_app", "fgservice_sys", "sys_fgservice") -> true
+            itemCode == "active_dynamic_island" && norm == "dynamic_island" -> true
             else -> false
         }
     }

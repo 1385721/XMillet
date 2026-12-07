@@ -214,6 +214,8 @@ private fun WakeCategory.displayColor(): Color = when (this) {
     WakeCategory.OTHER -> Color(0xFF98989D)
     WakeCategory.MODULE_OPERATION -> Color(0xFF64D2FF)
     WakeCategory.LAUNCH_MODE -> Color(0xFFFFB86C)
+    WakeCategory.ALARM -> Color(0xFFFF6961)
+    WakeCategory.SERVICE -> Color(0xFF34C7B8)
 }
 
 private fun screenOffAccentColor(): Color = Color(0xFF7D7AFF)
@@ -750,6 +752,9 @@ private fun WakeReasonSection(wake: Map<WakeCategory, Int>) {
     val safeTotal = total.coerceAtLeast(1)
     val bgCount = remember(wake) { wake.entries.sumOf { if (it.key.isBackground) it.value else 0 } }
     val userCount = wake[WakeCategory.USER_OPEN] ?: 0
+    val launchCount = wake[WakeCategory.LAUNCH_MODE] ?: 0
+    val moduleCount = wake[WakeCategory.MODULE_OPERATION] ?: 0
+    val passiveCount = launchCount + moduleCount
     // 排序只跟入参有关，缓存下来避免每次重组都重排。
     val ordered = remember(wake) { wake.entries.filter { it.value > 0 }.sortedByDescending { it.value } }
     // displayColor() 是 @Composable，不能塞进 remember 里，只能每次重组现算。
@@ -772,7 +777,17 @@ private fun WakeReasonSection(wake: Map<WakeCategory, Int>) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "后台活动 ${formatCount(bgCount)} · 前台活动 ${formatCount(userCount)}",
+                    text = buildString {
+                        append("后台唤醒 ${formatCount(bgCount)} · 前台活动 ${formatCount(userCount)}")
+                        if (passiveCount > 0) {
+                            val passiveLabel = when {
+                                launchCount > 0 && moduleCount > 0 -> "临时恢复/模块"
+                                moduleCount > 0 -> "模块操作"
+                                else -> "临时恢复"
+                            }
+                            append(" · $passiveLabel ${formatCount(passiveCount)}")
+                        }
+                    },
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = colorScheme.onSurfaceVariantSummary,
@@ -1632,8 +1647,11 @@ private fun RecentEventRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        val originText = originLabel(e.origin)
         val detail = buildString {
-            append(originLabel(e.origin)).append(" · ")
+            if (originText != tagText) {
+                append(originText).append(" · ")
+            }
             append(tagText)
             if (e.kind == StatsEventKind.INTERCEPT && e.rule != null) append(" · ").append(e.rule.label)
         }
@@ -2030,7 +2048,7 @@ private fun AppStatsDetailSheetMounted(
                             fontSize = 13.sp,
                             color = colorScheme.onSurfaceVariantSummary,
                         )
-                        Text("解冻次数含前台活动；应用唤醒只统计后台唤醒。", fontSize = 12.sp, color = colorScheme.onSurfaceVariantSummary)
+                        Text("解冻次数含前台活动与临时冻结恢复（切换其他应用时系统短暂冻结后的自动恢复）；应用唤醒仅统计后台唤醒。", fontSize = 12.sp, color = colorScheme.onSurfaceVariantSummary)
                     }
                 }
 
@@ -2319,13 +2337,13 @@ private fun formatRawThawReason(reason: String): String {
         name == "carwith cast" -> "车联投屏"
         name == "app function" -> "应用功能调用"
         name == "ui bar" -> "界面栏"
-        name == "launch mode" -> "启动模式"
+        name == "launch mode" -> "切应用临时冻结恢复"
         name == "cmd thuid" -> "UID解冻命令"
         name == "cmd thpid" -> "PID解冻命令"
         name == "shell thaw all" -> "全量解冻命令"
         name.contains("mediabutton") || name.contains("media button") -> "媒体按键"
         name.startsWith("receiver") -> "广播接收器"
-        name == "alarm" -> "定时器"
+        name == "alarm" -> "定时任务"
         name == "excute service" || name == "execute service" -> "服务执行"
         name == "startservice" || name == "start service" -> "服务启动"
         name == "bind service" -> "绑定服务"

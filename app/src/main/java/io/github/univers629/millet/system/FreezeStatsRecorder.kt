@@ -74,6 +74,7 @@ class FreezeStatsEngine(
 
         private val WAKE_CATEGORY_COUNT = WakeCategory.entries.size
         private val INTERCEPT_RULE_COUNT = InterceptRule.entries.size
+        private val LEGACY_OTHER_SPLIT_CATEGORIES = listOf(WakeCategory.ALARM, WakeCategory.SERVICE)
     private const val ONE_WEEK_MILLIS = 7L * 86_400_000L
     private const val MIN_WALL_CLOCK_MILLIS = 946_684_800_000L
 
@@ -1629,6 +1630,7 @@ class FreezeStatsEngine(
         val currentDayKey = epochDay(now)
         val minDayKey = currentDayKey - (MAX_DAYS - 1)
         var droppedUntrackable = false
+        var migratedLegacyCategories = false
 
         days.clear()
         for (d in parsed.days) {
@@ -1645,7 +1647,12 @@ class FreezeStatsEngine(
             d.hourlyScreenOnWakes.copyInto(bucket.hourlyScreenOnWakes, endIndex = minOf(24, d.hourlyScreenOnWakes.size))
             d.hourlyScreenOffWakes.copyInto(bucket.hourlyScreenOffWakes, endIndex = minOf(24, d.hourlyScreenOffWakes.size))
             for (app in d.apps) {
-                if (!populateRestoredApp(bucket, app)) droppedUntrackable = true
+                val restored = populateRestoredApp(bucket, app)
+                if (restored == null) {
+                    droppedUntrackable = true
+                } else if (absorbLegacyOtherWakesLocked(bucket, restored)) {
+                    migratedLegacyCategories = true
+                }
             }
             populateRestoredDozeScope(bucket, d.doze)
             days[d.epochDay] = bucket
@@ -1672,7 +1679,12 @@ class FreezeStatsEngine(
                 fillWakeArray(bootBucket.wakeByCategory, parsedBoot.wakeByCategory)
                 fillInterceptArray(bootBucket.interceptByRule, parsedBoot.interceptByRule)
                 for (app in parsedBoot.apps) {
-                    if (!populateRestoredApp(bootBucket, app)) droppedUntrackable = true
+                    val restored = populateRestoredApp(bootBucket, app)
+                    if (restored == null) {
+                        droppedUntrackable = true
+                    } else if (absorbLegacyOtherWakesLocked(bootBucket, restored)) {
+                        migratedLegacyCategories = true
+                    }
                 }
                 populateRestoredDozeScope(bootBucket, parsedBoot.doze)
             }
@@ -1703,7 +1715,9 @@ class FreezeStatsEngine(
             if (isTrackableAppUid(ev.uid) && ev.packageName.isNotEmpty()) {
                 cachePackageName(ev.uid, ev.packageName)
             }
-            appendRecentLocked(ev)
+            val normalizedEv = reclassifyLegacyRecentEvent(ev)
+            if (normalizedEv !== ev) migratedLegacyCategories = true
+            appendRecentLocked(normalizedEv)
         }
 
         dozeSessionsRing.clear()
@@ -1716,7 +1730,7 @@ class FreezeStatsEngine(
             }
         }
 
-        dirty = droppedUntrackable
+        dirty = droppedUntrackable || migratedLegacyCategories
     }
 
     private fun populateRestoredDozeScope(scope: ScopeBucket, data: FreezeStatsCodec.PersistedDozeScopeData) {
@@ -1734,8 +1748,8 @@ class FreezeStatsEngine(
         }
     }
 
-    private fun populateRestoredApp(scope: ScopeBucket, data: FreezeStatsCodec.PersistedAppData): Boolean {
-        if (!isTrackableAppUid(data.uid)) return false
+    private fun populateRestoredApp(scope: ScopeBucket, data: FreezeStatsCodec.PersistedAppData): AppAccumulator? {
+        if (!isTrackableAppUid(data.uid)) return null
         if (data.packageName.isNotEmpty()) {
             cachePackageName(data.uid, data.packageName)
         }
@@ -1757,7 +1771,55 @@ class FreezeStatsEngine(
                 acc.jitterReasons[r] = c
             }
         }
-        return true
+        return acc
+    }
+
+    /**
+     * 旧版本统计将 `alarm` / `Excute Service` 等唤醒归入 [WakeCategory.OTHER]。
+     * 升级后恢复持久化数据时，若新细分类目尚为 0 且 `rawReasons` 存有对应历史计数，
+     * 幂等地从 `OTHER` 迁移至对应新类目，严格保持总解冻次数不变。
+     */
+    private fun absorbLegacyOtherWakesLocked(scope: ScopeBucket, acc: AppAccumulator): Boolean {
+        val otherIdx = WakeCategory.OTHER.ordinal
+        if (acc.wakeByCategory[otherIdx] <= 0 || acc.rawReasons.isEmpty()) return false
+        var migrated = false
+        for (targetCat in LEGACY_OTHER_SPLIT_CATEGORIES) {
+            val targetIdx = targetCat.ordinal
+            if (acc.wakeByCategory[targetIdx] > 0) continue
+            var rawSum = 0
+            for ((reason, count) in acc.rawReasons) {
+                if (count > 0 && FreezeReasonClassifier.classifyWakeCategory(reason) == targetCat) {
+                    rawSum += count
+                }
+            }
+            val move = minOf(rawSum, acc.wakeByCategory[otherIdx])
+            if (move <= 0) continue
+            acc.wakeByCategory[otherIdx] -= move
+            acc.wakeByCategory[targetIdx] += move
+            val scopeMove = minOf(move, scope.wakeByCategory[otherIdx])
+            if (scopeMove > 0) {
+                scope.wakeByCategory[otherIdx] -= scopeMove
+                scope.wakeByCategory[targetIdx] += scopeMove
+            }
+            migrated = true
+        }
+        return migrated
+    }
+
+    private fun reclassifyLegacyRecentEvent(ev: StatsRecentEventData): StatsRecentEventData {
+        if (ev.kind != StatsEventKind.THAW ||
+            ev.origin == StatsEventOrigin.MODULE ||
+            ev.category != WakeCategory.OTHER ||
+            ev.rawReason.isEmpty()
+        ) {
+            return ev
+        }
+        val reclassified = FreezeReasonClassifier.classifyWakeCategory(ev.rawReason)
+        return if (reclassified in LEGACY_OTHER_SPLIT_CATEGORIES) {
+            ev.copy(category = reclassified)
+        } else {
+            ev
+        }
     }
 
     private fun ensureCurrentDayLocked(now: Long): DayBucket {

@@ -8,6 +8,7 @@ import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
+import io.github.univers629.millet.system.FreezeStatsRecorder
 import io.github.univers629.millet.ui.BackupRestoreHelper
 import java.io.BufferedOutputStream
 import java.io.File
@@ -22,7 +23,7 @@ import java.util.zip.GZIPOutputStream
 /**
  * 诊断报告与配置备份文件生成工具。
  *
- * 将设备与系统属性、XMillet 运行状态快照、当前配置、模块本地日志 (`/data/system/XMillet/log`)、
+ * 将设备与系统属性、XMillet 运行状态快照、当前配置、模块本地日志、已落盘的墓碑统计（`stats.v1`）、
  * `logcat`、`dmesg`、进程列表及 `dumpsys` 快照统一打包为 `bugreport-yyyyMMdd-HHmmss.tar.gz`，
  * 置于应用 `cacheDir` 下，供 `FileProvider` 分享或 SAF 导出。
  */
@@ -166,7 +167,7 @@ object BugreportHelper {
         val script = """
             cat ${Logger.LOCAL_LOG_PATH} > "$dirPath/xmillet_log.txt" 2>/dev/null || rm -f "$dirPath/xmillet_log.txt"
             cat ${Logger.LOCAL_LAST_LOG_PATH} > "$dirPath/xmillet_last.log" 2>/dev/null || rm -f "$dirPath/xmillet_last.log"
-            cat ${Logger.LOCAL_LOG_DIR}/freeze_stats.json > "$dirPath/freeze_stats.json" 2>/dev/null || rm -f "$dirPath/freeze_stats.json"
+            cat "${FreezeStatsRecorder.STATS_FILE_PATH}" > "$dirPath/stats.v1" 2>/dev/null || rm -f "$dirPath/stats.v1"
             logcat -b all -v uid -d > "$dirPath/logcat.txt" 2>&1
             dmesg -r > "$dirPath/dmesg.txt" 2>&1
             toybox ps -T -A -w -o PID,TID,UID,COMM,CMDLINE,CMD,LABEL,STAT,WCHAN > "$dirPath/process.txt" 2>&1

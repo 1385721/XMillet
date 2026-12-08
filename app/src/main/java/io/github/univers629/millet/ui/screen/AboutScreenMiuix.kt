@@ -134,12 +134,13 @@ fun AboutScreenMiuix(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val isDark = colorScheme.surface.luminance() < 0.5f
-    // 关于页的流光同样受统一模糊开关控制：关闭模糊时 Logo、标题与卡片回退为纯色。
-    // 动态背景光效本身不是模糊，仍按页面自身效果保留。
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    // 统一模糊开关只影响卡片等毛玻璃；Logo 与标题承载 Logo Blend，属于品牌区，
+    // 恒保留采样，否则关闭模糊后这两处会退化成纯白/纯色，和设计的流光断层。
+    val logoBackdrop = rememberBlurBackdrop(enableBlur = true)
+    val backdrop = if (LocalEnableBlur.current) logoBackdrop else null
     // 顶栏另用一层采样源：它必须录到整页内容（动态背景 + Logo + 列表），
     // 否则渐进模糊只有一层平滑渐变可采，看起来就像「高透明度高斯模糊」而不是顶部实、向下渐隐。
-    // Logo 与卡片的 textureBlur 仍采样 [backdrop]（只含背景），避免它们把自己录进去形成反馈。
+    // Logo 采样 [logoBackdrop]，卡片采样受开关控制的 [backdrop]（同一实例，只录一次）。
     val barBackdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
     val versionLabel = remember { "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})" }
@@ -197,8 +198,8 @@ fun AboutScreenMiuix(
             )
         } else {
             listOf(
-                BlendColorEntry(Color(0xCC2A2A38), BlurBlendMode.ColorBurn),
-                BlendColorEntry(Color(0xFF3A3A4A), BlurBlendMode.LinearLight),
+                BlendColorEntry(Color(0xCC4A4A4A), BlurBlendMode.ColorBurn),
+                BlendColorEntry(Color(0xFF4F4F4F), BlurBlendMode.LinearLight),
                 BlendColorEntry(Color(0xFF1AF200), BlurBlendMode.Lab),
             )
         }
@@ -261,7 +262,8 @@ fun AboutScreenMiuix(
                         Modifier
                     },
                 ),
-            bgModifier = backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier,
+            // Logo 恒需采样源，所以这一层始终录制；卡片是否显示毛玻璃由 [backdrop] 决定。
+            bgModifier = logoBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier,
             effectBackground = true,
             isFullSize = true,
             isDarkTheme = isDark,
@@ -285,7 +287,7 @@ fun AboutScreenMiuix(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(width = 80.dp, height = 90.dp),
                 ) {
-                    if (backdrop != null) {
+                    if (logoBackdrop != null) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_xmillet_oobe_logo),
                             modifier = Modifier
@@ -298,12 +300,12 @@ fun AboutScreenMiuix(
                                     compositingStrategy = CompositingStrategy.Offscreen
                                 }
                                 .textureBlur(
-                                    backdrop = backdrop,
+                                    backdrop = logoBackdrop,
                                     // 用图形自身的 alpha 当遮罩，不再叠一层圆角矩形窗口
                                     shape = RectangleShape,
-                                    blurRadius = 80f,
+                                    blurRadius = BlurDefaults.BlurRadius,
                                     noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                    colors = BlurColors(blendColors = logoBlend),
+                                    colors = BlurDefaults.blurColors(blendColors = logoBlend),
                                     contentBlendMode = BlendMode.DstIn,
                                     enabled = true,
                                 ),
@@ -320,7 +322,8 @@ fun AboutScreenMiuix(
                                     scaleX = 1f - progress * 0.05f
                                     scaleY = 1f - progress * 0.05f
                                 },
-                            colorFilter = ColorFilter.tint(if (isDark) Color(0xFFE2E7FF) else colorScheme.onSurface),
+                            // 无模糊采样时用 Logo Blend 的固有色，不跟动态取色走
+                            colorFilter = ColorFilter.tint(if (isDark) Color(0xFFE6E6E6) else Color(0xFF4A4A4A)),
                             contentDescription = "XMillet",
                         )
                     }
@@ -337,13 +340,13 @@ fun AboutScreenMiuix(
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
                         .then(
-                            if (backdrop != null) {
+                            if (logoBackdrop != null) {
                                 Modifier.textureBlur(
-                                    backdrop = backdrop,
+                                    backdrop = logoBackdrop,
                                     shape = RoundedCornerShape(16.dp),
-                                    blurRadius = 80f,
+                                    blurRadius = BlurDefaults.BlurRadius,
                                     noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                    colors = BlurColors(blendColors = logoBlend),
+                                    colors = BlurDefaults.blurColors(blendColors = logoBlend),
                                     contentBlendMode = ComposeBlendMode.DstIn,
                                     enabled = true,
                                 )
@@ -355,9 +358,9 @@ fun AboutScreenMiuix(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 35.sp,
                     letterSpacing = 0.sp,
-                    color = if (backdrop != null) {
-                        if (isDark) Color.White else Color(0xFF1A1A2E)
-                    } else colorScheme.onSurface,
+                    // 与 miuix example 的 Logo Blend 口径一致：有模糊时压在流光上，无模糊时用固有色，
+                    // 都不跟随动态取色，避免标题被染成主题色。
+                    color = if (isDark) Color(0xFFE6E6E6) else Color(0xFF4A4A4A),
                 )
 
                 Column(

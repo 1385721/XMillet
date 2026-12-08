@@ -250,22 +250,28 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     val railDensity = LocalDensity.current
     // 用 remember 固定实例：否则 MainPage 每次重组（切 tab、状态变化）都会生成新的 layout 节点，
     // 4 个页面在布局阶段全部重新走一遍布局，是侧栏模式下切换变慢的一个来源。
-    val railInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
-        if (!showRail) Modifier else Modifier.layout { measurable, constraints ->
-            val targetInsetDp = when {
-                glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
-                basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
-                // 收起态仍需让位：basic 侧栏收起后仍占一列（与悬浮底栏收起一致），
-                // 页面左侧必须让出该列宽度，否则内容会落到侧栏下方并被遮挡。
-                else -> NavigationRailDefaults.MinWidth
-            }
-            val progress = if (glassRail && targetInsetDp > 0.dp) glassRailState.progress else if (targetInsetDp > 0.dp) 1f else 0f
-            val inset = with(railDensity) { (targetInsetDp * progress).roundToPx() }
-            val placeable = measurable.measure(
-                constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth - inset).coerceAtLeast(0)),
-            )
-            layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
+    // Sidebar clearance follows the morph only for the current page: the pager
+    // measures its neighbours too, so driving every page from one progress
+    // multiplies a single morph into two or three layouts per frame.
+    // Other pages use the settled state and relayout once per toggle.
+    fun railInsetLayout(progressProvider: () -> Float): Modifier = Modifier.layout { measurable, constraints ->
+        val targetInsetDp = when {
+            glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
+            basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
+            else -> NavigationRailDefaults.MinWidth
         }
+        val progress = if (glassRail && targetInsetDp > 0.dp) progressProvider() else if (targetInsetDp > 0.dp) 1f else 0f
+        val inset = with(railDensity) { (targetInsetDp * progress).roundToPx() }
+        val placeable = measurable.measure(
+            constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth - inset).coerceAtLeast(0)),
+        )
+        layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
+    }
+    val liveRailInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
+        if (!showRail) Modifier else railInsetLayout { glassRailState.progress }
+    }
+    val settledRailInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
+        if (!showRail) Modifier else railInsetLayout { if (glassRailState.expanded) 1f else 0f }
     }
     val navInnerPadding = if (showRail) 0.dp else bottomNavPadding
     // 跨页跳转（如 1→4）只让目标页滑入：中间页不参与绘制，避免逐页滚动带来的额外测量与绘制。
@@ -316,7 +322,11 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             snapAnimationSpec = PagerNavigationSpringSpec,
         ),
     ) { page ->
-        Box(Modifier.fillMaxSize().then(railInsetModifier)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (mainPagerState.pagerState.currentPage == page) liveRailInsetModifier else settledRailInsetModifier),
+        ) {
         when (destinations.getOrNull(page)) {
             BottomBarDestination.Home -> HomeRoute(
                 bottomInnerPadding = navInnerPadding,

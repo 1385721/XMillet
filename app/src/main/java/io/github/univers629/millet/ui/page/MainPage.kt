@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -177,16 +179,20 @@ fun MainPage(
 ) {
 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // 宽屏侧栏：平板/横屏手机（宽度 ≥ 600dp）且开关打开时替代底部导航栏
-    // 宽屏侧栏：平板/横屏手机（宽度 ≥ 600dp）且开关打开时替代底部导航栏。
     // 玻璃侧栏是覆盖层：折叠后变成顶部居中胶囊、页面恢复满宽；
     // 页面让位在布局阶段读取 progress 计算，避免逐帧重组造成切换卡顿。
     val showRail = themeState.enableWideScreenRail && maxWidth >= 600.dp
-    // 侧栏材质按模糊挡位分流（对齐库的能力边界）：
-    // 只有「渐进式模糊」能提供可采样的页面层，玻璃侧栏才成立；
-    // 「高斯」「关闭」两档走 basic 侧栏（实心列，占布局空间，不悬浮在内容上）。
-    val glassRail = themeState.floatingBottomBarStyle != 0 && themeState.blurMode == BlurMode.Progressive
-    val glassRailState = rememberGlassNavigationRailState(initialExpanded = true)
-    var basicRailExpanded by remember { mutableStateOf(true) }
+    // 侧栏材质跟随背景模糊挡位，与「悬浮底栏」解耦（宽屏下底栏本就不存在，其选项已置灰）：
+    // 关闭 / 高斯 → basic 侧栏（高斯档整列 textureBlur 透出页面，关闭档实心）；
+    // 渐进式 → glass 侧栏（该挡位才有可采样的页面层与 RuntimeShader 折射）。
+    val glassRail = themeState.blurMode == BlurMode.Progressive
+    // 侧栏展开状态属于用户偏好：默认值只在从未改过时生效（basic 展开、glass 展开在侧边），
+    // 之后由用户操作写回 SharedPreferences，重进页面或旋转都不会被重置。
+    val glassRailState = rememberGlassNavigationRailState(initialExpanded = !themeState.glassRailCollapsed)
+    val basicRailExpanded = !themeState.basicRailCollapsed
+    LaunchedEffect(glassRailState) {
+        snapshotFlow { glassRailState.expanded }.collect { themeState.setGlassRailExpanded(it) }
+    }
     // 侧栏开合进度：1 = 展开，0 = 收起。只被布局/绘制阶段读取，
     // 不参与重组，因此开合过程中页面内容不会被重新测量。
     val basicRailProgress = animateFloatAsState(
@@ -242,10 +248,10 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // 因此右边界始终钉在满宽处（动画中不会从右边「弹出去」），收放与面板同步。
     // 每帧只做 layout，progress 在 layout 阶段读取，不触发重组。
     val railDensity = LocalDensity.current
-    val railInsetModifier: Modifier = if (!showRail) {
-        Modifier
-    } else {
-        Modifier.layout { measurable, constraints ->
+    // 用 remember 固定实例：否则 MainPage 每次重组（切 tab、状态变化）都会生成新的 layout 节点，
+    // 4 个页面在布局阶段全部重新走一遍布局，是侧栏模式下切换变慢的一个来源。
+    val railInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
+        if (!showRail) Modifier else Modifier.layout { measurable, constraints ->
             val targetInsetDp = when {
                 glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
                 basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
@@ -262,6 +268,13 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         }
     }
     val navInnerPadding = if (showRail) 0.dp else bottomNavPadding
+    // 跨页跳转（如 1→4）只让目标页滑入：中间页不参与绘制，避免逐页滚动带来的额外测量与绘制。
+    val jumpSlide = remember { Animatable(0f) }
+    LaunchedEffect(mainPagerState.jumpSignal) {
+        if (mainPagerState.jumpSignal == 0) return@LaunchedEffect
+        jumpSlide.snapTo(mainPagerState.jumpDirection * 0.16f)
+        jumpSlide.animateTo(0f, tween(durationMillis = 240, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+    }
     // 侧栏玻璃的采样层：只录一层纯 surface 底，不包含 pager 内容。
     // 侧栏开合时 pager 只做绘制阶段位移/缩放（不重新测量），采样层保持静止，
     // 玻璃因此不需要每帧重录整屏；采样层只随主题色变化重建。
@@ -273,16 +286,24 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     ) {
     // 收起态胶囊会压住顶栏内容：把「遮挡高度」下发给 GlassBars 的顶栏，
     // 标题/按钮整体下移、顶栏自身撑高，模糊色带下边缘随之下移（对齐 Mishka）。
-    val railTopObstruction: () -> Dp = if (showRail && glassRail) {
-        { 56.dp * (1f - glassRailState.progress) }
-    } else {
-        { 0.dp }
+    // 同样用 remember 固定 lambda：CompositionLocalProvider 用引用相等比较值，
+    // 每次重组新建 lambda 会让整个页面子树（4 个页面的顶栏）全部无效重组。
+    val railTopObstruction: () -> Dp = remember(showRail, glassRail, glassRailState) {
+        if (showRail && glassRail) {
+            { 56.dp * (1f - glassRailState.progress) }
+        } else {
+            { 0.dp }
+        }
     }
     CompositionLocalProvider(LocalRailTopObstruction provides railTopObstruction) {
     HorizontalPager(
         state = mainPagerState.pagerState,
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = jumpSlide.value * size.width
+                alpha = (1f - kotlin.math.abs(jumpSlide.value) * 2f).coerceIn(0.55f, 1f)
+            }
             .then(
                 if (!showRail && bottomBarBackdrop != null) Modifier.layerBackdrop(bottomBarBackdrop)
                 else Modifier
@@ -453,13 +474,12 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 mainState = mainPagerState,
                 destinations = destinations,
                 expanded = basicRailExpanded,
-                onExpandedChange = { basicRailExpanded = it },
+                onExpandedChange = { themeState.setBasicRailExpanded(it) },
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight(),
-                // 关闭模糊：实心列，不透传。
-                containerColor = MiuixTheme.colorScheme.surface,
-                // 高斯模糊：整列套 textureBlur，页面内容被模糊后透出。
+                // 关闭档：实心列不透传；高斯档：整列采样页面并模糊。
+                containerColor = if (themeState.blurMode == BlurMode.Gaussian) Color.Transparent else MiuixTheme.colorScheme.surface,
                 blurBackdrop = if (themeState.blurMode == BlurMode.Gaussian) railBackdrop else null,
             )
         }

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.univers629.millet.core.PredictiveBackController
@@ -76,6 +77,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.BottomSplitScreen1
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.FlipRight
 import top.yukonga.miuix.kmp.icon.symbol.Hd
@@ -112,6 +114,10 @@ fun ThemeSettingsScreenMiuix(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+
+    // 横屏适配在宽屏窗口下用侧栏取代底栏，底栏三档此时不参与渲染
+    val wideRailActive = themeState.enableWideScreenRail &&
+        LocalConfiguration.current.screenWidthDp >= 600
 
     // 当前强调色：keyColor 为 0（跟随系统）或遗留的纯黑种子时回退到主题主色，
     // 避免取色面板把 0 / 黑色当成初始值。
@@ -225,10 +231,11 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "悬浮底栏",
-                            summary = "关闭或选择不同样式的悬浮底栏",
-                            items = listOf("关闭", "Miuix 玻璃", "iOS 液态玻璃"),
+                            summary = if (wideRailActive) "宽屏下由侧栏取代底栏，此项不生效" else "关闭或选择不同样式的悬浮底栏",
+                            items = listOf("关闭", "Miuix 样式", "iOS 样式"),
                             selectedIndex = themeState.floatingBottomBarStyle,
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
+                            enabled = !wideRailActive,
                         )
 
                         SwitchPreference(
@@ -325,6 +332,23 @@ fun ThemeSettingsScreenMiuix(
                             exit = fadeOut() + shrinkVertically()
                         ) {
                             Column {
+                                SwitchPreference(
+                                    startAction = {
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(24.dp),
+                                            tint = colorScheme.onBackground
+                                        )
+                                    },
+                                    title = "AMOLED 纯黑背景",
+                                    summary = "把页面底色压到纯黑，仅深色模式生效",
+                                    checked = themeState.amoledBlack,
+                                    onCheckedChange = { themeState.updateAmoledBlack(it) }
+                                )
+
                                 SwitchPreference(
                                     startAction = {
                                         Icon(

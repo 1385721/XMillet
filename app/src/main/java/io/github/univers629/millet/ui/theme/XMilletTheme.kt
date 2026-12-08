@@ -56,7 +56,6 @@ import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
 
 val LocalColorMode = staticCompositionLocalOf { 0 }
 val LocalEnableBlur = compositionLocalOf { true }
-val LocalEnableFloatingBottomBarBlur = compositionLocalOf { true }
 
 /** 0 = 关闭，1 = Miuix 悬浮底栏，2 = iOS 液态玻璃。 */
 val LocalFloatingBottomBarStyle = compositionLocalOf { 1 }
@@ -88,14 +87,17 @@ class UiThemeState(private val prefs: SharedPreferences) {
         private const val KEY_COLOR_SPEC = "ui_color_spec"           // ThemeColorSpec.name
         private const val KEY_ENABLE_BLUR = "ui_enable_blur"         // 顶栏/底栏毛玻璃
         private const val KEY_FLOATING_BAR = "ui_floating_bar"       // 悬浮底栏
-        private const val KEY_FLOATING_BAR_BLUR = "ui_floating_bar_blur" // 悬浮底栏液态玻璃折射
+    private const val KEY_FLOATING_BAR_BLUR = "ui_floating_bar_blur" // 旧版液态玻璃标记，仅用于迁移到 ui_floating_bar_style
         private const val KEY_SHOW_TOMB_STATS = "ui_show_tomb_stats"   // 底栏显示「墓碑统计」，默认开启
+    private const val KEY_FLOATING_BAR_STYLE = "ui_floating_bar_style" // 悬浮底栏样式（0 关闭 / 1 Miuix 玻璃 / 2 iOS 液态玻璃）
         private const val KEY_PREDICTIVE_BACK = "ui_predictive_back"   // 预测性返回（OnBackInvoked 通道），默认关闭
         private const val KEY_SWIPE_BACK = "ui_swipe_back"             // 横移返回手势，默认开启
         private const val KEY_PROGRESSIVE_BLUR = "ui_progressive_blur" // 顶栏/底栏渐进式模糊
         private const val KEY_POPUP_MATERIAL = "ui_popup_material"     // 弹出菜单材质（0 玻璃 / 1 纯色）
         private const val KEY_AMOLED_BLACK = "ui_amoled_black"         // AMOLED 纯黑背景，默认关闭
     private const val KEY_WIDE_SCREEN_RAIL = "ui_wide_screen_rail"  // 宽屏（平板/横屏手机）用侧栏替代底栏，默认开启
+private const val KEY_BASIC_RAIL_COLLAPSED = "ui_basic_rail_collapsed"  // 横屏侧栏（basic）收起状态，默认展开
+private const val KEY_GLASS_RAIL_COLLAPSED = "ui_glass_rail_collapsed"  // 横屏侧栏（glass）收起状态，默认展开在侧边
         private const val KEY_TOMB_SECTIONS = "ui_tomb_sections"       // 墓碑统计页显示的板块
         private const val KEY_BACK_ANIMATION = "ui_back_animation"     // 返回动画（0 Miuix 默认 / 1 无动画 / 2 Scale）
         private const val KEY_BACK_EXIT_DIRECTION = "ui_back_exit_direction" // Scale 档的退出方向（0 跟随手势 / 1 向右 / 2 向左）
@@ -229,7 +231,9 @@ class UiThemeState(private val prefs: SharedPreferences) {
 
     /** 悬浮底栏样式：0 = 关闭（经典底栏），1 = Miuix 悬浮底栏，2 = iOS 液态玻璃。 */
     var floatingBottomBarStyle by mutableIntStateOf(
-        when {
+        if (prefs.contains(KEY_FLOATING_BAR_STYLE)) {
+            prefs.getInt(KEY_FLOATING_BAR_STYLE, 2).coerceIn(0, 2)
+        } else when {
             !prefs.getBoolean(KEY_FLOATING_BAR, true) -> 0
             prefs.getBoolean(KEY_FLOATING_BAR_BLUR, true) -> 2
             else -> 1
@@ -240,12 +244,13 @@ class UiThemeState(private val prefs: SharedPreferences) {
     /** 宽屏（平板/横屏手机）是否用左侧导航栏替代底部导航栏；样式跟随 [floatingBottomBarStyle]。 */
     var enableWideScreenRail by mutableStateOf(prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true))
         private set
+    var basicRailCollapsed by mutableStateOf(prefs.getBoolean(KEY_BASIC_RAIL_COLLAPSED, false))
+        private set
+    var glassRailCollapsed by mutableStateOf(prefs.getBoolean(KEY_GLASS_RAIL_COLLAPSED, false))
+        private set
 
     val enableFloatingBottomBar: Boolean
         get() = floatingBottomBarStyle != 0
-
-    val enableFloatingBottomBarBlur: Boolean
-        get() = floatingBottomBarStyle == 2
 
     /** 是否让返回事件走系统的 OnBackInvoked 通道（关闭后退回传统 onBackPressed 通道）。 */
     var enablePredictiveBack by mutableStateOf(prefs.getBoolean(KEY_PREDICTIVE_BACK, false))
@@ -362,9 +367,19 @@ class UiThemeState(private val prefs: SharedPreferences) {
         val resolved = style.coerceIn(0, 2)
         floatingBottomBarStyle = resolved
         prefs.edit()
+            .putInt(KEY_FLOATING_BAR_STYLE, resolved)
             .putBoolean(KEY_FLOATING_BAR, resolved != 0)
-            .putBoolean(KEY_FLOATING_BAR_BLUR, resolved == 2)
             .apply()
+    }
+
+    fun setBasicRailExpanded(expanded: Boolean) {
+        basicRailCollapsed = !expanded
+        prefs.edit().putBoolean(KEY_BASIC_RAIL_COLLAPSED, !expanded).apply()
+    }
+
+    fun setGlassRailExpanded(expanded: Boolean) {
+        glassRailCollapsed = !expanded
+        prefs.edit().putBoolean(KEY_GLASS_RAIL_COLLAPSED, !expanded).apply()
     }
 
     fun setWideScreenRail(enabled: Boolean) {
@@ -537,7 +552,8 @@ fun XMilletMiuixTheme(
 
     MiuixTheme(controller = controller) {
         // AMOLED 纯黑在 MiuixTheme(controller) 内部读取 colorScheme，避免外层重复触发整套莫奈色板计算。
-        val amoledColors = if (isDark && themeState.amoledBlack) {
+        // 纯黑背景属于取色定制的一部分：关闭定制时沿用 miuix 默认底色，避免开关被折叠后仍暗中生效。
+        val amoledColors = if (isDark && themeState.colorCustomizationEnabled && themeState.amoledBlack) {
             MiuixTheme.colorScheme.amoledPalette()
         } else {
             null
@@ -643,7 +659,6 @@ fun XMilletMiuixTheme(
                 LocalBlurMode provides themeState.blurMode,
                 LocalCardClickLock provides cardClickLock,
                 LocalEnableBlur provides themeState.blurMode.enabled,
-                LocalEnableFloatingBottomBarBlur provides themeState.enableFloatingBottomBarBlur,
                 LocalFloatingBottomBarStyle provides themeState.floatingBottomBarStyle,
                 LocalEnableProgressiveBlur provides themeState.blurMode.progressive,
                 LocalPopupMaterial provides themeState.popupMaterial,
@@ -663,13 +678,14 @@ private fun AmoledColors(colors: Colors?, content: @Composable () -> Unit) {
     MiuixTheme(colors = colors ?: MiuixTheme.colorScheme, content = content)
 }
 
-/** AMOLED 纯黑：背景与表面纯黑，容器用极小的明度台阶保持层次。 */
+/**
+ * AMOLED 纯黑：只把页面底色压到纯黑。
+ *
+ * 卡片（surfaceContainer）、容器（surfaceContainerHigh/Highest/Variant）与
+ * 选中态沿用原暗色配色，卡片和侧栏选中项因此保留正常对比度。
+ */
 private fun Colors.amoledPalette(): Colors = copy(
     background = Color.Black,
     surface = Color.Black,
-    surfaceVariant = Color(0xFF080808),
-    surfaceContainer = Color(0xFF0D0D0D),
-    surfaceContainerHigh = Color(0xFF141414),
-    surfaceContainerHighest = Color(0xFF1B1B1B),
 )
 

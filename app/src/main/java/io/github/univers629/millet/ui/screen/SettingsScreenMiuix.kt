@@ -110,7 +110,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
 import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
-import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -384,23 +383,6 @@ fun SettingsContent(
                             items = listOf("跟随系统", "始终浅色", "始终深色"),
                             selectedIndex = themeState.darkMode,
                             onSelectedIndexChange = { themeState.updateDarkMode(it) }
-                        )
-
-                        SwitchPreference(
-                            startAction = {
-                                Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                    tint = colorScheme.onBackground
-                                )
-                            },
-                            title = "AMOLED 纯黑背景",
-                            summary = "仅在深色模式下生效",
-                            checked = themeState.amoledBlack,
-                            onCheckedChange = { themeState.updateAmoledBlack(it) }
                         )
 
                         ArrowPreference(

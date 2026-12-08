@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
 import io.github.univers629.millet.ui.util.milletMiuixBlurEffect
-import io.github.univers629.millet.ui.theme.LocalEnableFloatingBottomBarBlur
 import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,7 +59,6 @@ import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -90,6 +88,12 @@ class MainPagerState(
 
     private var navJob: Job? = null
 
+    /** 跨页瞬跳信号：1→4 这类跳转不播放中间页，改用一次滑入过渡。 */
+    var jumpSignal by mutableIntStateOf(0)
+        private set
+    var jumpDirection by mutableIntStateOf(1)
+        private set
+
     fun animateToPage(targetIndex: Int) {
         if (targetIndex == selectedPage) return
 
@@ -101,7 +105,14 @@ class MainPagerState(
         navJob = coroutineScope.launch {
             val myJob = coroutineContext.job
             try {
-                if (animatePageChanges) {
+                val fromPage = pagerState.currentPage
+                if (kotlin.math.abs(targetIndex - fromPage) > 1) {
+                    // 跳过多页时不做逐页滚动：中间页（比如 1→4 的 2、3）一帧都不渲染，
+                    // 先瞬跳到位，再由 UI 播一次目标页的滑入过渡。
+                    pagerState.scrollToPage(targetIndex)
+                    jumpDirection = if (targetIndex > fromPage) 1 else -1
+                    jumpSignal++
+                } else if (animatePageChanges) {
                     pagerState.springAnimateToPage(targetIndex)
                 } else {
                     pagerState.scrollToPage(targetIndex)
@@ -207,7 +218,7 @@ enum class BottomBarDestination(
 /**
  * XMillet 底部导航栏（复刻 KernelSU BottomBarMiuix）：
  * - 悬浮模式：iOS 液态玻璃悬浮底栏 (FloatingBottomBar)，宽度随 Tab 数自适应；
- * - Miuix 玻璃模式：GlassNavigationBar 液态玻璃悬浮底栏（同 miuix example 的 Glass 样式）；
+ * - 经典模式：全宽 NavigationBar，始终为不透明底色，不参与背景模糊。
  * - 经典模式：全宽 NavigationBar；开启背景模糊时整块 textureBlur(surface 0.8)，与 miuix example 一致。
  */
 @Composable
@@ -219,9 +230,7 @@ fun BoxScope.BottomBarMiuix(
     modifier: Modifier = Modifier,
 ) {
     val enableBlur = LocalEnableBlur.current
-    val enableFloatingBottomBarBlur = LocalEnableFloatingBottomBarBlur.current
     val floatingBottomBarStyle = LocalFloatingBottomBarStyle.current
-    val bottomBlurActive = enableBlur && blurBackdrop != null
 
     val items = destinations.map { destination ->
         NavigationItem(
@@ -235,32 +244,13 @@ fun BoxScope.BottomBarMiuix(
     val sideMargin = if (dense) 16.dp else 28.dp
     val safeSelectedIndex = mainState.selectedPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))
 
-    // 与 miuix example 一致：仅在开启模糊、存在采样源且设备支持 RuntimeShader 时才走毛玻璃，否则回退为不透明底色
-    val blurActive = bottomBlurActive && isRuntimeShaderSupported()
-
     when (floatingBottomBarStyle) {
         0 -> {
-            val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+            val barColor = colorScheme.surface
             Box(
                 modifier = modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .then(
-                        if (blurActive) {
-                            Modifier.textureBlur(
-                                backdrop = blurBackdrop,
-                                shape = RectangleShape,
-                                blurRadius = 25f,
-                                colors = BlurDefaults.blurColors(
-                                    blendColors = listOf(
-                                        BlendColorEntry(color = colorScheme.surface.copy(0.8f)),
-                                    ),
-                                ),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
                     .background(barColor)
                     // 吞掉底栏空白处的点击，避免穿透到下方列表
                     .clickable(
@@ -327,7 +317,7 @@ fun BoxScope.BottomBarMiuix(
                 backdrop = backdrop,
                 tabsCount = items.size,
                 isBlurEnabled = enableBlur && isRuntimeShaderSupported(),
-                liquidGlass = enableFloatingBottomBarBlur && enableBlur,
+                liquidGlass = enableBlur && isRuntimeShaderSupported(),
             ) { activateTab ->
                 items.forEachIndexed { index, item ->
                     val destination = destinations[index]

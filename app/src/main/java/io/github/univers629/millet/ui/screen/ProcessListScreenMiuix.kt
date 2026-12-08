@@ -1,9 +1,10 @@
 package io.github.univers629.millet.ui.screen
 import io.github.univers629.millet.ui.util.MilletRefreshTexts
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.util.MilletMenuItem
 import top.yukonga.miuix.kmp.icon.symbol.SecurityStatus
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -47,8 +49,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.univers629.millet.core.FreezeModeLabels
 import io.github.univers629.millet.ui.component.AppIconImage
-import io.github.univers629.millet.ui.component.DropdownItem
-import io.github.univers629.millet.ui.component.ListPopupDefaults
+import io.github.univers629.millet.ui.component.FlatSquircleRowCard
+import io.github.univers629.millet.ui.component.ListLoadingIndicator
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.di.appUiContainer
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
@@ -60,9 +62,8 @@ import io.github.univers629.millet.ui.vm.ProcessListViewModel
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.univers629.millet.ui.util.ListPopupColumn
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
@@ -94,7 +95,10 @@ fun ProcessListRoute(
     val uiState by vm.uiState.collectAsStateWithLifecycle()
 
     ProcessListContent(
-        uiState = uiState.copy(isRefreshing = uiState.isRefreshing && isCurrentPage),
+        uiState = uiState.copy(
+            isRefreshing = uiState.isRefreshing && isCurrentPage,
+            isInitialLoading = uiState.isInitialLoading && isCurrentPage,
+        ),
         bottomInnerPadding = bottomInnerPadding,
         onFilterIndexChange = vm::setFilterIndex,
         onSearchQueryChange = vm::setSearchQuery,
@@ -124,6 +128,10 @@ fun ProcessListContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+    val pullToRefreshState = rememberPullToRefreshState()
+    var showTopPopup by remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
+    val nextIconPainter = rememberSymbolPainter(MiuixIcons.Symbol.Next)
 
     val filteredProcesses = uiState.filteredProcesses
     val totalProcessCount = uiState.totalProcessCount
@@ -134,9 +142,6 @@ fun ProcessListContent(
     val showSystemApps = uiState.showSystemApps
     val isRefreshing = uiState.isRefreshing
     val snapshotUnavailable = uiState.snapshotUnavailable
-
-    val pullToRefreshState = rememberPullToRefreshState()
-    var showTopPopup by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -155,36 +160,34 @@ fun ProcessListContent(
                             contentDescription = "更多操作",
                             onClick = { showTopPopup = true },
                             holdDownState = showTopPopup,
-                        )
-                        GlassOverlayListPopup(
-                            show = showTopPopup,
-                            popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                            alignment = PopupPositionProvider.Align.TopEnd,
-                            onDismissRequest = { showTopPopup = false },
-                            content = {
-                                val menuItems = listOf("一键解冻全部应用", "重新扫描进程", if (showSystemApps) "隐藏系统应用" else "显示系统应用")
-                                ListPopupColumn {
-                                    menuItems.forEachIndexed { idx, text ->
-                                        DropdownItem(
-                                            text = text,
-                                            optionSize = menuItems.size,
-                                            index = idx,
-                                            onSelectedIndexChange = {
-                                                showTopPopup = false
-                                                when (idx) {
-                                                    0 -> onThawAll()
-                                                    1 -> onRefresh()
-                                                    2 -> onToggleShowSystemApps()
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                            anchor = menuAnchor,
                         )
                     },
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
+                )
+                MilletListPopup(
+                    show = showTopPopup,
+                    anchor = menuAnchor,
+                    onDismissRequest = { showTopPopup = false },
+                    content = {
+                        val menuItems = listOf("一键解冻全部应用", "重新扫描进程", if (showSystemApps) "隐藏系统应用" else "显示系统应用")
+                        menuItems.forEachIndexed { idx, text ->
+                            MilletMenuItem(
+                                text = text,
+                                optionSize = menuItems.size,
+                                index = idx,
+                                onSelectedIndexChange = {
+                                    showTopPopup = false
+                                    when (idx) {
+                                        0 -> onThawAll()
+                                        1 -> onRefresh()
+                                        2 -> onToggleShowSystemApps()
+                                    }
+                                }
+                            )
+                        }
+                    }
                 )
             }
         },
@@ -260,30 +263,36 @@ fun ProcessListContent(
                             BasicComponent(title = "进程快照不可用", summary = "显示上次结果；请检查模块连接后刷新，旧结果不代表当前状态。")
                         }
                     }
-                    item {
-                        val filterCounts = ProcessFilterMode.entries.map { mode ->
-                            when (mode) {
-                                ProcessFilterMode.ALL -> totalProcessCount
-                                ProcessFilterMode.FROZEN -> frozenCount
-                                ProcessFilterMode.RUNNING -> runningCount
-                                ProcessFilterMode.UNKNOWN -> totalProcessCount - frozenCount - runningCount
+                    item(key = "process_filter") {
+                        val filterItems = remember(totalProcessCount, frozenCount, runningCount) {
+                            ProcessFilterMode.entries.map { mode ->
+                                val count = when (mode) {
+                                    ProcessFilterMode.ALL -> totalProcessCount
+                                    ProcessFilterMode.FROZEN -> frozenCount
+                                    ProcessFilterMode.RUNNING -> runningCount
+                                    ProcessFilterMode.UNKNOWN -> totalProcessCount - frozenCount - runningCount
+                                }
+                                "${mode.label} ($count)"
                             }
                         }
                         // 下拉选择代替横向胶囊条：不再与左右切页手势争抢横向拖动
                         Card(modifier = Modifier.fillMaxWidth()) {
-                            GlassDropdownPreference(
+                            MilletDropdownPreference(
                                 title = "筛选",
-                                items = ProcessFilterMode.entries.mapIndexed { i, mode -> "${mode.label} (${filterCounts[i]})" },
+                                items = filterItems,
                                 selectedIndex = filterIndex.coerceIn(0, ProcessFilterMode.entries.lastIndex),
                                 onSelectedIndexChange = onFilterIndexChange,
-                                backdrop = backdrop,
                             )
                         }
                     }
 
                     // 3. 进程卡片列表
-                    if (filteredProcesses.isEmpty()) {
-                        item {
+                    if (uiState.isInitialLoading) {
+                        item(key = "process_loading", contentType = "loading") {
+                            ListLoadingIndicator(label = "正在扫描活跃进程…")
+                        }
+                    } else if (filteredProcesses.isEmpty()) {
+                        item(key = "process_empty") {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -302,128 +311,20 @@ fun ProcessListContent(
                             }
                         }
                     } else {
-                        items(filteredProcesses, key = { "${it.packageName}:${it.uid}" }) { proc ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
+                        items(
+                            items = filteredProcesses,
+                            key = { "${it.packageName}:${it.uid}" },
+                            contentType = { if (it.isFrozen) "process_card_frozen" else "process_card_active" },
+                        ) { proc ->
+                            ProcessItemRowCard(
+                                proc = proc,
+                                nextIconPainter = nextIconPainter,
                                 onClick = { onOpenAppProfile(proc.packageName, proc.uid) },
-                                showIndication = true,
-                                pressFeedbackType = PressFeedbackType.Sink,
-                                insideMargin = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AppIconImage(
-                                        iconSource = proc.iconSource,
-                                        label = proc.appName,
-                                        modifier = Modifier
-                                            .padding(end = 12.dp)
-                                            .size(46.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = proc.appName,
-                                            fontWeight = FontWeight(550),
-                                            color = colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val descText = buildString {
-                                            append("${proc.processCount}个进程")
-                                            if (proc.frozenCount > 0) {
-                                                append(" · ${proc.frozenCount}个已冻结")
-                                            }
-                                            if (proc.formattedMemSize.isNotEmpty()) {
-                                                append(" · ${proc.formattedMemSize}")
-                                            }
-                                        }
-                                        Text(
-                                            text = descText,
-                                            fontSize = 12.sp,
-                                            color = colorScheme.onSurfaceVariantSummary,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = "${proc.packageName} · UID: ${proc.uid}",
-                                            fontSize = 11.sp,
-                                            color = colorScheme.onSurfaceVariantSummary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    // 冻结状态与冻结方式固定在右侧，避免长包名把标签挤出可视区域
-                                    Row(
-                                        modifier = Modifier.padding(start = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (proc.isDualApp) {
-                                            StatusTagMiuix(
-                                                label = "双开",
-                                                backgroundColor = colorScheme.tertiaryContainer,
-                                                contentColor = colorScheme.onTertiaryContainer
-                                            )
-                                        }
-                                        if (proc.isFrozen) {
-                                            StatusTagMiuix(
-                                                label = "已冻结",
-                                                backgroundColor = colorScheme.primary,
-                                                contentColor = colorScheme.onPrimary
-                                            )
-                                        } else {
-                                            StatusTagMiuix(
-                                                 label = when {
-                                                    proc.frozenCount > 0 && proc.unknownCount > 0 -> "部分冻结 · 其余未知"
-                                                    proc.frozenCount > 0 -> "部分冻结"
-                                                    proc.unknownCount > 0 -> "状态未知"
-                                                    else -> "运行中"
-                                                },
-                                                backgroundColor = colorScheme.secondaryContainer,
-                                                contentColor = colorScheme.onSecondaryContainer
-                                            )
-                                        }
-                                        if (proc.isFrozen) {
-                                            if (proc.freezerTypes.isEmpty()) {
-                                                StatusTagMiuix(
-                                                    label = "冻结方式未知",
-                                                    backgroundColor = colorScheme.secondaryContainer,
-                                                    contentColor = colorScheme.onSecondaryContainer
-                                                )
-                                            } else {
-                                                for (fType in proc.freezerTypes) {
-                                                    val modeColor = FreezeModeLabels.colorHex(fType)
-                                                    StatusTagMiuix(
-                                                        label = FreezeModeLabels.shortLabel(fType),
-                                                        backgroundColor = if (modeColor != null) {
-                                                            Color(modeColor)
-                                                        } else {
-                                                            colorScheme.secondaryContainer
-                                                        },
-                                                        contentColor = if (modeColor != null) {
-                                                            Color.White
-                                                        } else {
-                                                            colorScheme.onSecondaryContainer
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next),
-                                        contentDescription = "查看详情与进程列表",
-                                        tint = colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
-                                        modifier = Modifier
-                                            .padding(start = 4.dp)
-                                            .size(16.dp)
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
 
-                    item {
+                    item(key = "process_list_bottom") {
                         Spacer(Modifier.height(bottomInnerPadding))
                     }
                 }
@@ -431,3 +332,130 @@ fun ProcessListContent(
         }
     }
 }
+
+@Composable
+private fun ProcessItemRowCard(
+    proc: RunningProcessUiModel,
+    nextIconPainter: Painter,
+    onClick: () -> Unit,
+) {
+    val descText = remember(proc.processCount, proc.frozenCount, proc.formattedMemSize) {
+        buildString {
+            append("${proc.processCount}个进程")
+            if (proc.frozenCount > 0) {
+                append(" · ${proc.frozenCount}个已冻结")
+            }
+            if (proc.formattedMemSize.isNotEmpty()) {
+                append(" · ${proc.formattedMemSize}")
+            }
+        }
+    }
+    FlatSquircleRowCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        insideMargin = ProcessRowCardInsideMargin,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppIconImage(
+                iconSource = proc.iconSource,
+                label = proc.appName,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(46.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = proc.appName,
+                    fontWeight = FontWeight(550),
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = descText,
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1
+                )
+                Text(
+                    text = "${proc.packageName} · UID: ${proc.uid}",
+                    fontSize = 11.sp,
+                    color = colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            // 冻结状态与冻结方式固定在右侧，避免长包名把标签挤出可视区域
+            Row(
+                modifier = Modifier.padding(start = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (proc.isDualApp) {
+                    StatusTagMiuix(
+                        label = "双开",
+                        backgroundColor = colorScheme.tertiaryContainer,
+                        contentColor = colorScheme.onTertiaryContainer
+                    )
+                }
+                if (proc.isFrozen) {
+                    StatusTagMiuix(
+                        label = "已冻结",
+                        backgroundColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
+                    )
+                } else {
+                    StatusTagMiuix(
+                        label = when {
+                            proc.frozenCount > 0 && proc.unknownCount > 0 -> "部分冻结 · 其余未知"
+                            proc.frozenCount > 0 -> "部分冻结"
+                            proc.unknownCount > 0 -> "状态未知"
+                            else -> "运行中"
+                        },
+                        backgroundColor = colorScheme.secondaryContainerVariant,
+                        contentColor = colorScheme.onSecondaryContainerVariant
+                    )
+                }
+                if (proc.isFrozen) {
+                    if (proc.freezerTypes.isEmpty()) {
+                        StatusTagMiuix(
+                            label = "冻结方式未知",
+                            backgroundColor = colorScheme.secondaryContainerVariant,
+                            contentColor = colorScheme.onSecondaryContainerVariant
+                        )
+                    } else {
+                        for (fType in proc.freezerTypes) {
+                            val modeColor = FreezeModeLabels.colorHex(fType)
+                            StatusTagMiuix(
+                                label = FreezeModeLabels.shortLabel(fType),
+                                backgroundColor = if (modeColor != null) {
+                                    Color(modeColor)
+                                } else {
+                                    colorScheme.secondaryContainerVariant
+                                },
+                                contentColor = if (modeColor != null) {
+                                    Color.White
+                                } else {
+                                    colorScheme.onSecondaryContainerVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            Icon(
+                painter = nextIconPainter,
+                contentDescription = "查看详情与进程列表",
+                tint = colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(16.dp)
+            )
+        }
+    }
+}
+
+private val ProcessRowCardInsideMargin = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)

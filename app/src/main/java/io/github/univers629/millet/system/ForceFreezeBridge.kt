@@ -32,7 +32,58 @@ object ForceFreezeBridge {
     @Volatile
     private var lastApplied: Set<String> = emptySet()
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     private val applying = AtomicBoolean(false)
+    private val dualScreenOffRunning = AtomicBoolean(false)
+    private val workerLock = Any()
+    private val activeWorkers = LinkedHashSet<Thread>()
+
+    fun onHotReloading() {
+        hotReloading = true
+        val workers = synchronized(workerLock) {
+            activeWorkers.toList()
+        }
+        val current = Thread.currentThread()
+        for (worker in workers) {
+            if (worker !== current) {
+                try { worker.interrupt() } catch (_: Throwable) {}
+            }
+        }
+        for (worker in workers) {
+            if (worker !== current) {
+                try { worker.join(150L) } catch (_: Throwable) {}
+            }
+        }
+        synchronized(workerLock) {
+            activeWorkers.clear()
+        }
+        lastApplied = emptySet()
+    }
+
+    private fun startTrackedDaemonWorker(name: String, block: () -> Unit): Boolean {
+        val worker = Thread({
+            val self = Thread.currentThread()
+            try {
+                if (!hotReloading) {
+                    block()
+                }
+            } finally {
+                synchronized(workerLock) {
+                    activeWorkers.remove(self)
+                }
+            }
+        }, name).apply {
+            isDaemon = true
+        }
+        synchronized(workerLock) {
+            if (hotReloading) return false
+            activeWorkers.add(worker)
+        }
+        worker.start()
+        return true
+    }
 
     private sealed interface FreezeOutcome {
         data class Done(val accepted: Boolean) : FreezeOutcome
@@ -41,7 +92,7 @@ object ForceFreezeBridge {
 
     /** 名单变化、Greeze 就绪或息屏兜底时触发一次异步下发。 */
     fun applyAsync(force: Boolean = false, checkAudioGps: Boolean = false) {
-        if (!SystemState.isGreezeReady) return
+        if (hotReloading || !SystemState.isGreezeReady) return
         val snapshot = PrefReader.systemPrefs.forceFreezeSet
         if (snapshot.isEmpty()) {
             lastApplied = emptySet()
@@ -50,9 +101,9 @@ object ForceFreezeBridge {
         if (!force && snapshot == lastApplied) return
         if (!applying.compareAndSet(false, true)) return
 
-        Thread({
+        val started = startTrackedDaemonWorker("XMillet-ForceFreeze") {
             try {
-                while (true) {
+                while (!hotReloading) {
                     val target = PrefReader.systemPrefs.forceFreezeSet
                     if (target.isEmpty()) {
                         lastApplied = emptySet()
@@ -62,14 +113,17 @@ object ForceFreezeBridge {
                         lastApplied = target
                     }
                     // 执行期间名单再次变化则追赶一轮，避免丢最后一次更新
-                    if (PrefReader.systemPrefs.forceFreezeSet == target) break
+                    if (hotReloading || PrefReader.systemPrefs.forceFreezeSet == target) break
                 }
             } catch (t: Throwable) {
-                Logger.error("强制冻结下发异常", t)
+                if (!hotReloading) Logger.error("强制冻结下发异常", t)
             } finally {
                 applying.set(false)
             }
-        }, "XMillet-ForceFreeze").start()
+        }
+        if (!started) {
+            applying.set(false)
+        }
     }
 
     private fun applyNow(target: Set<String>, checkAudioGps: Boolean): Boolean {
@@ -85,6 +139,7 @@ object ForceFreezeBridge {
         var complete = true
         val prefs = PrefReader.systemPrefs
         for (policyTarget in target) {
+            if (hotReloading) return false
             val (pkg, userId) = AppUidUtils.decodeQueryTarget(policyTarget)
             if (pkg !in AppUidUtils.policyPackagesForUser(target, userId)) {
                 skipped++
@@ -125,7 +180,10 @@ object ForceFreezeBridge {
                 skipped++
                 continue
             }
-            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
+            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) } ||
+                HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
+                SystemState.isUseDynamicIsLand(uid)
+            ) {
                 complete = false
                 skipped++
                 continue
@@ -134,6 +192,12 @@ object ForceFreezeBridge {
                 is FreezeOutcome.Done -> if (outcome.accepted) {
                     frozen++
                     MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                    FrozenSensorController.onUidsFrozen(
+                        uids = listOf(uid),
+                        fromXMilletBridge = true,
+                        fromWho = FROM_WHO_MILLET,
+                        reason = FORCE_FREEZE_REASON,
+                    )
                 } else {
                     complete = false
                     Logger.info("强制冻结 $policyTarget($uid) 未被原生接口接受")
@@ -156,20 +220,23 @@ object ForceFreezeBridge {
      * 且 PowerKeeper 旧版 `millet.*` 全链路写死 `<= 19999`，因此息屏时从系统侧主动扫描并冻结后台双开进程。
      */
     fun freezeDualAppsOnScreenOffAsync() {
+        if (hotReloading) return
         val prefs = PrefReader.systemPrefs
         if (!prefs.freezeDualApp || !SystemState.isGreezeReady) return
         val service = SystemState.greezeService ?: return
-        Thread({
+        if (!dualScreenOffRunning.compareAndSet(false, true)) return
+        val started = startTrackedDaemonWorker("XMillet-DualScrOff") {
             try {
-                val invoker = resolveInvoker(service.javaClass) ?: return@Thread
+                val invoker = resolveInvoker(service.javaClass) ?: return@startTrackedDaemonWorker
                 val dualUids = collectRunningDualAppUids()
-                if (dualUids.isEmpty()) return@Thread
+                if (dualUids.isEmpty() || hotReloading) return@startTrackedDaemonWorker
                 val latestPrefs = PrefReader.systemPrefs
-                if (!latestPrefs.freezeDualApp) return@Thread
+                if (!latestPrefs.freezeDualApp) return@startTrackedDaemonWorker
                 var frozen = 0
                 var skipped = 0
                 val skipDetails = ArrayList<String>()
                 for (uid in dualUids) {
+                    if (hotReloading) return@startTrackedDaemonWorker
                     if (SystemState.isUidFrozen(uid)) {
                         skipped++
                         skipDetails.add("$uid:alreadyFrozen")
@@ -205,11 +272,24 @@ object ForceFreezeBridge {
                         skipDetails.add("$uid($pkg):fgs")
                         continue
                     }
+                    if (HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
+                        SystemState.isUseDynamicIsLand(uid)
+                    ) {
+                        skipped++
+                        skipDetails.add("$uid($pkg):media_or_island")
+                        continue
+                    }
                     when (val outcome = invoker(service, uid, "XMillet DualScrOff", !inForce)) {
                         is FreezeOutcome.Done -> {
                             if (outcome.accepted) {
                                 frozen++
                                 MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                                FrozenSensorController.onUidsFrozen(
+                                    uids = listOf(uid),
+                                    fromXMilletBridge = true,
+                                    fromWho = FROM_WHO_MILLET,
+                                    reason = "XMillet DualScrOff",
+                                )
                             } else {
                                 skipped++
                                 skipDetails.add("$uid($pkg):false")
@@ -229,9 +309,14 @@ object ForceFreezeBridge {
                     Logger.info("息屏双开兜底未冻结: dual=${dualUids.size}, details=${skipDetails.joinToString(",")}")
                 }
             } catch (t: Throwable) {
-                Logger.error("息屏双开冻结异常", t)
+                if (!hotReloading) Logger.error("息屏双开冻结异常", t)
+            } finally {
+                dualScreenOffRunning.set(false)
             }
-        }, "XMillet-DualScrOff").start()
+        }
+        if (!started) {
+            dualScreenOffRunning.set(false)
+        }
     }
 
     private fun collectRunningDualAppUids(): Set<Int> {
@@ -271,6 +356,12 @@ object ForceFreezeBridge {
             is FreezeOutcome.Done -> {
                 if (outcome.accepted) {
                     MessageAppNetworkWake.onUidsFrozen(listOf(uid))
+                    FrozenSensorController.onUidsFrozen(
+                        uids = listOf(uid),
+                        fromXMilletBridge = true,
+                        fromWho = FROM_WHO_MILLET,
+                        reason = reason,
+                    )
                 }
                 outcome.accepted
             }

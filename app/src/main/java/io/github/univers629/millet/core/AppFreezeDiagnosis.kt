@@ -244,6 +244,36 @@ object AppFreezeDiagnosisCodec {
                 "应用刚因广播被拉起，处于短暂宽限窗口。",
                 DiagnosisSeverity.ACTIVE,
             )
+            "vibrator_app" -> Triple(
+                "正在使用振动反馈 (VIBRATOR)",
+                "应用当前持有活跃振动器请求，系统暂缓冻结。",
+                DiagnosisSeverity.ACTIVE,
+            )
+            "valid_app" -> Triple(
+                "系统有效活跃保护 (VALID_APP)",
+                "应用处于系统判定有效活跃期内，暂不冻结。",
+                DiagnosisSeverity.ACTIVE,
+            )
+            "controller_app" -> Triple(
+                "媒体或控制会话活跃 (CONTROLLER_APP)",
+                "应用存在活跃媒体控制或系统控制器会话，系统暂缓冻结。",
+                DiagnosisSeverity.ACTIVE,
+            )
+            "zygote_app" -> Triple(
+                "系统孵化进程保护 (ZYGOTE_APP)",
+                "进程关联系统孵化/预加载上下文，官方过滤层跳过冻结。",
+                DiagnosisSeverity.BLOCKER,
+            )
+            "instrumentation_app" -> Triple(
+                "自动化测试 / 调试保护 (INSTRUMENTATION)",
+                "应用当前挂载了 Instrumentation 调试或自动化测试进程，系统跳过冻结。",
+                DiagnosisSeverity.BLOCKER,
+            )
+            "app_function" -> Triple(
+                "正在执行应用功能回调 (APP_FUNCTION)",
+                "应用当前正在响应系统 AppFunction 能力调用，完成后恢复冻结。",
+                DiagnosisSeverity.ACTIVE,
+            )
             "freeze_able" -> Triple(
                 "官方上次评估允许冻结 (freeze_able)",
                 "官方策略层已放行，可能正在等待冷却时间或下一次冻结调度。",

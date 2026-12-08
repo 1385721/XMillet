@@ -394,6 +394,7 @@ private object FreezeStatsSampleData {
                     WakeCategory.BROADCAST -> 25; WakeCategory.SCREEN_ON -> 10; WakeCategory.CHARGING -> 3
                     WakeCategory.OTHER -> 8
                     WakeCategory.MODULE_OPERATION -> 2; WakeCategory.LAUNCH_MODE -> 2
+                    WakeCategory.ALARM -> 14; WakeCategory.SERVICE -> 6
                 }
                 (base * heat * scale * rnd.nextFloat()).toInt()
             }

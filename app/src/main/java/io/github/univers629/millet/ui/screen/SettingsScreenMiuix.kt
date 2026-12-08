@@ -2,9 +2,11 @@ package io.github.univers629.millet.ui.screen
 import io.github.univers629.millet.ui.component.ProgressiveDialogLayout
 import io.github.univers629.millet.ui.component.FoldablePreferenceCard
 import io.github.univers629.millet.ui.component.FoldablePreferenceSection
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -108,6 +110,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
 import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
+import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -191,8 +194,8 @@ fun SettingsContent(
     onSetBooleanPref: (String, Boolean) -> Unit,
     onSetDetailedLogging: (Boolean) -> Unit,
     onSetLogLevel: (String, Boolean) -> Unit,
-    onImportBackupJson: (String) -> Unit,
-    onResetToDefaults: () -> Unit,
+    onImportBackupJson: suspend (String) -> Boolean,
+    onResetToDefaults: suspend () -> Boolean,
     onCheckForUpdates: () -> Unit = {},
     onOpenAppearance: () -> Unit = {},
     onOpenOobe: () -> Unit = {},
@@ -232,7 +235,6 @@ fun SettingsContent(
     var showResetConfirmDialog by remember { mutableStateOf(false) }
     var showCleanupSheet by remember { mutableStateOf(false) }
     var showSendLogDialog by remember { mutableStateOf(false) }
-    var showBackupDialog by remember { mutableStateOf(false) }
     var showConfigMenu by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     val configScope = rememberCoroutineScope()
@@ -263,16 +265,30 @@ fun SettingsContent(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val json = context.contentResolver.openInputStream(uri)?.use { input ->
-                    input.bufferedReader(Charsets.UTF_8).readText()
-                }.orEmpty()
-                if (json.isNotBlank()) {
-                    onImportBackupJson(json)
-                    Toast.makeText(context, "配置导入并同步成功", Toast.LENGTH_SHORT).show()
+            isLoading = true
+            configScope.launch {
+                try {
+                    val json = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.bufferedReader(Charsets.UTF_8).readText()
+                        }.orEmpty()
+                    }
+                    if (json.isBlank()) {
+                        Toast.makeText(context, "导入失败：备份文件内容为空", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val synced = onImportBackupJson(json)
+                    val msg = if (synced) {
+                        "配置已导入并同步到模块"
+                    } else {
+                        "配置已导入到本地（模块未在线，连接后自动同步）"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                } catch (e: Throwable) {
+                    Toast.makeText(context, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isLoading = false
                 }
-            }.onFailure { e ->
-                Toast.makeText(context, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -293,13 +309,27 @@ fun SettingsContent(
         MiuixConfirmDialog(
             show = true,
             title = "恢复默认配置",
-            message = "确定要清空所有自定义应用名单并恢复初始开关状态（禁止杀后台=开启，消息应用=微信）吗？",
+            message = "确定要清空所有自定义应用名单并恢复初始开关状态（禁止杀后台=开启）吗？",
             confirmText = "确认重置",
             dismissText = "取消",
             onConfirm = {
                 showResetConfirmDialog = false
-                onResetToDefaults()
-                Toast.makeText(context, "已恢复出厂默认配置", Toast.LENGTH_SHORT).show()
+                isLoading = true
+                configScope.launch {
+                    try {
+                        val synced = onResetToDefaults()
+                        val msg = if (synced) {
+                            "已恢复出厂默认配置"
+                        } else {
+                            "已恢复本地默认配置（模块未在线，连接后自动同步）"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } catch (e: Throwable) {
+                        Toast.makeText(context, "重置失败：${e.message}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        isLoading = false
+                    }
+                }
             },
             onDismiss = { showResetConfirmDialog = false }
         )
@@ -343,7 +373,7 @@ fun SettingsContent(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 12.dp)
                     ) {
-                        GlassDropdownPreference(backdrop = backdrop, 
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
@@ -360,6 +390,23 @@ fun SettingsContent(
                             onSelectedIndexChange = { themeState.updateDarkMode(it) }
                         )
 
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "AMOLED 纯黑背景",
+                            summary = "仅在深色模式下生效",
+                            checked = themeState.amoledBlack,
+                            onCheckedChange = { themeState.updateAmoledBlack(it) }
+                        )
+
                         ArrowPreference(
                             startAction = {
                                 Icon(
@@ -372,7 +419,7 @@ fun SettingsContent(
                                 )
                             },
                             title = "外观个性化",
-                            summary = "悬浮底栏、玻璃材质和动态取色",
+                            summary = "悬浮底栏、弹出菜单材质、模糊与动态取色",
                             onClick = onOpenAppearance
                         )
                     }
@@ -621,8 +668,7 @@ fun SettingsContent(
                                 if (!enabled) onSetLogLevel("off", true)
                             }
                         )
-                        GlassDropdownPreference(
-                            backdrop = backdrop,
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.Report),
@@ -793,8 +839,9 @@ fun SettingsContent(
                                 file
                             )
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
                                 putExtra(Intent.EXTRA_STREAM, uri)
-                                setDataAndType(uri, "application/json")
+                                clipData = ClipData.newRawUri(file.name, uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "分享配置备份"))
@@ -853,11 +900,6 @@ fun SettingsContent(
             SendLogDialog(
                 show = showSendLogDialog,
                 onDismissRequest = { showSendLogDialog = false },
-                onSetLoading = { isLoading = it }
-            )
-            BackupConfigDialog(
-                show = showBackupDialog,
-                onDismissRequest = { showBackupDialog = false },
                 onSetLoading = { isLoading = it }
             )
         }
@@ -926,34 +968,6 @@ private fun SendLogDialog(
             } ?: error("无法写入目标文件")
         },
         onCreateShareFile = { BugreportHelper.getBugreportFile(context) }
-    )
-}
-
-@Composable
-private fun BackupConfigDialog(
-    show: Boolean,
-    onDismissRequest: () -> Unit,
-    onSetLoading: (Boolean) -> Unit,
-) {
-    val context = LocalContext.current
-    SaveShareActionDialog(
-        show = show,
-        title = "备份配置",
-        saveTitle = "保存备份",
-        shareTitle = "分享备份",
-        shareChooserTitle = "分享配置备份",
-        mimeType = "application/json",
-        defaultFileName = { BugreportHelper.buildBackupFileName() },
-        saveSuccessToast = "配置备份已保存",
-        onDismissRequest = onDismissRequest,
-        onSetLoading = onSetLoading,
-        onSaveToUri = { uri ->
-            val json = BackupRestoreHelper.exportToJson(context)
-            context.contentResolver.openOutputStream(uri)?.use { output ->
-                output.write(json.toByteArray(Charsets.UTF_8))
-            } ?: error("无法写入目标文件")
-        },
-        onCreateShareFile = { BugreportHelper.createBackupCacheFile(context) }
     )
 }
 
@@ -1061,8 +1075,9 @@ private fun SaveShareActionDialog(
                                 file
                             )
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = mimeType
                                 putExtra(Intent.EXTRA_STREAM, uri)
-                                setDataAndType(uri, mimeType)
+                                clipData = ClipData.newRawUri(file.name, uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(
@@ -1086,6 +1101,33 @@ private fun SaveShareActionDialog(
 private fun ConfigActionsDialog(
     show: Boolean,
     onDismissRequest: () -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
+    onShare: () -> Unit,
+    onExport: () -> Unit,
+    onReset: () -> Unit,
+    onCleanupResidue: () -> Unit,
+) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        ConfigActionsDialogMounted(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onDismissFinished,
+            onBackup = onBackup,
+            onRestore = onRestore,
+            onShare = onShare,
+            onExport = onExport,
+            onReset = onReset,
+            onCleanupResidue = onCleanupResidue,
+        )
+    }
+}
+
+@Composable
+private fun ConfigActionsDialogMounted(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    onDismissFinished: () -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
     onShare: () -> Unit,
@@ -1129,6 +1171,7 @@ private fun ConfigActionsDialog(
             onDismissRequest()
             dismissState?.invoke()
         },
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -1196,6 +1239,23 @@ private fun CleanupResidueSheet(
     onDismissRequest: () -> Unit,
     onRunCleanup: (revertBatteryPolicies: Boolean, launchUninstall: Boolean) -> Unit,
 ) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        CleanupResidueSheetMounted(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onDismissFinished,
+            onRunCleanup = onRunCleanup,
+        )
+    }
+}
+
+@Composable
+private fun CleanupResidueSheetMounted(
+    show: Boolean,
+    onDismissRequest: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onRunCleanup: (revertBatteryPolicies: Boolean, launchUninstall: Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val trackedBatteryCount = remember(show) {
         if (show) BatteryPolicyJournal.readAll(context).size else 0
@@ -1230,6 +1290,7 @@ private fun CleanupResidueSheet(
             )
         },
         onDismissRequest = onDismissRequest,
+        onDismissFinished = onDismissFinished,
     ) { innerPadding ->
         val dismissState = LocalDismissState.current
         Column(
@@ -1317,7 +1378,7 @@ private fun ConfigActionRow(
     )
 }
 
-/** 把配置 JSON 写入系统下载目录，返回文件名；失败抛异常。 */
+/** 把配置 JSON 写入系统下载目录，返回文件名；失败抛异常并回收半成品 MediaStore 记录。 */
 private fun exportBackupToDownloads(context: Context): String {
     val fileName = BugreportHelper.buildBackupFileName()
     val json = BackupRestoreHelper.exportToJson(context)
@@ -1325,12 +1386,25 @@ private fun exportBackupToDownloads(context: Context): String {
         put(MediaStore.Downloads.DISPLAY_NAME, fileName)
         put(MediaStore.Downloads.MIME_TYPE, "application/json")
         put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        put(MediaStore.Downloads.IS_PENDING, 1)
     }
     val resolver = context.contentResolver
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
         ?: error("无法创建下载文件")
-    resolver.openOutputStream(uri)?.use { output ->
-        output.write(json.toByteArray(Charsets.UTF_8))
-    } ?: error("无法写入下载文件")
-    return fileName
+    try {
+        resolver.openOutputStream(uri)?.use { output ->
+            output.write(json.toByteArray(Charsets.UTF_8))
+        } ?: error("无法写入下载文件")
+        val finishValues = ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }
+        resolver.update(uri, finishValues, null, null)
+        return fileName
+    } catch (t: Throwable) {
+        try {
+            resolver.delete(uri, null, null)
+        } catch (_: Throwable) {
+        }
+        throw t
+    }
 }

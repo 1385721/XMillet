@@ -134,7 +134,7 @@ internal fun originLabel(origin: StatsEventOrigin): String = when (origin) {
     StatsEventOrigin.UNKNOWN -> "来源未确认"
     StatsEventOrigin.NATIVE -> "系统记录"
     StatsEventOrigin.MODULE -> "模块操作"
-    StatsEventOrigin.LAUNCH_MODE -> "系统另一入口"
+    StatsEventOrigin.LAUNCH_MODE -> "系统调度"
     StatsEventOrigin.SNAPSHOT -> "状态对照"
 }
 

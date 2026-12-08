@@ -197,6 +197,14 @@ class PolicyRepository(
                 updates[item.key] = setCopy
             }
         }
+        // 开启免冻白名单时同步清除同一目标的冻结态 OOM 留存，保持与 PolicyRules.isValid 一致。
+        if (PolicyFlag.WHITE in nextFlags) {
+            val currentOom = PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)
+            val clearedOom = OomRetentionPolicy.updateEntry(currentOom, packageName, uid, OomProtectLevel.OFF)
+            if (clearedOom != currentOom) {
+                updates[PrefsKeys.OOM_PROTECT_SET] = clearedOom
+            }
+        }
         if (updates.isEmpty()) return
         writer.putStringSets(updates, flag.key)
         _prefsFlow.value = PrefReader.readUiSnapshot(prefs)
@@ -210,6 +218,10 @@ class PolicyRepository(
         uid: Int,
         level: OomProtectLevel,
     ) {
+        val target = AppUidUtils.encodeQueryTarget(packageName, uid)
+        if (level != OomProtectLevel.OFF && target in _prefsFlow.value.whiteAppSet) {
+            return
+        }
         val current = PrefReader.readUiStringSet(prefs, PrefsKeys.OOM_PROTECT_SET)
         val updated = OomRetentionPolicy.updateEntry(current, packageName, uid, level)
         if (updated == current) return

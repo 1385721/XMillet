@@ -1,18 +1,18 @@
 # 跨代 Hook 点位与适配矩阵
 
-XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用域：`"android"`（`system_server`）与 `"com.miui.powerkeeper"`（电量与性能）。本文列出当前代码实现的全部 Hook 点位、跨 ROM 签名差异、能力探测门控与核心裁决逻辑。
+XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用域：`"system"`（`system_server`）与 `"com.miui.powerkeeper"`（电量与性能）。本文列出当前代码实现的全部 Hook 点位、跨 ROM 签名差异、能力探测门控与核心裁决逻辑。
 
 ## 一、能力探测与覆盖记账机制
 
 不同代次 ROM 会增删整个子系统（例如 OS3 移除 `com.miui.powerkeeper.millet.*`，OS4 移除 `FrozenAppController` 与 `PowerCheckerController`）。模块采用两层过滤（见 `core/RomCapabilities.kt` 与 `core/HookInstallRegistry.kt`）：
 
-1. **版本门控（`HookSpec.gate`）**：用于明确二选一或按代次启用的点位（如 `S9` / `S10` 按 `SDK_INT > 33` 互斥，`P4` 仅在 MIUI 14/OS1 安装）；不满足时记为 `SKIPPED_GATED`。
+1. **版本门控（`HookSpec.gate`）**：用于明确二选一或按代次启用的点位（如 `S9` / `S10` 按 `SDK_INT > 33` 互斥，`P29` 仅在含 `ENABLE_DOUBLE_APP` 字段的 OS2 安装）；不满足时记为 `SKIPPED_GATED`。
 2. **反射存在性探测（`RomCapabilities.isInstallable`）**：检查目标类与方法名是否存在，缺失时记为 `SKIPPED_UNSUPPORTED` 而非安装失败。
 3. **双进程覆盖汇总**：两侧账本经 Binder 汇总到 App 端，合并时按 `HookDecisions.acceptLedgerReport` 的 `total` 单调递增规则避免热重载竞态下的残缺覆盖。
 
 ---
 
-## 二、`system_server` 作用域 Hook 清单（共 54 项）
+## 二、`system_server` 作用域 Hook 清单（共 61 项）
 
 ### 1. IPC 握手、服务句柄与生命周期
 
@@ -137,7 +137,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
 | `P38_PK_BG_SERVICE_START` | `PowerKeeperBackgroundService#onStartCommand` | `AFTER` | 全版本 | 进程存活但尚未完成握手时按节流窗口在 IO 线程补发双向握手，已连时零 IPC 返回 |
 | `P2` | `MilletPolicy#<init>(Context)` | `BEFORE_AND_AFTER` | MIUI 14–OS2 | 捕获实例、清空内置 `musicApp` 列表，按 union 方式重放 6 组白/消息/强冻名单 |
 | `P3` | `MilletPolicy#dealCloudWhiteList` | `BEFORE` | MIUI 14–OS2 | 受 `blockCloudFrozenWhitelist` 控制，拦截官方云墓碑白名单载入 |
-| `P4` | `MilletPolicy#onCloudWhiteListChanged` | `BEFORE` | MIUI 14 / OS1（`isLegacyMilletStack`） | 拦截运行期云白名单热更新回调 |
+| `P4` | `MilletPolicy#onCloudWhiteListChanged` | `BEFORE` | MIUI 14–OS2 | 拦截运行期云白名单热更新回调 |
 | `P5` | `MilletPolicy#dealNoRestrictApp` | `AFTER` | MIUI 14–OS2 | 系统省电「无限制」变更后重放模块白名单并上报 `system_server` |
 | `P6` | `MilletPolicy#dealSleepModeWhiteList` | `BEFORE` | MIUI 14–OS2 | 阻止睡眠模式改写免冻结与省电名单 |
 | `P9` | `MilletHandler#handleMessage` | `BEFORE` | MIUI 14–OS2 | `what == 13` 按 `forbidSyncBinderSet` 剔除查询队列；`what == 16`（`arg1 == 1`）在 `disableCharge` 时阻止插电全解冻 |
@@ -191,6 +191,7 @@ XMillet 基于 Modern LibXposed API（API 102）同时注入两个系统作用�
    - 核心系统 UID（`appId < 10000`）、免冻白名单、当前前台/可见应用、输入法/无障碍服务、当前动态壁纸、当前自动填充服务、前台 Binder 关联 UID 无条件随亮屏放行；
    - 未配置后台解冻压制（`blockThawSet` / `ignoreNetworkWakeSet`）且未强制冻结的桌面小组件应用及活跃前台服务豁免应用同样随亮屏放行。
 3. **热重载清理与安全边界**：
-   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 与息屏强制冻结闹钟、停止后台线程并清空 `HookInstallRegistry`，并通过纯 JDK `Array<String>` 跨代交接纯内存深睡投射名单；
-   - `ModernHookEntry.onHotReloaded()` 重装 Hook 后主动补齐 `Aurogon`、`DeviceIdleController.mPowerSaveWhitelistApps`、`ListAppsManager` 与 `PowerKeeper` 内存名单同步及 Binder 链路重建；
-   - `ModernHookInstaller` 的 `BEFORE_AND_AFTER` 模式在 `chain.proceed()` 抛出异常时写入 `param.throwable`、保证 `after` 配对清理执行后再原样重抛异常，避免重入深度与统计计数泄漏。
+   - `SystemHooks.onHotReloading()` 与 `PowerKeeperHooks.onHotReloading()` 在卸载旧 ClassLoader 前注销亮灭屏/电量广播、取消 Doze 与息屏强制冻结闹钟、停止所有后台线程（含双侧 `UidPackageCache` 与日志 IO 线程）、屏蔽旧代 Binder 回调并清空 `HookInstallRegistry`，通过纯 JDK `Array<String>` 跨代交接纯内存深睡投射名单；
+   - 非主子进程（如 `com.miui.powerkeeper:ui`）与非目标进程保持 `ROLE_IGNORED` 空载待命而不调用 `detach()`，不装业务 Hook 且在热重载时正常收口；
+   - `ModernHookEntry.onHotReloaded()` 重装 Hook 后复原 `AMS`/`Greeze`/`Aurogon`/`Doze` 句柄、从 `AMS.mProcessList.mLruProcesses` 回填在跑进程缓存，并主动补齐内存名单同步与 Binder 链路重建（检测到新代已注册时跳过旧代回调回填）；
+   - `ModernHookInstaller` 的 `BEFORE_AND_AFTER` 与 `REPLACE` 模式在 `chain.proceed()` 抛出异常时保留异常传播契约，避免二次执行原方法或导致重入深度与统计计数泄漏。

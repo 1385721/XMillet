@@ -1,5 +1,7 @@
 package io.github.univers629.millet.ui.screen
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.util.MilletMenuItem
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
@@ -57,10 +59,8 @@ import io.github.univers629.millet.core.SoftRebootHelper
 import io.github.univers629.millet.core.VersionGate
 import io.github.univers629.millet.core.XposedPrefsBridge
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
-import io.github.univers629.millet.ui.component.DropdownItem
 import io.github.univers629.millet.ui.component.HookCheckSheetMiuix
 import io.github.univers629.millet.ui.component.HookDiagnosticLevel
-import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
@@ -80,9 +80,7 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
-import io.github.univers629.millet.ui.util.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -245,6 +243,7 @@ fun HomeScreenMiuix(
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
 
     var showTopPopup by remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
     var showHookCheckDialog by remember { mutableStateOf(false) }
     val frameworkState by XposedPrefsBridge.frameworkState.collectAsState()
 
@@ -300,49 +299,47 @@ fun HomeScreenMiuix(
                             contentDescription = "更多操作",
                             onClick = { showTopPopup = true },
                             holdDownState = showTopPopup,
-                        )
-                        GlassOverlayListPopup(
-                            show = showTopPopup,
-                            popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                            alignment = PopupPositionProvider.Align.TopEnd,
-                            onDismissRequest = { showTopPopup = false },
-                            content = {
-                                val menuItems = listOf("软重启", "刷新状态")
-                                ListPopupColumn {
-                                    menuItems.forEachIndexed { idx, text ->
-                                        DropdownItem(
-                                            text = text,
-                                            optionSize = menuItems.size,
-                                            index = idx,
-                                            onSelectedIndexChange = {
-                                                showTopPopup = false
-                                                when (idx) {
-                                                    0 -> {
-                                                        scope.launch {
-                                                            val granted = RootHelper.isRootGranted ||
-                                                                RootHelper.requestRoot(20_000L)
-                                                            val started = granted && SoftRebootHelper.softReboot()
-                                                            withContext(Dispatchers.Main) {
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    if (started) "正在软重启，系统服务将重新拉起"
-                                                                    else "软重启需要先授予 Root 权限",
-                                                                    Toast.LENGTH_SHORT
-                                                                ).show()
-                                                            }
-                                                        }
-                                                    }
-                                                    1 -> onRefresh()
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                            anchor = menuAnchor,
                         )
                     },
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
+                )
+                MilletListPopup(
+                    show = showTopPopup,
+                    anchor = menuAnchor,
+                    onDismissRequest = { showTopPopup = false },
+                    content = {
+                        val menuItems = listOf("软重启", "刷新状态")
+                        menuItems.forEachIndexed { idx, text ->
+                            MilletMenuItem(
+                                text = text,
+                                optionSize = menuItems.size,
+                                index = idx,
+                                onSelectedIndexChange = {
+                                    showTopPopup = false
+                                    when (idx) {
+                                        0 -> {
+                                            scope.launch {
+                                                val granted = RootHelper.isRootGranted ||
+                                                    RootHelper.requestRoot(20_000L)
+                                                val started = granted && SoftRebootHelper.softReboot()
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (started) "正在软重启，系统服务将重新拉起"
+                                                        else "软重启需要先授予 Root 权限",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                        1 -> onRefresh()
+                                    }
+                                }
+                            )
+                        }
+                    }
                 )
             }
         },
@@ -703,7 +700,7 @@ private fun StatusCardMiuix(
             colors = CardDefaults.defaultColors(
                 color = when (status.level) {
                     HomeStatusLevel.WORKING -> when {
-                        isDynamicColor -> colorScheme.secondaryContainer
+                        isDynamicColor -> colorScheme.secondaryContainerVariant
                         isDark -> Color(0xFF1A3825)
                         else -> Color(0xFFDFFAE4)
                     }
@@ -754,7 +751,7 @@ private fun StatusCardMiuix(
                         fontWeight = FontWeight.Medium,
                         color = when (status.level) {
                             HomeStatusLevel.WORKING -> when {
-                                isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                isDynamicColor -> colorScheme.onSecondaryContainerVariant.copy(alpha = 0.85f)
                                 isDark -> Color(0xFFB8E8C5)
                                 else -> Color(0xFF164A29)
                             }
@@ -780,7 +777,7 @@ private fun StatusCardMiuix(
                             fontWeight = FontWeight.SemiBold,
                             color = when (status.level) {
                                 HomeStatusLevel.WORKING -> when {
-                                    isDynamicColor -> colorScheme.onSecondaryContainer
+                                    isDynamicColor -> colorScheme.onSecondaryContainerVariant
                                     isDark -> Color.White
                                     else -> Color(0xFF164A29)
                                 }
@@ -804,7 +801,7 @@ private fun StatusCardMiuix(
                                 fontSize = 12.sp,
                                 color = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                        isDynamicColor -> colorScheme.onSecondaryContainerVariant.copy(alpha = 0.85f)
                                         isDark -> Color(0xFFB8E8C5).copy(alpha = 0.85f)
                                         else -> Color(0xFF164A29).copy(alpha = 0.85f)
                                     }
@@ -825,7 +822,7 @@ private fun StatusCardMiuix(
                                 label = status.badgeLabel,
                                 contentColor = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.onTertiaryContainer
+                                        isDynamicColor -> colorScheme.onPrimary
                                         isDark -> Color(0xFFB8E8C5)
                                         else -> Color(0xFF164A29)
                                     }
@@ -838,7 +835,7 @@ private fun StatusCardMiuix(
                                 },
                                 backgroundColor = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.tertiaryContainer
+                                        isDynamicColor -> colorScheme.primary
                                         isDark -> Color(0xFF315D3E)
                                         else -> Color(0xFFB8E8C5)
                                     }

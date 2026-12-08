@@ -26,13 +26,16 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,12 +58,10 @@ import io.github.univers629.millet.ipc.PowerKeeperBinderClient
 import io.github.univers629.millet.ui.component.AppUpdateDialogMiuix
 import io.github.univers629.millet.ui.component.BottomBarDestination
 import io.github.univers629.millet.ui.component.BottomBarMiuix
+import io.github.univers629.millet.ui.component.MainPagerState
 import io.github.univers629.millet.ui.component.MiuixConfirmDialog
 import io.github.univers629.millet.ui.component.rememberMainPagerState
 import io.github.univers629.millet.ui.di.appUiContainer
-import io.github.univers629.millet.ui.nav.NavEntryStoreRegistry
-import io.github.univers629.millet.ui.nav.ProvideNavEntryViewModelStore
-import io.github.univers629.millet.ui.nav.SyncNavBackStackStores
 import io.github.univers629.millet.ui.screen.AboutKnowledgeScreenMiuix
 import io.github.univers629.millet.ui.screen.AboutLicensesScreenMiuix
 import io.github.univers629.millet.ui.screen.AboutRepoScreenMiuix
@@ -76,14 +77,19 @@ import io.github.univers629.millet.ui.screen.ProcessListRoute
 import io.github.univers629.millet.ui.screen.SettingsRoute
 import io.github.univers629.millet.ui.screen.ThemeSettingsScreenMiuix
 import io.github.univers629.millet.ui.screen.TombStatsScreenMiuix
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.milletNavTransition
 import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.theme.LocalPopupMaterial
+import io.github.univers629.millet.ui.theme.PopupMaterial
 import io.github.univers629.millet.ui.theme.UiThemeState
 import io.github.univers629.millet.ui.theme.XMilletMiuixTheme
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateDownloadState
 import io.github.univers629.millet.ui.util.CardClickLock
 import io.github.univers629.millet.ui.util.LocalCardClickLock
+import io.github.univers629.millet.ui.util.LocalPopupMenuBackdrop
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.vm.MainShellViewModel
@@ -95,7 +101,9 @@ import kotlinx.serialization.Serializable
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.nav.core.NavBackStack
+import top.yukonga.miuix.kmp.nav.core.NavCornerClipMode
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
 import top.yukonga.miuix.kmp.nav.core.NavKey
@@ -265,17 +273,15 @@ class MainActivity : ComponentActivity() {
         // 激活状态决定底栏 Tab 数量与几处界面的可见性，必须在使用它的 destinations 之前收集。
         val isActivated by shellVm.activatedFlow.collectAsStateWithLifecycle()
         val navigator = rememberNavigator(Route.Main, LocalCardClickLock.current)
-        val navStoreRegistry: NavEntryStoreRegistry = viewModel { NavEntryStoreRegistry() }
         val processListVm: ProcessListViewModel = viewModel {
             ProcessListViewModel(container.runtimeAndAppsRepository)
         }
 
-        val activeRouteIdentities = navigator.backStack.mapTo(HashSet()) { navigator.routeIdentity(it) }
-        SyncNavBackStackStores(navStoreRegistry, activeRouteIdentities)
-
-        val currentRoute = navigator.current()
-        LaunchedEffect(currentRoute) {
-            shellVm.onRouteChanged(currentRoute == Route.Main)
+        // 用 snapshotFlow 监听栈顶路由变化，避免每次 push/pop 触发整个 MainActivityContent 重组
+        // 及 NavDisplay 条目注册表重建（miuix-nav 0.9.5-rc04 已内置条目级 ViewModelStore 且在退出动画结束后清理）。
+        LaunchedEffect(navigator.backStack, shellVm) {
+            snapshotFlow { navigator.backStack.lastOrNull() == Route.Main }
+                .collect { onMain -> shellVm.onRouteChanged(onMain) }
         }
 
         val destinations = remember(themeState.showTombStatsTab, isActivated) {
@@ -289,8 +295,6 @@ class MainActivity : ComponentActivity() {
             if (idx >= 0) mainPagerState.animateToPage(idx)
         }
 
-        val settledPage = mainPagerState.pagerState.settledPage
-        val currentPage = mainPagerState.pagerState.currentPage
         val currentDestinations by rememberUpdatedState(destinations)
         LaunchedEffect(destinations) {
             val target = BottomBarDestination.resolvePageIndex(
@@ -303,28 +307,24 @@ class MainActivity : ComponentActivity() {
             mainPagerState.cancelAndSyncPage()
             destinations.getOrNull(target)?.let(shellVm::onDestinationSettled)
         }
-        LaunchedEffect(settledPage) {
-            currentDestinations.getOrNull(settledPage)?.let(shellVm::onDestinationSettled)
-        }
-        LaunchedEffect(currentPage) {
-            mainPagerState.syncPage()
+        // 通过 snapshotFlow 观察翻页进度，避免每次切 Tab 重组整个 MainActivityContent 与 NavDisplay 注册表。
+        LaunchedEffect(mainPagerState, shellVm) {
+            launch {
+                snapshotFlow { mainPagerState.pagerState.settledPage }
+                    .collect { page ->
+                        currentDestinations.getOrNull(page)?.let(shellVm::onDestinationSettled)
+                    }
+            }
+            launch {
+                snapshotFlow { mainPagerState.pagerState.currentPage }
+                    .collect {
+                        mainPagerState.syncPage()
+                    }
+            }
         }
 
-        // 主界面 Tab 返回首页拦截（经共享 NavigationEventDispatcher 仲裁，让位于已打开的 Miuix 浮层）。
-        // 返回栈有子页时也保持启用：NavDisplay 的处理器在 SideEffect 里才切到启用，压栈那一帧
-        // 会出现「两边都未启用」的空窗，此时系统按无处理器处理，直接结束 Activity。
-        val mainBackEventState = rememberNavigationEventState(NavigationEventInfo.None)
-        NavigationBackHandler(
-            state = mainBackEventState,
-            isBackEnabled = navigator.backStack.size > 1 || mainPagerState.selectedPage != 0,
-            onBackCompleted = {
-                if (navigator.backStack.size > 1) {
-                    navigator.pop()
-                } else {
-                    mainPagerState.animateToPage(0)
-                }
-            },
-        )
+        // 主界面 Tab 返回首页拦截放在独立子组合中，避免读取 backStack.size 导致外层壳体随导航重组。
+        MainBackNavigationHandler(navigator = navigator, mainPagerState = mainPagerState)
 
         val isProvisioned by shellVm.isProvisioned.collectAsStateWithLifecycle()
         val serviceAlive by shellVm.serviceAliveFlow.collectAsStateWithLifecycle()
@@ -367,6 +367,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val enableBlur = LocalEnableBlur.current
+        val shaderSupported = isRuntimeShaderSupported()
+        // 底部面板与对话框严格跟随「背景模糊」；玻璃弹出菜单独立使用 LocalPopupMenuBackdrop，
+        // 两者共用同一个底层 LayerBackdrop 实例，避免开启时多付一层离屏渲染，同时确保关闭背景模糊后底部面板退回纯色。
+        val popupGlass = LocalPopupMaterial.current == PopupMaterial.Glass
+        val rootBackdropNeeded = shaderSupported && (enableBlur || popupGlass)
+        val sheetBackdropNeeded = shaderSupported && enableBlur
         val floatingBottomBarStyle = LocalFloatingBottomBarStyle.current
         val surfaceColor = MiuixTheme.colorScheme.surface
 
@@ -375,11 +381,13 @@ class MainActivity : ComponentActivity() {
                 WindowInsets.captionBar.asPaddingValues().calculateBottomPadding() +
                 if (floatingBottomBarStyle != 0) 96.dp else 72.dp
 
-        val blurBackdrop = rememberBlurBackdrop(enableBlur)
-        val backdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
+        // 底栏与悬浮底栏共用单一采样源，避免在 HorizontalPager 上叠加两层全屏离屏 LayerBackdrop。
+        val bottomBarBackdrop = rememberBlurBackdrop(enableBlur)
+        val fallbackBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
         val popupBackdrop = rememberLayerBackdrop(backgroundColor = surfaceColor)
-        DisposableEffect(popupBackdrop, enableBlur) {
-            PopupBackdropHolder.current = if (enableBlur) popupBackdrop else null
+        val menuBackdrop = if (rootBackdropNeeded) popupBackdrop else null
+        DisposableEffect(popupBackdrop, sheetBackdropNeeded) {
+            PopupBackdropHolder.current = if (sheetBackdropNeeded) popupBackdrop else null
             onDispose {
                 if (PopupBackdropHolder.current === popupBackdrop) {
                     PopupBackdropHolder.current = null
@@ -387,13 +395,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
-        // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        ) {
+        CompositionLocalProvider(LocalPopupMenuBackdrop provides menuBackdrop) {
+            // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
+            // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
             if (updateNoticeDialog) {
                 MiuixConfirmDialog(
                     show = true,
@@ -437,7 +446,7 @@ class MainActivity : ComponentActivity() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (enableBlur) Modifier.layerBackdrop(popupBackdrop) else Modifier)
+                    .then(if (rootBackdropNeeded) Modifier.layerBackdrop(popupBackdrop) else Modifier)
             ) {
                 AnimatedContent(
                     targetState = isProvisioned,
@@ -478,9 +487,24 @@ class MainActivity : ComponentActivity() {
                                 NavSwipeDirection.LeftToRight
                             }
 
+                        val navTransition = remember(themeState.backAnimation, themeState.backExitDirection) {
+                            milletNavTransition(
+                                mode = themeState.backAnimation,
+                                exitDirection = themeState.backExitDirection,
+                            )
+                        }
+                        val cornerClipMode = if (themeState.backAnimation == BackAnimationMode.Scale) {
+                            NavCornerClipMode.All
+                        } else {
+                            NavCornerClipMode.Leading
+                        }
                         NavDisplay(
                             backStack = navigator.backStack,
-                            effects = NavDisplayEffects(cornerClipRadius = rememberNavSystemCornerRadius()),
+                            effects = NavDisplayEffects(
+                                cornerClipRadius = rememberNavSystemCornerRadius(),
+                                cornerClipMode = cornerClipMode,
+                            ),
+                            transition = navTransition,
                             onBack = { navigator.pop() },
                             modifier = Modifier.fillMaxSize()
                         ) {
@@ -491,16 +515,8 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .then(
-                                                if (blurBackdrop != null) Modifier.layerBackdrop(blurBackdrop)
+                                                if (bottomBarBackdrop != null) Modifier.layerBackdrop(bottomBarBackdrop)
                                                 else Modifier
-                                            )
-                                            .then(
-                                                // 统一模糊开关：只有开启模糊时才录制底栏采样源
-                                                if (floatingBottomBarStyle != 0 && enableBlur) {
-                                                    Modifier.layerBackdrop(backdrop)
-                                                } else {
-                                                    Modifier
-                                                }
                                             ),
                                         beyondViewportPageCount = (destinations.size - 1).coerceAtLeast(0),
                                         overscrollEffect = null,
@@ -509,7 +525,6 @@ class MainActivity : ComponentActivity() {
                                             snapAnimationSpec = PagerNavigationSpringSpec,
                                         ),
                                     ) { page ->
-                                        val isCurrentPage = page == settledPage
                                         when (destinations.getOrNull(page)) {
                                             BottomBarDestination.Home -> HomeRoute(
                                                 bottomInnerPadding = bottomNavPadding,
@@ -524,22 +539,33 @@ class MainActivity : ComponentActivity() {
                                                 isActivated = isActivated,
                                             )
 
-                                            BottomBarDestination.Processes -> ProcessListRoute(
-                                                isCurrentPage = isCurrentPage,
-                                                bottomInnerPadding = bottomNavPadding,
-                                                onOpenAppProfile = openProfileByTarget,
-                                                onOpenApps = { navigator.push(Route.Apps) },
-                                            )
+                                            BottomBarDestination.Processes -> {
+                                                val isCurrentPage by remember(mainPagerState, page) {
+                                                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                                                }
+                                                ProcessListRoute(
+                                                    isCurrentPage = isCurrentPage,
+                                                    bottomInnerPadding = bottomNavPadding,
+                                                    onOpenAppProfile = openProfileByTarget,
+                                                    onOpenApps = { navigator.push(Route.Apps) },
+                                                )
+                                            }
 
-                                            BottomBarDestination.TombStats -> TombStatsScreenMiuix(
-                                                isActive = isCurrentPage && isForegroundStarted && currentRoute == Route.Main,
-                                                serviceAlive = serviceAlive,
-                                                statsEnabled = themeState.showTombStatsTab,
-                                                visibleSections = themeState.tombSections,
-                                                bottomInnerPadding = bottomNavPadding,
-                                                onEnableStats = { themeState.updateShowTombStatsTab(true) },
-                                                onOpenAppProfile = openProfileByTarget,
-                                            )
+                                            BottomBarDestination.TombStats -> {
+                                                val isOnMainRoute by shellVm.isOnMainRoute.collectAsStateWithLifecycle()
+                                                val isCurrentPage by remember(mainPagerState, page) {
+                                                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                                                }
+                                                TombStatsScreenMiuix(
+                                                    isActive = isCurrentPage && isForegroundStarted && isOnMainRoute,
+                                                    serviceAlive = serviceAlive,
+                                                    statsEnabled = themeState.showTombStatsTab,
+                                                    visibleSections = themeState.tombSections,
+                                                    bottomInnerPadding = bottomNavPadding,
+                                                    onEnableStats = { themeState.updateShowTombStatsTab(true) },
+                                                    onOpenAppProfile = openProfileByTarget,
+                                                )
+                                            }
 
                                             BottomBarDestination.Settings -> SettingsRoute(
                                                 themeState = themeState,
@@ -556,8 +582,8 @@ class MainActivity : ComponentActivity() {
 
                                     BottomBarMiuix(
                                         mainState = mainPagerState,
-                                        blurBackdrop = blurBackdrop,
-                                        backdrop = backdrop,
+                                        blurBackdrop = bottomBarBackdrop,
+                                        backdrop = bottomBarBackdrop ?: fallbackBackdrop,
                                         destinations = destinations,
                                         modifier = Modifier.align(Alignment.BottomCenter)
                                     )
@@ -589,59 +615,39 @@ class MainActivity : ComponentActivity() {
                                 contentKey = { route -> route.packageName to route.uid },
                                 swipeDismiss = swipeDismiss,
                             ) { key ->
-                                ProvideNavEntryViewModelStore(
-                                    registry = navStoreRegistry,
-                                    entryKey = navigator.routeIdentity(key),
-                                ) {
-                                    AppProfileRoute(
-                                        packageName = key.packageName,
-                                        uid = key.uid,
-                                        onBack = { navigator.pop() },
-                                    )
-                                }
+                                AppProfileRoute(
+                                    packageName = key.packageName,
+                                    uid = key.uid,
+                                    onBack = { navigator.pop() },
+                                )
                             }
 
                             entry<Route.PolicyTemplates>(swipeDismiss = swipeDismiss) {
-                                ProvideNavEntryViewModelStore(
-                                    registry = navStoreRegistry,
-                                    entryKey = Route.PolicyTemplates,
-                                ) {
-                                    PolicyTemplatesRoute(
-                                        onBack = { navigator.pop() },
-                                        onOpenTemplate = { templateId ->
-                                            navigator.push(Route.PolicyTemplateDetail(templateId))
-                                        },
-                                    )
-                                }
+                                PolicyTemplatesRoute(
+                                    onBack = { navigator.pop() },
+                                    onOpenTemplate = { templateId ->
+                                        navigator.push(Route.PolicyTemplateDetail(templateId))
+                                    },
+                                )
                             }
 
                             entry<Route.PolicyTemplateDetail>(swipeDismiss = swipeDismiss) { key ->
-                                ProvideNavEntryViewModelStore(
-                                    registry = navStoreRegistry,
-                                    entryKey = key,
-                                ) {
-                                    PolicyTemplateDetailRoute(
-                                        templateId = key.templateId,
-                                        onBack = { navigator.pop() },
-                                        onOpenAppProfile = { app ->
-                                            navigator.push(Route.AppProfile(app.packageName, app.uid))
-                                        },
-                                    )
-                                }
+                                PolicyTemplateDetailRoute(
+                                    templateId = key.templateId,
+                                    onBack = { navigator.pop() },
+                                    onOpenAppProfile = { app ->
+                                        navigator.push(Route.AppProfile(app.packageName, app.uid))
+                                    },
+                                )
                             }
 
                             entry<Route.CloudWhitelist>(swipeDismiss = swipeDismiss) {
-                                ProvideNavEntryViewModelStore(
-                                    registry = navStoreRegistry,
-                                    entryKey = Route.CloudWhitelist,
-                                ) {
-                                    CloudWhitelistRoute(
-                                        onBack = { navigator.pop() },
-                                        onOpenAppProfile = { app ->
-                                            navigator.push(Route.AppProfile(app.packageName, app.uid))
-                                        },
-                                    )
-                                }
+                                CloudWhitelistRoute(
+                                    onBack = { navigator.pop() },
+                                    onOpenAppProfile = { app ->
+                                        navigator.push(Route.AppProfile(app.packageName, app.uid))
+                                    },
+                                )
                             }
 
                             entry<Route.Oobe>(swipeDismiss = swipeDismiss) {
@@ -680,9 +686,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
+    }
+
+    @Composable
+    private fun MainBackNavigationHandler(
+        navigator: Navigator,
+        mainPagerState: MainPagerState,
+    ) {
+        // 返回栈有子页时也保持启用：NavDisplay 的处理器在 SideEffect 里才切到启用，压栈那一帧
+        // 会出现「两边都未启用」的空窗，此时系统按无处理器处理，直接结束 Activity。
+        val isBackEnabled by remember(navigator, mainPagerState) {
+            derivedStateOf { navigator.backStack.size > 1 || mainPagerState.selectedPage != 0 }
+        }
+        val mainBackEventState = rememberNavigationEventState(NavigationEventInfo.None)
+        NavigationBackHandler(
+            state = mainBackEventState,
+            isBackEnabled = isBackEnabled,
+            onBackCompleted = {
+                if (navigator.backStack.size > 1) {
+                    navigator.pop()
+                } else {
+                    mainPagerState.animateToPage(0)
+                }
+            },
+        )
     }
 }
 
 /** 旧版「桌面图标取色」开关的持久化键，仅用于一次性迁移。 */
 private const val KEY_THEMED_ICON_LEGACY = "ui_themed_icon_enabled"
 private const val KEY_THEMED_ICON_MIGRATED = "ui_themed_icon_migration_done"
+

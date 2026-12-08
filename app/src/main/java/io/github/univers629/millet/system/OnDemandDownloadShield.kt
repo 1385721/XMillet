@@ -64,6 +64,18 @@ object OnDemandDownloadShield {
         return decision.blockFreeze
     }
 
+    /**
+     * 只读查询当前是否处于下载传输保护窗口或冷探针宽限期：不修改状态机、不安排冷探针，供未冻结诊断使用。
+     */
+    fun isProtectionActiveReadOnly(uid: Int): Boolean {
+        if (hotReloading || uid < 10_000) return false
+        val now = SystemClock.elapsedRealtime()
+        return synchronized(lock) {
+            val state = uidStates[uid] ?: return@synchronized false
+            state.isHoldActive(now) || state.isColdProbeGraceActive(now)
+        }
+    }
+
     private fun runOneShotColdProbe(uid: Int) {
         if (hotReloading) return
         val rx = readUidRxBytes(uid)

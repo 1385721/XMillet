@@ -1,17 +1,18 @@
 package io.github.univers629.millet.ui.util
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import top.yukonga.miuix.kmp.blur.Backdrop
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import io.github.univers629.millet.ui.theme.LocalBlurMode
 import io.github.univers629.millet.ui.theme.LocalEnableProgressiveBlur
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurColors
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -111,9 +112,13 @@ fun BlurredBar(
 }
 
 /**
- * 全局弹窗 / 对话框 / 底部面板的背景采样源（根布局录制，不含弹窗自身）。
- * 关闭背景模糊时为 null，Glass 组件回退为不透明底色。
+ * 全局底部面板 / 对话框的背景采样源（仅在开启「背景模糊」时非 null，关闭模糊时自动回退为不透明底色）。
  */
 object PopupBackdropHolder {
     var current by mutableStateOf<Backdrop?>(null)
 }
+
+/**
+ * 弹出菜单专用的背景采样源（与「背景模糊」开关解耦，只要弹窗或玻璃弹出菜单任一需要且设备支持 RuntimeShader 即提供）。
+ */
+val LocalPopupMenuBackdrop = compositionLocalOf<Backdrop?> { null }

@@ -1,27 +1,20 @@
 package io.github.univers629.millet.ui.util
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
-import top.yukonga.miuix.kmp.glass.GlassPopupItem
-import top.yukonga.miuix.kmp.glass.GlassPopupAnchor
-import top.yukonga.miuix.kmp.glass.GlassTransformPopup
-import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import top.yukonga.miuix.kmp.glass.glassPopupAnchor
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
-import kotlinx.coroutines.delay
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -110,15 +103,15 @@ fun MilletTopAppBar(
         color.isSpecified -> GlassTopAppBarDefaults.bandBrush(color)
         else -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
     }
-    // 与 Miuix 一致：顶栏被内容遮挡时，按钮才浮起圆形液态玻璃。
-    // 「被遮挡」含三种情形：列表已滚过顶部、大标题已折叠（正文压在顶栏下方）、滚动或回弹偏移越过顶边。
-    // 三者都为 0 时页面静止且无遮挡，按钮保持纯图标；判定不随窗口宽度或屏幕密度变化。
+    // 与 Miuix 一致：顶栏被内容遮挡时，按钮浮起圆形液态玻璃。
+    // 「被遮挡」含三种情形：列表已滚过顶部（contentScrolledSignal）、大标题已折叠、向上弹性越界（overscrollOffset < -1f）。
+    // 不再叠加累计型 contentOffset < 0f，避免边缘越界或外层 overScrollVertical 拦截 fling 后 contentOffset 无法归零导致玻璃态锁死。
     // 菜单展开只抬该按钮的 popup 锚点，不改变整条顶栏的浮起态。
     val scrollState = scrollBehavior?.state
     val collapsedFraction = scrollState?.collapsedFraction ?: 0f
     val contentScrolled = contentScrolledSignal() ||
         collapsedFraction > 0f ||
-        (scrollState != null && (scrollState.contentOffset < 0f || scrollState.overscrollOffset < 0f))
+        (scrollState != null && scrollState.overscrollOffset < -1f)
     val floating = progressive && contentScrolled
     CompositionLocalProvider(
         LocalBarGlassFloating provides floating,
@@ -192,20 +185,8 @@ fun MilletSmallTopAppBar(
     bandless = bandless,
 )
 
-/** 顶栏按钮与紧随其后的菜单之间共享的 Miuix 锚点（首次组合时按调用顺序配对）。 */
-internal class BarPopupAnchorEntry(val anchor: GlassPopupAnchor) {
-    var icon: @Composable () -> Unit by mutableStateOf({})
-}
-
-internal object BarPopupAnchorRegistry {
-    var last: BarPopupAnchorEntry? = null
-}
-
 /**
- * 顶栏玻璃按钮（替代 IconButton，保留旧参数签名）。挂 Miuix [glassPopupAnchor]，菜单展开/收起由库负责。
- *
- * [holdDownState] 表示该按钮的菜单正展开：既让顶栏把它算作浮起态（圆形液态玻璃），也同步给
- * 菜单锚点，使玻璃菜单从一个可见的圆形锚点变形展开，而不是从一片透明里长出来。
+ * 顶栏玻璃按钮：当传入 [anchor] 时挂 Miuix [glassPopupAnchor] 与窗口坐标追踪，供 [MilletListPopup] 展开对齐。
  */
 @Composable
 fun BarIconButton(
@@ -213,31 +194,34 @@ fun BarIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     holdDownState: Boolean = false,
-    backgroundColor: Color = Color.Unspecified,
-    cornerRadius: Dp = 0.dp,
-    minHeight: Dp = 0.dp,
-    minWidth: Dp = 0.dp,
+    anchor: MenuAnchor? = null,
     content: @Composable () -> Unit,
 ) {
-    val anchor = rememberGlassPopupAnchor()
-    val entry = remember(anchor) { BarPopupAnchorEntry(anchor) }
-    entry.icon = content
-    BarPopupAnchorRegistry.last = entry
-
-    // 菜单展开只抬该按钮自己的锚点，同栏其他按钮保持各自的浮起状态。
-    // 关闭模糊与高斯模糊档位下顶栏不启用圆形玻璃浮起，锚点也保持 false，避免菜单收起时出现玻璃圆底。
-    val floating = LocalBarGlassFloating.current ||
-        (LocalEnableProgressiveBlur.current && LocalBarBackdrop.current != null && isRuntimeShaderSupported() && holdDownState)
+    val anchorModifier = if (anchor != null) {
+        val latestContent by rememberUpdatedState(content)
+        SideEffect { anchor.icon = latestContent }
+        val floating = LocalBarGlassFloating.current ||
+            (LocalEnableProgressiveBlur.current && LocalBarBackdrop.current != null && isRuntimeShaderSupported() && holdDownState)
+        modifier
+            .onGloballyPositioned { anchor.bounds = it.boundsInWindow() }
+            .glassPopupAnchor(
+                anchor.glass,
+                cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
+                floating = floating,
+            )
+    } else {
+        modifier
+    }
 
     GlassIconButton(
         onClick = { if (enabled) onClick() },
-        modifier = modifier.glassPopupAnchor(
-            anchor,
-            cornerRadius = GlassTopAppBarDefaults.ButtonSize / 2,
-            floating = floating,
-        ),
+        modifier = anchorModifier,
     ) {
-        Box(modifier = Modifier.glassPopupAnchorContent(anchor)) { content() }
+        if (anchor != null) {
+            Box(modifier = Modifier.glassPopupAnchorContent(anchor.glass)) { content() }
+        } else {
+            content()
+        }
     }
 }
 
@@ -250,6 +234,7 @@ fun BarIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     holdDownState: Boolean = false,
+    anchor: MenuAnchor? = null,
     tint: Color = MiuixTheme.colorScheme.onSurface,
     weight: Float = icon.defaultWeight,
 ) {
@@ -258,6 +243,7 @@ fun BarIconButton(
         modifier = modifier,
         enabled = enabled,
         holdDownState = holdDownState,
+        anchor = anchor,
     ) {
         Icon(
             painter = rememberSymbolPainter(icon, weight = weight),
@@ -277,6 +263,7 @@ fun BarIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     holdDownState: Boolean = false,
+    anchor: MenuAnchor? = null,
     tint: Color = MiuixTheme.colorScheme.onSurface,
 ) {
     BarIconButton(
@@ -284,6 +271,7 @@ fun BarIconButton(
         modifier = modifier,
         enabled = enabled,
         holdDownState = holdDownState,
+        anchor = anchor,
     ) {
         Icon(
             imageVector = icon,
@@ -292,78 +280,6 @@ fun BarIconButton(
             modifier = Modifier.size(28.dp),
         )
     }
-}
-
-/**
- * OS4 玻璃菜单：替代 OverlayListPopup，保留原调用签名（定位参数忽略）。
- * 使用 Miuix [GlassTransformPopup]：从触发按钮变形展开，收起时缩回按钮本身。
- * 必须紧跟在 [BarIconButton] 之后调用，以取得该按钮的锚点。
- */
-@Composable
-fun GlassOverlayListPopup(
-    show: Boolean,
-    popupPositionProvider: Any? = null,
-    alignment: Any? = null,
-    onDismissRequest: (() -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    // 锚点在「菜单真正展开」的这一刻再取：顶栏按钮每次组合都会刷新注册表，
-    // 若在首次组合时就 remember 下来，配置变更/重组顺序变化后会绑定到上一次的按钮上。
-    val fallbackEntry = remember { BarPopupAnchorEntry(GlassPopupAnchor()) }
-    var entry by remember { mutableStateOf<BarPopupAnchorEntry?>(null) }
-    val mounted = remember { mutableStateOf(false) }
-    LaunchedEffect(show) {
-        if (show) {
-            entry = BarPopupAnchorRegistry.last ?: fallbackEntry
-            mounted.value = true
-        } else if (mounted.value) {
-            // 等库内收起弹簧完全结束再卸载，避免截断。
-            delay(1200)
-            mounted.value = false
-        }
-    }
-    if (!mounted.value) return
-    val activeEntry = entry ?: fallbackEntry
-    PopupLayout(
-        visible = mounted,
-        enableWindowDim = false,
-        enableBackHandler = false,
-        enterTransition = EnterTransition.None,
-        exitTransition = ExitTransition.None,
-    ) {
-        // 库的 updateTransition 首次组合即取目标值；先以关闭态挂载一帧，展开才会走动画。
-        val entered = remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { entered.value = true }
-        Box(modifier = Modifier.fillMaxSize()) {
-            GlassTransformPopup(
-                show = show && entered.value,
-                onDismissRequest = { onDismissRequest?.invoke() },
-                anchor = activeEntry.anchor,
-                backdrop = PopupBackdropHolder.current,
-                anchorContent = { activeEntry.icon() },
-            ) {
-                content()
-            }
-        }
-    }
-}
-
-/** 玻璃菜单内的列容器（替代 Miuix ListPopupColumn，避免其固有尺寸测量与玻璃面板冲突）。 */
-@Composable
-fun ListPopupColumn(content: @Composable () -> Unit) {
-    Column { content() }
-}
-
-/** 带勾选态的玻璃菜单项（替代 DropdownImpl）。 */
-@Composable
-fun GlassMenuItem(
-    text: String,
-    isSelected: Boolean = false,
-    optionSize: Int = 1,
-    index: Int = 0,
-    onSelectedIndexChange: (Int) -> Unit,
-) {
-    GlassPopupItem(text = text, selected = isSelected, onClick = { onSelectedIndexChange(index) })
 }
 
 /**
@@ -422,3 +338,27 @@ fun LazyListState.sheetScrollOffsetPx(): Float =
         // 超过首项后已远高于 32dp 渐显阈值，直接给出足够大的正偏移稳定保持满态。
         10_000f
     }
+
+/**
+ * 延迟挂载底部面板：面板未打开前完全不组合（避免 `GlassBottomSheet(progressiveBlur = true)`
+ * 在页面进场首帧预先分配离屏 `GraphicsLayer` 或在主线程执行候选列表排序），
+ * 关闭时等待退出弹簧动画回调 `onDismissFinished` 后再卸载并释放图层资源。
+ */
+@Composable
+internal fun LazySheetMount(
+    show: Boolean,
+    content: @Composable (onDismissFinished: () -> Unit) -> Unit,
+) {
+    var mounted by remember { mutableStateOf(show) }
+    val latestShow by rememberUpdatedState(show)
+    if (show && !mounted) {
+        SideEffect {
+            mounted = true
+        }
+    }
+    if (show || mounted) {
+        content {
+            if (!latestShow) mounted = false
+        }
+    }
+}

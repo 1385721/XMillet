@@ -15,14 +15,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import io.github.univers629.millet.ui.model.AppIconSource
 import io.github.univers629.millet.ui.util.AppIconCache
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private val AppIconPlaceholderShape = RoundedCornerShape(12.dp)
 
 @Composable
 fun AppIconImage(
@@ -38,49 +39,40 @@ fun AppIconImage(
     val context = LocalContext.current
     val targetSizePx = with(density) { 48.dp.roundToPx() }
 
+    val cachedImage = remember(iconSource, targetSizePx) {
+        AppIconCache.getCachedImage(iconSource, targetSizePx)
+    }
+    if (cachedImage != null) {
+        Image(
+            bitmap = cachedImage,
+            contentDescription = label,
+            modifier = modifier,
+        )
+        return
+    }
+
     Box(modifier = modifier) {
-        val initiallyCached = remember(iconSource, targetSizePx) {
-            AppIconCache.getCached(iconSource, targetSizePx) != null
+        var loadedImage by remember(iconSource, targetSizePx) {
+            mutableStateOf<ImageBitmap?>(null)
         }
 
-        var appBitmap by remember(iconSource, targetSizePx) {
-            mutableStateOf(AppIconCache.getCached(iconSource, targetSizePx))
+        LaunchedEffect(iconSource, targetSizePx) {
+            loadedImage = AppIconCache.loadIconImage(context, iconSource, targetSizePx)
         }
 
-        if (!initiallyCached) {
-            LaunchedEffect(iconSource, targetSizePx) {
-                appBitmap = AppIconCache.loadIcon(context, iconSource, targetSizePx)
-            }
-        }
-
-        val icon = appBitmap
-        if (initiallyCached && icon != null) {
-            val imageBitmap = remember(icon) { icon.asImageBitmap() }
-            Image(
-                bitmap = imageBitmap,
-                contentDescription = label,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(12.dp))
-            )
-        } else {
-            Crossfade(
-                targetState = icon,
-                animationSpec = tween(durationMillis = 150),
-                label = "IconFade"
-            ) { bitmap ->
-                if (bitmap != null) {
-                    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = label,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                } else {
-                    PlaceHolderBox(Modifier.fillMaxSize())
-                }
+        Crossfade(
+            targetState = loadedImage,
+            animationSpec = tween(durationMillis = 120),
+            label = "IconFade",
+        ) { imageBitmap ->
+            if (imageBitmap != null) {
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = label,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                PlaceHolderBox(Modifier.fillMaxSize())
             }
         }
     }
@@ -91,7 +83,6 @@ private fun PlaceHolderBox(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .padding(4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MiuixTheme.colorScheme.secondaryContainer)
+            .background(MiuixTheme.colorScheme.secondaryContainerVariant, AppIconPlaceholderShape)
     )
 }

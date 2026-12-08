@@ -81,13 +81,13 @@ fun StatsAppIcon(
             Box(
                 modifier = semanticModifier
                     .clip(shape)
-                    .background(colorScheme.secondaryContainer),
+                    .background(colorScheme.secondaryContainerVariant),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                     contentDescription = null,
-                    tint = colorScheme.onSecondaryContainer,
+                    tint = colorScheme.onSecondaryContainerVariant,
                     modifier = Modifier.fillMaxSize(0.64f),
                 )
             }
@@ -135,13 +135,13 @@ fun StatsAppIcon(
                 Box(
                     modifier = Modifier.fillMaxSize()
                         .clip(RoundedCornerShape(corner))
-                        .background(colorScheme.secondaryContainer),
+                        .background(colorScheme.secondaryContainerVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = rememberSymbolPainter(MiuixIcons.Symbol.GridView),
                         contentDescription = null,
-                        tint = colorScheme.onSecondaryContainer,
+                        tint = colorScheme.onSecondaryContainerVariant,
                         modifier = Modifier.fillMaxSize().padding(extent * 0.18f),
                     )
                 }

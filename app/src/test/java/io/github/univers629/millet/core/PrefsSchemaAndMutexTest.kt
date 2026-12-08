@@ -59,6 +59,7 @@ class PrefsSchemaAndMutexTest {
             blockThawSet = setOf("com.example.c"),
             messageAppSet = setOf("com.example.b"),
             ignoreNetworkWakeSet = setOf("com.example.b"),
+            oomProtectSet = setOf("com.example.a=300", "com.example.b=500"),
             logType = "INVALID_TYPE",
             logLevel = "V",
         )
@@ -70,6 +71,7 @@ class PrefsSchemaAndMutexTest {
         assertTrue(clean.blockThawSet.isEmpty())
         assertEquals(setOf("com.example.b"), clean.messageAppSet)
         assertTrue(clean.ignoreNetworkWakeSet.isEmpty())
+        assertEquals(setOf("com.example.b=500"), clean.oomProtectSet)
         assertEquals(PrefsDefaults.LOG_TYPE, clean.logType)
         assertEquals("info", clean.logLevel)
         assertFalse(PrefsSchema.sanitizeSnapshot(clean).modified)

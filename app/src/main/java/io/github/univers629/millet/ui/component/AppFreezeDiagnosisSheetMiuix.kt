@@ -52,6 +52,7 @@ import io.github.univers629.millet.core.AppFreezeDiagnosisReport
 import io.github.univers629.millet.core.DiagnosisSeverity
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ui.theme.isInDarkTheme
+import io.github.univers629.millet.ui.util.LazySheetMount
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.SheetHeaderIconButton
 import kotlinx.coroutines.coroutineScope
@@ -97,6 +98,41 @@ fun AppFreezeDiagnosisSheetMiuix(
     onRunDiagnosis: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    LazySheetMount(show = show) { onDismissFinished ->
+        AppFreezeDiagnosisSheetMounted(
+            show = show,
+            appName = appName,
+            packageName = packageName,
+            uid = uid,
+            isFrozen = isFrozen,
+            appProcesses = appProcesses,
+            hasScannedProcesses = hasScannedProcesses,
+            isDiagnosing = isDiagnosing,
+            diagnosisReport = diagnosisReport,
+            diagnosisError = diagnosisError,
+            onRunDiagnosis = onRunDiagnosis,
+            onDismiss = onDismiss,
+            onDismissFinished = onDismissFinished,
+        )
+    }
+}
+
+@Composable
+private fun AppFreezeDiagnosisSheetMounted(
+    show: Boolean,
+    appName: String,
+    packageName: String,
+    uid: Int,
+    isFrozen: Boolean,
+    appProcesses: List<RootHelper.ProcessRawEntry>,
+    hasScannedProcesses: Boolean,
+    isDiagnosing: Boolean,
+    diagnosisReport: AppFreezeDiagnosisReport?,
+    diagnosisError: String?,
+    onRunDiagnosis: () -> Unit,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+) {
     val latestDiagnosing = rememberUpdatedState(isDiagnosing)
     val latestReport = rememberUpdatedState(diagnosisReport)
     val latestError = rememberUpdatedState(diagnosisError)
@@ -126,16 +162,23 @@ fun AppFreezeDiagnosisSheetMiuix(
             listState.scrollToItem(0)
         }
 
+        val prevReport = latestReport.value
+        val prevError = latestError.value
         latestRunDiagnosis.value.invoke()
 
         val minDelayMs = if (isManualRefresh) MANUAL_REFRESH_MIN_FEEDBACK_MS else SHEET_SETTLE_DELAY_MS
         coroutineScope {
             val settleJob = launch { delay(minDelayMs) }
-            // 等待 ViewModel 启动诊断并完成（先给 1 帧让 isDiagnosing 翻为 true，或直接等其收尾）
+            // 等待本次触发的诊断实际开始（或直接产出新结果/错误），再等待诊断收尾，避免读到上一轮旧缓存。
             withTimeoutOrNull(PROBE_WAIT_TIMEOUT_MS) {
-                if (!latestDiagnosing.value && latestReport.value == null && latestError.value == null) {
+                if (!latestDiagnosing.value &&
+                    latestReport.value === prevReport &&
+                    latestError.value === prevError
+                ) {
                     snapshotFlow {
-                        latestDiagnosing.value || latestReport.value != null || latestError.value != null
+                        latestDiagnosing.value ||
+                            latestReport.value !== prevReport ||
+                            latestError.value !== prevError
                     }.first { it }
                 }
                 if (latestDiagnosing.value) {
@@ -219,6 +262,7 @@ fun AppFreezeDiagnosisSheetMiuix(
             onDismiss()
             dismissState?.invoke()
         },
+        onDismissFinished = onDismissFinished,
     ) { _ ->
         Column(
             modifier = Modifier

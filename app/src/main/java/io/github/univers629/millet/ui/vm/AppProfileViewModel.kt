@@ -190,11 +190,15 @@ class AppProfileViewModel(
     private val cacheKey = "$packageName:$uid"
     private val isDualApp = AppUidUtils.isDualAppUid(uid)
     private val fallbackApp: InstalledAppUiModel by lazy { bridge.buildFallbackAppModel(packageName, uid) }
+    private val initialApp: InstalledAppUiModel =
+        runtimeRepo.installedAppsFlow.value.find { it.packageName == packageName && it.uid == uid }
+            ?: fallbackApp
 
     private val localState = MutableStateFlow(
         LocalProfileState(
             appProcesses = AppProcessSnapshotCache.get(cacheKey).orEmpty(),
             hasScannedProcesses = AppProcessSnapshotCache.get(cacheKey) != null,
+            systemUnrestricted = !isDualApp && initialApp.inBatteryWhiteSet,
         )
     )
 
@@ -214,7 +218,7 @@ class AppProfileViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = buildUiState(
-            fallbackApp,
+            initialApp,
             policyRepo.prefsFlow.value,
             localState.value,
             runtimeRepo.runningProcessesFlow.value.any {
@@ -225,11 +229,9 @@ class AppProfileViewModel(
 
     init {
         viewModelScope.launch {
-            refreshSystemPolicy()
-        }
-        viewModelScope.launch {
             if (scanDelayMs > 0L) delay(scanDelayMs)
-            scanProcesses()
+            launch { refreshSystemPolicy() }
+            launch { scanProcesses() }
         }
     }
 

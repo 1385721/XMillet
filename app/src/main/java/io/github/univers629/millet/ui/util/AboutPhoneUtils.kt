@@ -63,18 +63,18 @@ object AboutPhoneUtils {
         return insertSuffixBeforeBeta(osVersionCode, xmsVersion)
     }
 
-    fun getDeviceModel(): String {
+    private val cachedDeviceModel: String by lazy {
         val marketName = getProp("ro.product.marketname")
-        return marketName.ifEmpty { Build.MODEL }
+        marketName.ifEmpty { Build.MODEL }
     }
 
-    fun getAndroidVersion(): String {
+    private val cachedAndroidVersion: String by lazy {
         val release = getProp("ro.build.version.release")
         val finalRelease = release.ifEmpty { Build.VERSION.RELEASE }
-        return "$finalRelease (API ${Build.VERSION.SDK_INT})"
+        "$finalRelease (API ${Build.VERSION.SDK_INT})"
     }
 
-    fun getOsVersion(): String {
+    private val cachedOsVersion: String by lazy {
         var os = addVersionSuffix()
         if (os.isEmpty()) {
             os = getProp("ro.mi.os.version.incremental")
@@ -86,10 +86,16 @@ object AboutPhoneUtils {
             os = getProp("ro.build.version.incremental", Build.VERSION.INCREMENTAL)
         }
         val rawIncremental = getProp("ro.mi.os.version.incremental")
-        return if (rawIncremental.startsWith("OS") && !os.startsWith("OS")) {
+        if (rawIncremental.startsWith("OS") && !os.startsWith("OS")) {
             "OS$os"
         } else {
             os
         }
     }
+
+    fun getDeviceModel(): String = cachedDeviceModel
+
+    fun getAndroidVersion(): String = cachedAndroidVersion
+
+    fun getOsVersion(): String = cachedOsVersion
 }

@@ -4,6 +4,7 @@ import java.lang.reflect.Array as ReflectArray
 import java.lang.reflect.Constructor
 import java.lang.reflect.Member
 import java.lang.reflect.Method
+import java.util.Collections
 
 /**
  * Modern LibXposed (API 102) 的方法拦截上下文接口。
@@ -51,9 +52,9 @@ interface UnifiedHookParam {
             returnType == Void.TYPE -> null
             returnType == Boolean::class.javaPrimitiveType ||
                 returnType == Boolean::class.javaObjectType -> false
-            Set::class.java.isAssignableFrom(returnType) -> emptySet<Any>()
+            Set::class.java.isAssignableFrom(returnType) -> Collections.emptySet<Any>()
             List::class.java.isAssignableFrom(returnType) ||
-                Collection::class.java.isAssignableFrom(returnType) -> emptyList<Any>()
+                Collection::class.java.isAssignableFrom(returnType) -> Collections.emptyList<Any>()
             returnType.isArray -> ReflectArray.newInstance(returnType.componentType!!, 0)
             else -> {
                 try {

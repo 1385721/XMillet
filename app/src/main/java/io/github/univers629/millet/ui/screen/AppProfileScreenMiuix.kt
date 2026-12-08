@@ -1,5 +1,6 @@
 package io.github.univers629.millet.ui.screen
-import io.github.univers629.millet.ui.util.GlassOverlayListPopup
+import io.github.univers629.millet.ui.util.MilletListPopup
+import io.github.univers629.millet.ui.util.MilletMenuItem
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
@@ -58,8 +59,6 @@ import io.github.univers629.millet.core.OomProtectLevel
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ui.component.AppFreezeDiagnosisSheetMiuix
 import io.github.univers629.millet.ui.component.AppIconImage
-import io.github.univers629.millet.ui.component.DropdownItem
-import io.github.univers629.millet.ui.component.ListPopupDefaults
 import io.github.univers629.millet.ui.component.StatusTagMiuix
 import io.github.univers629.millet.ui.component.WarningCard
 import io.github.univers629.millet.ui.component.WarningLevel
@@ -76,15 +75,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import io.github.univers629.millet.ui.util.ListPopupColumn
+import io.github.univers629.millet.ui.util.rememberMenuAnchor
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
 import top.yukonga.miuix.kmp.icon.symbol.ArrowDown
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.BatteryNew100Normal
@@ -173,6 +171,8 @@ fun AppProfileContent(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+    val showTopPopup = remember { mutableStateOf(false) }
+    val menuAnchor = rememberMenuAnchor()
 
     val app = uiState.app
     val isDualApp = uiState.isDualApp
@@ -226,58 +226,55 @@ fun AppProfileContent(
                             },
                             onClick = { showFreezeSheet = true },
                         )
-                        val showTopPopup = remember { mutableStateOf(false) }
                         BarIconButton(
                             icon = MiuixIcons.Symbol.MoreCircle,
                             contentDescription = "更多操作",
                             onClick = { showTopPopup.value = true },
                             holdDownState = showTopPopup.value,
-                        )
-                        GlassOverlayListPopup(
-                            show = showTopPopup.value,
-                            popupPositionProvider = ListPopupDefaults.MenuPositionProvider,
-                            alignment = PopupPositionProvider.Align.TopEnd,
-                            onDismissRequest = { showTopPopup.value = false },
-                            content = {
-                                ListPopupColumn {
-                                    val items = listOf(
-                                        "启动该应用",
-                                        "系统应用详情页"
-                                    )
-                                    items.forEachIndexed { idx, text ->
-                                        DropdownItem(
-                                            text = text,
-                                            optionSize = items.size,
-                                            index = idx,
-                                            onSelectedIndexChange = {
-                                                showTopPopup.value = false
-                                                when (idx) {
-                                                    0 -> {
-                                                        val launchIntent = context.packageManager
-                                                            .getLaunchIntentForPackage(app.packageName)
-                                                        if (launchIntent != null) {
-                                                            try { context.startActivity(launchIntent) } catch (_: Throwable) {}
-                                                        } else {
-                                                            Toast.makeText(context, "该应用无桌面启动入口", Toast.LENGTH_SHORT).show()
-                                                        }
-                                                    }
-                                                    1 -> {
-                                                        val intent = Intent(
-                                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                            Uri.fromParts("package", app.packageName, null)
-                                                        )
-                                                        try { context.startActivity(intent) } catch (_: Throwable) {}
-                                                    }
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                            anchor = menuAnchor,
                         )
                     },
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
+                )
+                MilletListPopup(
+                    show = showTopPopup.value,
+                    anchor = menuAnchor,
+                    onDismissRequest = { showTopPopup.value = false },
+                    content = {
+                        val items = listOf(
+                            "启动该应用",
+                            "系统应用详情页"
+                        )
+                        items.forEachIndexed { idx, text ->
+                            MilletMenuItem(
+                                text = text,
+                                optionSize = items.size,
+                                index = idx,
+                                onSelectedIndexChange = {
+                                    showTopPopup.value = false
+                                    when (idx) {
+                                        0 -> {
+                                            val launchIntent = context.packageManager
+                                                .getLaunchIntentForPackage(app.packageName)
+                                            if (launchIntent != null) {
+                                                try { context.startActivity(launchIntent) } catch (_: Throwable) {}
+                                            } else {
+                                                Toast.makeText(context, "该应用无桌面启动入口", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        1 -> {
+                                            val intent = Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", app.packageName, null)
+                                            )
+                                            try { context.startActivity(intent) } catch (_: Throwable) {}
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
                 )
             }
         },
@@ -295,7 +292,7 @@ fun AppProfileContent(
                 contentPadding = innerPadding,
                 overscrollEffect = null
             ) {
-                item {
+                item(key = "app_header") {
                     // 1. 顶部应用信息卡片（复刻 KernelSU AppProfileMiuix）
                     Card(
                         modifier = Modifier
@@ -364,16 +361,18 @@ fun AppProfileContent(
                                 if (app.isSystem) {
                                     StatusTagMiuix(
                                         label = "SYSTEM",
-                                        backgroundColor = colorScheme.secondaryContainer,
-                                        contentColor = colorScheme.onSecondaryContainer
+                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                        contentColor = colorScheme.onSecondaryContainerVariant
                                     )
                                 }
                             }
                         }
                     }
+                }
 
-                    // 2. 系统省电策略「无限制」提示卡片
-                    if (systemUnrestricted) {
+                // 2. 系统省电策略「无限制」提示卡片
+                if (systemUnrestricted) {
+                    item(key = "system_unrestricted_warning") {
                         WarningCard(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -387,8 +386,10 @@ fun AppProfileContent(
                             level = WarningLevel.Notice
                         )
                     }
+                }
 
-                    // 3. 应用进程快照
+                // 3. 应用进程快照
+                item(key = "process_snapshot") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -546,15 +547,15 @@ fun AppProfileContent(
                                                 RootHelper.FreezeState.RUNNING -> {
                                                     StatusTagMiuix(
                                                         label = "未冻结",
-                                                        backgroundColor = colorScheme.secondaryContainer,
-                                                        contentColor = colorScheme.onSecondaryContainer
+                                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                                        contentColor = colorScheme.onSecondaryContainerVariant
                                                     )
                                                 }
                                                 RootHelper.FreezeState.UNKNOWN -> {
                                                     StatusTagMiuix(
                                                         label = "冻结状态未知",
-                                                        backgroundColor = colorScheme.secondaryContainer,
-                                                        contentColor = colorScheme.onSecondaryContainer
+                                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                                        contentColor = colorScheme.onSecondaryContainerVariant
                                                     )
                                                 }
                                             }
@@ -618,8 +619,10 @@ fun AppProfileContent(
                             }
                         }
                     }
+                }
 
-                    // 4. 冻结豁免与消息策略组
+                // 4. 冻结豁免与消息策略组
+                item(key = "exemption_policies") {
                     SmallTitle(text = "冻结豁免与保活策略")
                     Card(
                         modifier = Modifier
@@ -710,8 +713,7 @@ fun AppProfileContent(
                             else ->
                                 "冻结期间提升后台留存优先级（adj=${oomLevel.adj}）以降低 LMKD 查杀概率，解冻或回前台自动恢复"
                         }
-                        GlassDropdownPreference(
-                            backdrop = backdrop,
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.RecentTasks),
@@ -731,8 +733,10 @@ fun AppProfileContent(
                             }
                         )
                     }
+                }
 
-                    // 5. 强力冻结与解冻压制组（带平滑折叠展开动画）
+                // 5. 强力冻结与解冻压制组（带平滑折叠展开动画）
+                item(key = "force_freeze_policies") {
                     SmallTitle(text = "强力冻结与唤醒压制")
                     Card(
                         modifier = Modifier
@@ -813,10 +817,12 @@ fun AppProfileContent(
                             }
                         }
                     }
+                }
 
-                    // 6. 系统省电策略（只读）
-                    //    真值来自 Settings.System.MILLET_NO_RESTRICT_APP，进页面自动读取，
-                    //    没有「绑定 / 初始化」按钮；要改就去系统设置里改。
+                // 6. 系统省电策略（只读）
+                //    真值来自 Settings.System.MILLET_NO_RESTRICT_APP，进页面自动读取，
+                //    没有「绑定 / 初始化」按钮；要改就去系统设置里改。
+                item(key = "system_battery_policy") {
                     SmallTitle(text = "系统省电策略")
                     Card(
                         modifier = Modifier

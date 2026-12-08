@@ -566,24 +566,31 @@ class SystemBinderService : Binder() {
 
             val pkCallback = snapshot.getOrNull(0) as? IBinder
             if (pkCallback != null) {
-                val alive = runCatching { pkCallback.isBinderAlive }.getOrDefault(false)
-                if (!alive) {
-                    Logger.alwaysWarn("XMillet 热重载：powerkeeper 回调已失效，等它重新注册")
+                if (clientCallbacks.containsKey(MilletIpcContract.CLIENT_POWER_KEEPER)) {
+                    Logger.alwaysWarn("XMillet 热重载：新一代 powerkeeper 已完成注册，跳过旧代回调回填")
                 } else {
-                    service.registerClient(
-                        pkCallback,
-                        MilletIpcContract.CLIENT_POWER_KEEPER,
-                        snapshot.getOrNull(1) as? String,
-                        snapshot.getOrNull(2) as? String,
-                        snapshot.getOrNull(3) as? String
-                    )
-                    sendToClient(MilletIpcContract.CLIENT_POWER_KEEPER, MilletIpcContract.MSG_REBIND_SYSTEM_BINDER)
-                    Logger.alwaysWarn("XMillet 热重载：已恢复 powerkeeper 注册并下发重绑通知")
+                    val alive = runCatching { pkCallback.isBinderAlive }.getOrDefault(false)
+                    if (!alive) {
+                        Logger.alwaysWarn("XMillet 热重载：powerkeeper 回调已失效，等它重新注册")
+                    } else {
+                        service.registerClient(
+                            pkCallback,
+                            MilletIpcContract.CLIENT_POWER_KEEPER,
+                            snapshot.getOrNull(1) as? String,
+                            snapshot.getOrNull(2) as? String,
+                            snapshot.getOrNull(3) as? String
+                        )
+                        sendToClient(MilletIpcContract.CLIENT_POWER_KEEPER, MilletIpcContract.MSG_REBIND_SYSTEM_BINDER)
+                        Logger.alwaysWarn("XMillet 热重载：已恢复 powerkeeper 注册并下发重绑通知")
+                    }
                 }
             }
 
             val appCallback = snapshot.getOrNull(4) as? IBinder
-            if (appCallback != null && runCatching { appCallback.isBinderAlive }.getOrDefault(false)) {
+            if (appCallback != null &&
+                !clientCallbacks.containsKey(MilletIpcContract.CLIENT_XMILLET_APP) &&
+                runCatching { appCallback.isBinderAlive }.getOrDefault(false)
+            ) {
                 service.registerClient(appCallback, MilletIpcContract.CLIENT_XMILLET_APP)
                 sendToClient(MilletIpcContract.CLIENT_XMILLET_APP, MilletIpcContract.MSG_REBIND_SYSTEM_BINDER)
             }

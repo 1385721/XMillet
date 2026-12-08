@@ -1,16 +1,15 @@
 package io.github.univers629.millet
 
 import android.app.Application
+import android.util.Log
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import io.github.univers629.millet.core.HookDecisions
 import io.github.univers629.millet.core.HookInstallRegistry
-import io.github.univers629.millet.core.HotReloadFingerprintPolicy
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.ModernBridge
 import io.github.univers629.millet.core.ModernHookInstaller
 import io.github.univers629.millet.core.PrefReader
-import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.ipc.MilletIpcContract
 import io.github.univers629.millet.ipc.SystemBinderService
 import io.github.univers629.millet.powerkeeper.PowerKeeperHooks
@@ -22,7 +21,6 @@ import io.github.univers629.millet.system.OomRetentionController
 import io.github.univers629.millet.system.PostFreezeCompactor
 import io.github.univers629.millet.system.SystemHooks
 import io.github.univers629.millet.system.SystemState
-import java.util.zip.ZipFile
 
 /**
  * 现代化 Modern LSPosed / LibXposed (API 102) 模块主入口。
@@ -38,6 +36,7 @@ class ModernHookEntry : XposedModule() {
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         loadedProcessName = param.processName
+        isSystemServerProcess = param.isSystemServer
     }
 
     override fun onSystemServerStarting(param: XposedModuleInterface.SystemServerStartingParam) {
@@ -52,11 +51,16 @@ class ModernHookEntry : XposedModule() {
         if (pkgName == SCOPE_POWERKEEPER) {
             val processName = loadedProcessName ?: resolveCurrentProcessName()
             if (!HookDecisions.shouldBootstrapPowerKeeper(pkgName, processName, param.isFirstPackage)) {
+                // 不调用 detach()：LSPosed API 102 不会把已 detach 的进程从 runningTargets 移除，
+                // 后续自动或手动热重载都会在该子进程上固定报 "The old module has already detached its entry"。
+                // 改为标记 ROLE_IGNORED 空载待命，既不安装任何 Hook，也能在热重载时正常收口为 UP_TO_DATE。
                 if (role == null) {
-                    Logger.alwaysWarn(
-                        "跳过非主电量与性能进程 (process=${processName ?: "unknown"}, isFirst=${param.isFirstPackage})，已 detach"
+                    role = ROLE_IGNORED
+                    log(
+                        Log.WARN,
+                        Logger.TAG,
+                        "跳过非主电量与性能进程 (process=${processName ?: "unknown"}, isFirst=${param.isFirstPackage})，保持空载待命"
                     )
-                    try { detach() } catch (_: Throwable) {}
                 }
                 return
             }
@@ -64,20 +68,22 @@ class ModernHookEntry : XposedModule() {
             roleClassLoader = param.classLoader
             bootstrapPowerKeeper(param.classLoader)
         } else if (pkgName == SCOPE_ANDROID || pkgName == SCOPE_SYSTEM) {
-            if (SystemState.greezeService == null) {
+            // 仅当确实位于 system_server 且尚未通过 onSystemServerStarting 装机时才走兜底，
+            // 避免 system_server 启动早期重复装机，也避免手动勾选 "android" 时误注入 android:ui。
+            if (role == null && isSystemServerProcess && SystemState.greezeService == null) {
                 role = ROLE_PACKAGE_SYSTEM
                 roleClassLoader = param.classLoader
                 bootstrapSystemServer(param.classLoader, "API 102 - PackageReady Fallback")
+            } else if (role == null && !isSystemServerProcess) {
+                role = ROLE_IGNORED
+                log(Log.WARN, Logger.TAG, "跳过非 system_server 的 $pkgName 进程，保持空载待命")
             }
         } else {
-            // 静态作用域下框架只该把模块注入 system / powerkeeper，但 system 这个 uid 里还有
-            // 一批同 uid 的进程（com.android.providers.settings 等），它们同样会收到 PackageReady。
-            // 只有在「当前进程没有装机角色」时才 detach：否则会把 system_server 这一代的
-            // 入口一起摘掉，LSPosed 之后就无法再对 system_server 做热重载
-            // （框架报错：Auto hot reload failed ... The old module has already detached its entry）。
+            // 静态作用域下 system 同 uid 进程（如 com.android.providers.settings）同样会收到 PackageReady。
+            // 仅在尚未确立装机角色时标记空载待命，不调用 detach()，避免影响自身或同进程后续热重载。
             if (role == null) {
-                Logger.alwaysWarn("模块被注入非目标进程 $pkgName，已 detach")
-                try { detach() } catch (_: Throwable) {}
+                role = ROLE_IGNORED
+                log(Log.WARN, Logger.TAG, "模块被注入非目标进程 $pkgName，保持空载待命")
             }
         }
     }
@@ -94,20 +100,21 @@ class ModernHookEntry : XposedModule() {
      */
     override fun onHotReloading(param: XposedModuleInterface.HotReloadingParam): Boolean {
         val savedRole = role
+        val currentProc = loadedProcessName ?: resolveCurrentProcessName()
+        if (savedRole == ROLE_IGNORED ||
+            (savedRole == null && currentProc != null && !HookDecisions.isCoreTargetProcess(currentProc))
+        ) {
+            param.setSavedInstanceState(arrayOf<Any?>(ROLE_IGNORED, null, null, null, null))
+            Logger.onHotReloading()
+            return true
+        }
         val savedLoader = roleClassLoader
         if (savedRole == null || savedLoader == null) {
             Logger.alwaysWarn("XMillet 热重载：缺少上一代装机上下文，放弃本次热重载，请重启设备")
             return false
         }
-        val forceReload = param.extras?.getBoolean(HotReloadFingerprintPolicy.EXTRA_FORCE_HOT_RELOAD, false) == true
-        val incomingFingerprint = readIncomingHookFingerprint(savedRole)
-        if (!HotReloadFingerprintPolicy.shouldProceedHotReload(BuildConfig.HOOK_FINGERPRINT, incomingFingerprint, forceReload)) {
-            Logger.alwaysWarn(
-                "XMillet 热重载：Hook 源码指纹未变化（${BuildConfig.HOOK_FINGERPRINT.take(12)}），" +
-                    "跳过自动热重载（$savedRole）；如需强制重装可在诊断页手动点击「热重载」"
-            )
-            return false
-        }
+        // LibXposed API 102 将 onHotReloading 返回 false 视为热重载失败（status=1 / FAILED）并弹出失败通知，
+        // 不再按 Hook 源码指纹拒载自动热重载，统一执行无空窗重装以保持目标进程状态与版本号同步。
         // powerkeeper / App 的注册信息与 PowerKeeper 宿主实例句柄一起带过去（均为宿主或框架对象，不携带模块类实例）：
         // system_server 侧重装后通知客户端重绑新 Binder；powerkeeper 侧保留 MilletPolicy 等启动期构造器句柄，避免热重载后失联。
         val carriedSnapshot = when (savedRole) {
@@ -157,6 +164,15 @@ class ModernHookEntry : XposedModule() {
         ModernBridge.xposedModule = this
         HookInstallRegistry.clear()
 
+        if (savedRole == ROLE_IGNORED) {
+            role = ROLE_IGNORED
+            roleClassLoader = null
+            for (handle in param.oldHookHandles) {
+                try { handle.unhook() } catch (_: Throwable) {}
+            }
+            return
+        }
+
         if (savedRole == null || savedLoader == null) {
             var removed = 0
             for (handle in param.oldHookHandles) {
@@ -185,6 +201,11 @@ class ModernHookEntry : XposedModule() {
                     BroadcastAndDozeHooks.restoreProjectedMessageDozePackages(carriedProjectedDoze)
                     PostFreezeCompactor.restoreHostHandle(carriedCompactHandle)
                     bootstrapSystemServer(savedLoader, "热重载")
+                    // 热重载会清空进程缓存，主动从 AMS 回填在跑应用，避免 ANR 屏蔽、OOM 护命与冻结后压缩失效
+                    val reseeded = try { SystemState.reseedProcessCacheFromAms() } catch (_: Throwable) { 0 }
+                    if (reseeded > 0) {
+                        Logger.alwaysWarn("XMillet 热重载：已回填 $reseeded 个在跑进程缓存")
+                    }
                     // 热重载不会重放启动期构造器/onStart 钩子，主动补齐内存名单、OOM 冻结追踪与深睡网络可达投射
                     try { SystemState.syncMessageAppsToAurogon() } catch (_: Throwable) {}
                     try { BroadcastAndDozeHooks.scheduleMessageDozeSync() } catch (_: Throwable) {}
@@ -239,7 +260,9 @@ class ModernHookEntry : XposedModule() {
 
             // 5. 热重载会摘掉广播接收器，重装后立刻补回来，避免亮灭屏、充电与卸载清理事件断链，并触发旧键迁移
             SystemState.systemContext?.let { ctx ->
+                val activePrefs = PrefReader.systemPrefs
                 try { BroadcastAndDozeHooks.registerScreenStatusReceiver(ctx) } catch (_: Throwable) {}
+                try { BroadcastAndDozeHooks.updateBatteryObservation(activePrefs.isLog || activePrefs.batteryChangeObserve) } catch (_: Throwable) {}
                 try { FreezeStatsRecorder.registerScreenReceiver(ctx) } catch (_: Throwable) {}
                 try { ModuleCleanupManager.registerUninstallReceiver(ctx) } catch (_: Throwable) {}
                 try { ModuleCleanupManager.scheduleLegacyMigration(ctx) } catch (_: Throwable) {}
@@ -295,32 +318,6 @@ class ModernHookEntry : XposedModule() {
         }
     }
 
-    /**
-     * 从当前最新安装的模块 APK 中读取 `assets/hook_fingerprint.txt`。
-     *
-     * `onHotReloading` 运行在旧代代码中，`moduleApplicationInfo.sourceDir` 仍缓存着旧代加载时的
-     * APK 路径（覆盖安装后旧路径已被 PackageManager 清理）；因此优先通过宿主 Context 的
-     * `PackageManager` 实时查询最新 APK 路径，仅在取不到时回退缓存路径。
-     */
-    private fun readIncomingHookFingerprint(savedRole: String): String? {
-        val hostContext = when (savedRole) {
-            ROLE_SYSTEM_SERVER, ROLE_PACKAGE_SYSTEM -> SystemState.systemContext
-            ROLE_POWERKEEPER -> PowerKeeperState.applicationContext ?: PowerKeeperState.reacquireApplicationContext()
-            else -> null
-        }
-        val liveSourceDir = runCatching {
-            hostContext?.packageManager?.getApplicationInfo(PrefsKeys.MODULE_PACKAGE, 0)?.sourceDir
-        }.getOrNull()
-        val sourceDir = liveSourceDir ?: runCatching { moduleApplicationInfo.sourceDir }.getOrNull() ?: return null
-        return runCatching {
-            ZipFile(sourceDir).use { apk ->
-                val entry = apk.getEntry(HotReloadFingerprintPolicy.HOOK_FINGERPRINT_ASSET) ?: return@use null
-                apk.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
-                    .takeIf { it.isNotEmpty() }
-            }
-        }.getOrNull()
-    }
-
     companion object {
         const val SCOPE_ANDROID = "android"
         const val SCOPE_SYSTEM = "system"
@@ -329,6 +326,7 @@ class ModernHookEntry : XposedModule() {
         private const val ROLE_SYSTEM_SERVER = "system_server"
         private const val ROLE_PACKAGE_SYSTEM = "package_system"
         private const val ROLE_POWERKEEPER = "powerkeeper"
+        private const val ROLE_IGNORED = "ignored"
 
         /**
          * 已装机角色与目标类加载器。
@@ -344,6 +342,9 @@ class ModernHookEntry : XposedModule() {
 
         @Volatile
         private var loadedProcessName: String? = null
+
+        @Volatile
+        private var isSystemServerProcess: Boolean = false
 
         private fun resolveCurrentProcessName(): String? =
             runCatching { Application.getProcessName() }.getOrNull()?.takeIf { it.isNotBlank() }

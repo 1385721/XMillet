@@ -178,8 +178,9 @@ object BroadcastAndDozeHooks {
         try { clearProjectedMessageDozeWhitelist() } catch (_: Throwable) {}
         val reloadWallMs = System.currentTimeMillis()
         val reloadElapsedMs = SystemClock.elapsedRealtime()
-        Logger.postIoTask {
+        try {
             FreezeStatsRecorder.onDozeStateObserved(0, reloadWallMs, reloadElapsedMs)
+        } catch (_: Throwable) {
         }
         val screenCtx: Context?
         val scrReceiver: BroadcastReceiver?
@@ -220,6 +221,9 @@ object BroadcastAndDozeHooks {
             screenThread = null
         }
         thread?.quitSafely()
+        if (thread != null && thread !== Thread.currentThread()) {
+            try { thread.join(200L) } catch (_: Throwable) {}
+        }
         skipBroadcastLogAt.clear()
         onStandbyExitedListener = null
         idleShellInstance = null

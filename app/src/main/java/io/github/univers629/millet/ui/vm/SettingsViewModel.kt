@@ -5,16 +5,20 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.univers629.millet.core.PrefsSnapshot
+import io.github.univers629.millet.core.SystemBatteryOptimizationHelper
 import io.github.univers629.millet.ui.BackupRestoreHelper
 import io.github.univers629.millet.ui.data.PolicyRepository
 import io.github.univers629.millet.ui.data.RuntimeAndAppsRepository
 import io.github.univers629.millet.ui.util.AppUpdateController
 import io.github.univers629.millet.ui.util.AppUpdateStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class SettingsUiState(
@@ -59,23 +63,60 @@ class SettingsViewModel(
         policyRepo.setLogLevel(level, syncIsLog)
     }
 
-    fun importBackupJson(context: Context, json: String) {
+    suspend fun importBackupJson(context: Context, json: String): Boolean {
         val appContext = context.applicationContext ?: context
-        BackupRestoreHelper.importFromJson(appContext, json)
+        val previousWhite = policyRepo.prefsFlow.value.whiteAppSet
+        val synced = withContext(Dispatchers.IO) {
+            BackupRestoreHelper.importFromJson(appContext, json)
+        }
         policyRepo.refreshAllFromPrefs()
+        val currentWhite = policyRepo.prefsFlow.value.whiteAppSet
         viewModelScope.launch {
+            reconcilePrimaryWhiteBatteryPolicies(appContext, previousWhite, currentWhite)
             runtimeRepo.refreshBatteryUnrestricted()
             runtimeRepo.refreshRuntimeAndProcesses(visible = false)
         }
+        return synced
     }
 
-    fun resetToDefaults(context: Context) {
+    suspend fun resetToDefaults(context: Context): Boolean {
         val appContext = context.applicationContext ?: context
-        BackupRestoreHelper.resetToDefaults(appContext)
+        val previousWhite = policyRepo.prefsFlow.value.whiteAppSet
+        val synced = withContext(Dispatchers.IO) {
+            BackupRestoreHelper.resetToDefaults(appContext)
+        }
         policyRepo.refreshAllFromPrefs()
+        val currentWhite = policyRepo.prefsFlow.value.whiteAppSet
         viewModelScope.launch {
+            reconcilePrimaryWhiteBatteryPolicies(appContext, previousWhite, currentWhite)
             runtimeRepo.refreshBatteryUnrestricted()
             runtimeRepo.refreshRuntimeAndProcesses(visible = false)
+        }
+        return synced
+    }
+
+    private suspend fun reconcilePrimaryWhiteBatteryPolicies(
+        context: Context,
+        previousWhite: Set<String>,
+        currentWhite: Set<String>,
+    ) {
+        val prevPrimary = previousWhite.filterTo(LinkedHashSet()) { '#' !in it }
+        val nextPrimary = currentWhite.filterTo(LinkedHashSet()) { '#' !in it }
+        for (pkg in prevPrimary - nextPrimary) {
+            try {
+                SystemBatteryOptimizationHelper.restoreAppBatteryOptimizationToDefault(context, pkg)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+            }
+        }
+        for (pkg in nextPrimary - prevPrimary) {
+            try {
+                SystemBatteryOptimizationHelper.setAppIgnoringBatteryOptimization(context, pkg)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+            }
         }
     }
 }

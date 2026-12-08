@@ -1042,4 +1042,184 @@ class FreezeStatsRecorderTest {
         val persisted = storage.readText()
         assertTrue(persisted.contains("10335,com.ss.android.ugc.trill,2000,1"))
     }
+
+    @Test
+    fun `alarm and service wake categories classify across rom generations and launch mode is excluded from background wakes`() {
+        assertEquals(WakeCategory.ALARM, FreezeReasonClassifier.classifyWakeCategory("alarm"))
+        assertEquals(WakeCategory.ALARM, FreezeReasonClassifier.classifyWakeCategory("Alarm"))
+        assertEquals(WakeCategory.SERVICE, FreezeReasonClassifier.classifyWakeCategory("Excute Service"))
+        assertEquals(WakeCategory.SERVICE, FreezeReasonClassifier.classifyWakeCategory("execute_service"))
+        assertEquals(WakeCategory.SERVICE, FreezeReasonClassifier.classifyWakeCategory("start_service"))
+        assertEquals(WakeCategory.SERVICE, FreezeReasonClassifier.classifyWakeCategory("bind_service"))
+
+        assertTrue(WakeCategory.ALARM.isBackground)
+        assertTrue(WakeCategory.SERVICE.isBackground)
+        assertFalse(WakeCategory.LAUNCH_MODE.isBackground)
+        assertTrue(WakeCategory.LAUNCH_MODE.isPassiveReturn)
+        assertFalse(WakeCategory.MODULE_OPERATION.isBackground)
+        assertTrue(WakeCategory.MODULE_OPERATION.isPassiveReturn)
+        assertFalse(WakeCategory.USER_OPEN.isBackground)
+        assertFalse(WakeCategory.USER_OPEN.isPassiveReturn)
+    }
+
+    @Test
+    fun `restoring legacy storage absorbs alarm and service wakes from OTHER idempotently`() {
+        val storage = File(tempFolder.root, "legacy-absorb.v3")
+        val nowMs = millisAt(2026, 12, 7, 10, 0)
+        val epochDay = nowMs / 86_400_000L
+        val legacyState = io.github.univers629.millet.core.FreezeStatsCodec.PersistedStatsState(
+            savedAtMillis = nowMs - 1_000L,
+            bootElapsedMillis = 500_000L,
+            bootWallClockMillis = nowMs - 500_000L,
+            bootId = "boot-legacy-1",
+            baselineSinceMillis = nowMs - 3_600_000L,
+            bootSinceMillis = nowMs - 500_000L,
+            days = listOf(
+                io.github.univers629.millet.core.FreezeStatsCodec.PersistedDayData(
+                    epochDay = epochDay,
+                    freezeCount = 20,
+                    wakeByCategory = mapOf(
+                        WakeCategory.OTHER to 15,
+                        WakeCategory.LAUNCH_MODE to 7,
+                        WakeCategory.NETWORK to 4,
+                    ),
+                    screenOffWakeCount = 5,
+                    screenOffMillis = 120_000L,
+                    interceptByRule = emptyMap(),
+                    protectedCount = 0,
+                    killBlockedCount = 0,
+                    frozenMillisTotal = 600_000L,
+                    hourlyScreenOnWakes = IntArray(24),
+                    hourlyScreenOffWakes = IntArray(24),
+                    apps = listOf(
+                        io.github.univers629.millet.core.FreezeStatsCodec.PersistedAppData(
+                            uid = 10296,
+                            packageName = "com.tencent.mm",
+                            freezeCount = 20,
+                            wakeByCategory = mapOf(
+                                WakeCategory.OTHER to 15,
+                                WakeCategory.LAUNCH_MODE to 7,
+                                WakeCategory.NETWORK to 4,
+                            ),
+                            interceptByRule = emptyMap(),
+                            frozenMillis = 600_000L,
+                            protectedCount = 0,
+                            killBlockedCount = 0,
+                            rawReasons = mapOf(
+                                "alarm" to 9,
+                                "Excute Service" to 3,
+                                "IMMOBULUS" to 3,
+                                "LAUNCH_MODE" to 7,
+                                "PACKET" to 4,
+                            ),
+                        )
+                    ),
+                )
+            ),
+            boot = io.github.univers629.millet.core.FreezeStatsCodec.PersistedBootData(
+                freezeCount = 20,
+                wakeByCategory = mapOf(
+                    WakeCategory.OTHER to 15,
+                    WakeCategory.LAUNCH_MODE to 7,
+                    WakeCategory.NETWORK to 4,
+                ),
+                screenOffWakeCount = 5,
+                screenOffMillis = 120_000L,
+                interceptByRule = emptyMap(),
+                protectedCount = 0,
+                killBlockedCount = 0,
+                frozenMillisTotal = 600_000L,
+                apps = listOf(
+                    io.github.univers629.millet.core.FreezeStatsCodec.PersistedAppData(
+                        uid = 10296,
+                        packageName = "com.tencent.mm",
+                        freezeCount = 20,
+                        wakeByCategory = mapOf(
+                            WakeCategory.OTHER to 15,
+                            WakeCategory.LAUNCH_MODE to 7,
+                            WakeCategory.NETWORK to 4,
+                        ),
+                        interceptByRule = emptyMap(),
+                        frozenMillis = 600_000L,
+                        protectedCount = 0,
+                        killBlockedCount = 0,
+                        rawReasons = mapOf(
+                            "alarm" to 9,
+                            "Excute Service" to 3,
+                            "IMMOBULUS" to 3,
+                            "LAUNCH_MODE" to 7,
+                            "PACKET" to 4,
+                        ),
+                    )
+                ),
+            ),
+            recent = listOf(
+                io.github.univers629.millet.core.StatsRecentEventData(
+                    timeMillis = nowMs - 2_000L,
+                    uid = 10296,
+                    packageName = "com.tencent.mm",
+                    kind = io.github.univers629.millet.core.StatsEventKind.THAW,
+                    category = WakeCategory.OTHER,
+                    rawReason = "alarm",
+                ),
+                io.github.univers629.millet.core.StatsRecentEventData(
+                    timeMillis = nowMs - 1_500L,
+                    uid = 10296,
+                    packageName = "com.tencent.mm",
+                    kind = io.github.univers629.millet.core.StatsEventKind.THAW,
+                    category = WakeCategory.OTHER,
+                    rawReason = "Excute Service",
+                ),
+            ),
+            activeFrozenSinceByUid = emptyMap(),
+        )
+        storage.writeText(io.github.univers629.millet.core.FreezeStatsCodec.encodeStorage(legacyState))
+
+        val engine = FreezeStatsEngine(
+            storageFile = storage,
+            zoneId = testZone,
+            clock = { nowMs },
+            elapsedClock = { 501_000L },
+            bootIdProvider = { "boot-legacy-1" },
+            enabledProvider = { true },
+        )
+        assertTrue(engine.restoreFromDisk())
+
+        val snap = engine.buildSnapshot(StatsWindow.TODAY)
+        assertEquals(9, snap.wakeByCategory[WakeCategory.ALARM])
+        assertEquals(3, snap.wakeByCategory[WakeCategory.SERVICE])
+        assertEquals(3, snap.wakeByCategory[WakeCategory.OTHER])
+        assertEquals(7, snap.wakeByCategory[WakeCategory.LAUNCH_MODE])
+        assertEquals(4, snap.wakeByCategory[WakeCategory.NETWORK])
+        // 总解冻次数不变（9+3+3+7+4 = 26），但后台唤醒排除 LAUNCH_MODE（9+3+3+4 = 19）
+        assertEquals(26, snap.wakeByCategory.values.sum())
+        assertEquals(19, snap.backgroundWakeCount)
+
+        val app = snap.apps.single()
+        assertEquals(9, app.wakeByCategory[WakeCategory.ALARM])
+        assertEquals(3, app.wakeByCategory[WakeCategory.SERVICE])
+        assertEquals(3, app.wakeByCategory[WakeCategory.OTHER])
+        assertEquals(19, app.backgroundWakeCount)
+
+        // 最近动态事件同样重分类
+        assertEquals(WakeCategory.ALARM, snap.recent.first { it.rawReason == "alarm" }.category)
+        assertEquals(WakeCategory.SERVICE, snap.recent.first { it.rawReason == "Excute Service" }.category)
+
+        // 落盘后再次恢复，结果严格幂等不重复扣减
+        assertTrue(engine.saveIfDirty())
+        val engine2 = FreezeStatsEngine(
+            storageFile = storage,
+            zoneId = testZone,
+            clock = { nowMs + 1_000L },
+            elapsedClock = { 502_000L },
+            bootIdProvider = { "boot-legacy-1" },
+            enabledProvider = { true },
+        )
+        assertTrue(engine2.restoreFromDisk())
+        val snap2 = engine2.buildSnapshot(StatsWindow.TODAY)
+        assertEquals(9, snap2.wakeByCategory[WakeCategory.ALARM])
+        assertEquals(3, snap2.wakeByCategory[WakeCategory.SERVICE])
+        assertEquals(3, snap2.wakeByCategory[WakeCategory.OTHER])
+        assertEquals(26, snap2.wakeByCategory.values.sum())
+    }
 }

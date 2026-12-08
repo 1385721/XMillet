@@ -7,8 +7,10 @@ import io.github.univers629.millet.ui.util.BarIconButton
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
 import io.github.univers629.millet.BuildConfig
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -46,8 +48,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlendMode
@@ -135,13 +142,7 @@ fun AboutScreenMiuix(
     // Logo 与卡片的 textureBlur 仍采样 [backdrop]（只含背景），避免它们把自己录进去形成反馈。
     val barBackdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
-    val context = LocalContext.current
-    val versionLabel = remember(context) {
-        runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            "${info.versionName}(${info.longVersionCode})"
-        }.getOrDefault("${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})")
-    }
+    val versionLabel = remember { "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})" }
     val deviceModel = remember { AboutPhoneUtils.getDeviceModel() }
     val androidVersion = remember { AboutPhoneUtils.getAndroidVersion() }
     val osVersion = remember { AboutPhoneUtils.getOsVersion() }
@@ -379,15 +380,22 @@ fun AboutScreenMiuix(
                 }
             }
 
+            val onOverscrollChanged: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+                { offset ->
+                    overscrollPx = offset
+                    topAppBarScrollBehavior.state.overscrollOffset = offset
+                }
+            }
             // 内容列表区域（卡片透光、纯净无边框、无行间横线）
             LazyColumn(
                 state = lazyListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical(onOffsetChanged = { overscrollPx = it })
+                    .overScrollVertical(onOffsetChanged = onOverscrollChanged)
                     .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
                 contentPadding = listContentPadding,
+                overscrollEffect = null,
             ) {
                 item(key = "logoSpacer") {
                     Box(
@@ -544,49 +552,7 @@ fun AboutKnowledgeScreenMiuix(
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
-
-    val knowledgeList = listOf(
-        KnowledgeArticle(
-            title = "1. 墓碑机制（Freezer）与小米跨代演进",
-            tag = "核心概念",
-            content = "墓碑机制通过 Linux 内核 cgroup 冻结器挂起后台进程线程：进程保留在内存中，不消耗 CPU，切回前台时毫秒级恢复。MIUI 14 至 HyperOS 2 由 PowerKeeper 的 MilletPolicy 下发策略并交由系统服务执行；HyperOS 3 与 HyperOS 4 移除了旧版 MilletPolicy，冻结与唤醒调度统一收口至系统侧 GreezeManagerService 与 AurogonImmobulusMode。"
-        ),
-        KnowledgeArticle(
-            title = "2. XMillet 的协同架构与热重载",
-            tag = "模块定位",
-            content = "XMillet 依托系统官方冻结底座，在 system_server 与电量与性能（PowerKeeper）双进程按版本门控注入，覆盖 Android 13–17（MIUI 14 至 HyperOS 4）。模块全程事件驱动、无后台轮询，并基于 LibXposed API 102 支持配置实时热同步与覆盖安装无重启热重载。"
-        ),
-        KnowledgeArticle(
-            title = "3. 冻结后如何保持即时消息可达",
-            tag = "消息保活",
-            content = "加入「消息应用」的应用照常进入冻结态省电，同时由三条链路保障收信：向 Greeze 注册内核网络唤醒关注表、在 Android 14+ 阻止 ConnectivityService 销毁冻结态 TCP 长连接，以及默认网络切换时开启 3 秒短解冻窗口（推送通知到达后 0.8 秒提前回冻）。若改用「离线冻结」，则关闭网络唤醒并仅靠手动打开或系统级 FCM / MiPush 广播唤醒。"
-        ),
-        KnowledgeArticle(
-            title = "4. 后台互拉、冗余广播与周期唤醒治理",
-            tag = "唤醒治理",
-            content = "「拦截后台互拉与冗余广播」在源头阻断后台第三方应用跨包 startService / bindService 互拉与冻结态被动广播，同时始终放行前台跳转、URI 授权、系统核心与官方推送。「息屏延后冻结应用后台唤醒」在息屏未充电时延后冻结应用的周期/自重排 Alarm、非加急 Job 与自动同步；开启「禁止后台解冻」的应用在亮屏与充电期间同样延后非闹钟 Alarm，真实闹钟时钟始终放行。"
-        ),
-        KnowledgeArticle(
-            title = "5. 低内存防杀：内存压缩与后台留存优先级",
-            tag = "内存留存",
-            content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合 8GB/12GB 机型多留后台，大内存机型默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
-        ),
-        KnowledgeArticle(
-            title = "6. 内置无感保护与按需下载防误冻",
-            tag = "防误冻保护",
-            content = "系统默认输入法、已启用无障碍服务、动态壁纸、超级岛/实时更新以及自动填充（Autofill）与通行密钥（Passkey）活跃会话均内置自动豁免，无需手动加白。对网盘、浏览器或游戏更新器可单独开启「按需下载网速防误冻」，仅在准备冻结时按需采样双向吞吐，达到 100 KB/s 时暂缓冻结并在下载结束闲置后自动放行。"
-        ),
-        KnowledgeArticle(
-            title = "7. Android Doze（深度睡眠）协同机制",
-            tag = "深睡协同",
-            content = "息屏后可跳过前置传感检测并忽略设备移动事件，让设备更快进入并保持深度睡眠；支持屏蔽云端免冻与云端 Doze 白名单，防止被后台暗中放行。活跃消息应用仅通过纯内存 AppId 投射保留深睡网络可达，不修改系统持久化电池优化列表，移除或卸载后不留残留。"
-        ),
-        KnowledgeArticle(
-            title = "8. 双开应用（#999）独立策略隔离",
-            tag = "双开隔离",
-            content = "小米双开运行在独立用户空间（User 999，UID 前缀 999）。XMillet 为主用户与双开实例分别编码策略键，免冻白名单、消息应用、强制冻结、下载防误冻与 OOM 留存均按实例独立生效、互不串扰，且调整双开策略时不会误改系统按包名共享的电池优化模式。"
-        ),
-    )
+    val knowledgeList = ABOUT_KNOWLEDGE_ARTICLES
 
     Scaffold(
         topBar = {
@@ -606,6 +572,9 @@ fun AboutKnowledgeScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onKnowledgeOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = lazyListState,
             modifier = Modifier
@@ -614,12 +583,13 @@ fun AboutKnowledgeScreenMiuix(
                 // 渐进模糊里，否则 backdrop 录不到任何东西，顶栏永远是空的。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onKnowledgeOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             items(knowledgeList.size) { index ->
                 val item = knowledgeList[index]
@@ -686,6 +656,19 @@ fun AboutRepoScreenMiuix(
         listOf(R.drawable.qr_donate_alipay, R.drawable.qr_donate_wechat)
     }
     var previewDonateResId by remember { mutableStateOf<Int?>(null) }
+    val donateQrBitmaps by produceState<Map<Int, ImageBitmap>>(initialValue = emptyMap(), context) {
+        val loaded = withContext(Dispatchers.IO) {
+            donateQrResIds.mapNotNull { resId ->
+                runCatching {
+                    BitmapFactory.decodeResource(context.resources, resId)?.let { bmp ->
+                        bmp.prepareToDraw()
+                        resId to bmp.asImageBitmap()
+                    }
+                }.getOrNull()
+            }.toMap()
+        }
+        value = loaded
+    }
 
     Scaffold(
         topBar = {
@@ -705,6 +688,9 @@ fun AboutRepoScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onRepoOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = repoListState,
             modifier = Modifier
@@ -712,12 +698,13 @@ fun AboutRepoScreenMiuix(
                 // 同上：采样源必须挂在列表上，顶栏才采得到滚动内容。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onRepoOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             item {
                 Card(
@@ -792,16 +779,24 @@ fun AboutRepoScreenMiuix(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         for (resId in donateQrResIds) {
-                            Image(
-                                painter = painterResource(resId),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(CardDefaults.CornerRadius))
-                                    .clickable { previewDonateResId = resId }
-                            )
+                            val qrBitmap = donateQrBitmaps[resId]
+                            val qrModifier = Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(CardDefaults.CornerRadius))
+                                .clickable { previewDonateResId = resId }
+                            if (qrBitmap != null) {
+                                Image(
+                                    bitmap = qrBitmap,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = qrModifier,
+                                )
+                            } else {
+                                Box(
+                                    modifier = qrModifier.background(colorScheme.secondaryContainerVariant.copy(alpha = 0.4f))
+                                )
+                            }
                         }
                     }
                 }
@@ -836,12 +831,22 @@ fun AboutRepoScreenMiuix(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(activeResId),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(260.dp)
-                    )
+                    val previewBitmap = donateQrBitmaps[activeResId]
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(260.dp)
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(activeResId),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(260.dp)
+                        )
+                    }
                 }
             }
         }
@@ -864,95 +869,7 @@ fun AboutLicensesScreenMiuix(
     val licensesListState = rememberLazyListState()
     val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
-    val licenseSections = remember {
-        listOf(
-            OpenSourceSection(
-                title = "界面与基础开发库",
-                projects = listOf(
-                    OpenSourceProject(
-                        name = "Miuix",
-                        license = "Apache-2.0",
-                        author = "yukonga (compose-miuix-ui)",
-                        description = "小米 HyperOS 风格的 Compose Multiplatform UI 组件库，提供偏好设置、导航与模糊特效基础",
-                        url = "https://github.com/compose-miuix-ui/miuix"
-                    ),
-                    OpenSourceProject(
-                        name = "AndroidX & Jetpack Compose",
-                        license = "Apache-2.0",
-                        author = "Google LLC",
-                        description = "官方声明式 UI 工具包与系统扩展库（含 Activity Compose、Material 3、Material Icons Extended 与 NavigationEvent）",
-                        url = "https://github.com/androidx/androidx"
-                    ),
-                    OpenSourceProject(
-                        name = "Kotlin",
-                        license = "Apache-2.0",
-                        author = "JetBrains",
-                        description = "模块主体开发语言及协程异步编程基础设施",
-                        url = "https://github.com/JetBrains/kotlin"
-                    )
-                )
-            ),
-            OpenSourceSection(
-                title = "Xposed 接口与运行时",
-                projects = listOf(
-                    OpenSourceProject(
-                        name = "LibXposed (API & Service)",
-                        license = "Apache-2.0",
-                        author = "libxposed",
-                        description = "现代 Xposed API 102 接口与 RemotePreferences 跨进程配置同步服务",
-                        url = "https://github.com/libxposed"
-                    ),
-                    OpenSourceProject(
-                        name = "LSPosed",
-                        license = "GPL-3.0",
-                        author = "LSPosed Team",
-                        description = "基于 ART 运行时的现代 Xposed Hook 框架，为系统服务与电量性能侧提供注入环境",
-                        url = "https://github.com/LSPosed/LSPosed"
-                    )
-                )
-            ),
-            OpenSourceSection(
-                title = "源码适配与设计参考",
-                projects = listOf(
-                    OpenSourceProject(
-                        name = "AndroidLiquidGlass",
-                        license = "Apache-2.0",
-                        author = "Kyant0",
-                        description = "悬浮底栏液态玻璃 AGSL 折射透镜（Lens）、色彩提亮（Vibrancy）与阻尼拖拽动效实现来源",
-                        url = "https://github.com/Kyant0/AndroidLiquidGlass"
-                    ),
-                    OpenSourceProject(
-                        name = "HyperCeiler",
-                        license = "AGPL-3.0",
-                        author = "ReChronoRain & Contributors",
-                        description = "OOBE 引导页布局、Oklab 扩散光晕着色器（glow.glsl）、箭头矢量图标及 HyperOS 流光视觉架构参考",
-                        url = "https://github.com/ReChronoRain/HyperCeiler"
-                    ),
-                    OpenSourceProject(
-                        name = "InstallerX-Revived",
-                        license = "GPL-3.0",
-                        author = "wxxsfxyzm",
-                        description = "关于页沉浸式头部折叠动效、Miuix 流光蒙版混色（ColorBlend）与版本信息页布局参考",
-                        url = "https://github.com/wxxsfxyzm/InstallerX-Revived"
-                    ),
-                    OpenSourceProject(
-                        name = "KernelSU",
-                        license = "GPL-3.0",
-                        author = "tiann (weishu)",
-                        description = "应用图标异步 LRU 缓存（AppIconCache）、子页导航架构与 Miuix 主题调色板设计参考",
-                        url = "https://github.com/tiann/KernelSU"
-                    ),
-                    OpenSourceProject(
-                        name = "DexSQL",
-                        license = "DexSQL Binary License",
-                        author = "LSPosed",
-                        description = "对系统 APK 与 DEX 做 SQL 检索与反汇编分析，用于定位系统侧 Hook 点（分析期工具）",
-                        url = "https://github.com/LSPosed/dexsql-release"
-                    )
-                )
-            )
-        )
-    }
+    val licenseSections = ABOUT_OPEN_SOURCE_SECTIONS
 
     Scaffold(
         topBar = {
@@ -972,6 +889,9 @@ fun AboutLicensesScreenMiuix(
             }
         },
     ) { innerPadding ->
+        val onLicensesOverscroll: (Float) -> Unit = remember(topAppBarScrollBehavior) {
+            { topAppBarScrollBehavior.state.overscrollOffset = it }
+        }
         LazyColumn(
             state = licensesListState,
             modifier = Modifier
@@ -979,12 +899,13 @@ fun AboutLicensesScreenMiuix(
                 // 同上：采样源必须挂在列表上，顶栏才采得到滚动内容。
                 .then(backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
                 .scrollEndHaptic()
-                .overScrollVertical()
+                .overScrollVertical(onOffsetChanged = onLicensesOverscroll)
                 .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection),
             contentPadding = PaddingValues(
                 top = innerPadding.calculateTopPadding() + 8.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp,
-            )
+            ),
+            overscrollEffect = null,
         ) {
             item {
                 Card(
@@ -1104,4 +1025,135 @@ private data class OpenSourceProject(
     val author: String,
     val description: String,
     val url: String,
+)
+
+private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
+    KnowledgeArticle(
+        title = "1. 墓碑机制（Freezer）与小米跨代演进",
+        tag = "核心概念",
+        content = "墓碑机制通过 Linux 内核 cgroup 冻结器挂起后台进程线程：进程保留在内存中，不消耗 CPU，切回前台时毫秒级恢复。MIUI 14 至 HyperOS 2 由 PowerKeeper 的 MilletPolicy 下发策略并交由系统服务执行；HyperOS 3 与 HyperOS 4 移除了旧版 MilletPolicy，冻结与唤醒调度统一收口至系统侧 GreezeManagerService 与 AurogonImmobulusMode。"
+    ),
+    KnowledgeArticle(
+        title = "2. XMillet 的协同架构与热重载",
+        tag = "模块定位",
+        content = "XMillet 依托系统官方冻结底座，在 system_server 与电量与性能（PowerKeeper）双进程按版本门控注入，覆盖 Android 13–17（MIUI 14 至 HyperOS 4）。模块全程事件驱动、无后台轮询，并基于 LibXposed API 102 支持配置实时热同步与覆盖安装无重启热重载。"
+    ),
+    KnowledgeArticle(
+        title = "3. 冻结后如何保持即时消息可达",
+        tag = "消息保活",
+        content = "加入「消息应用」的应用照常进入冻结态省电，同时由三条链路保障收信：向 Greeze 注册内核网络唤醒关注表、在 Android 14+ 阻止 ConnectivityService 销毁冻结态 TCP 长连接，以及默认网络切换时开启 3 秒短解冻窗口（推送通知到达后 0.8 秒提前回冻）。若改用「离线冻结」，则关闭网络唤醒并仅靠手动打开或系统级 FCM / MiPush 广播唤醒。"
+    ),
+    KnowledgeArticle(
+        title = "4. 后台互拉、冗余广播与周期唤醒治理",
+        tag = "唤醒治理",
+        content = "「拦截后台互拉与冗余广播」在源头阻断后台第三方应用跨包 startService / bindService 互拉与冻结态被动广播，同时始终放行前台跳转、URI 授权、系统核心与官方推送。「息屏延后冻结应用后台唤醒」在息屏未充电时延后冻结应用的周期/自重排 Alarm、非加急 Job 与自动同步；开启「禁止后台解冻」的应用在亮屏与充电期间同样延后非闹钟 Alarm，真实闹钟时钟始终放行。"
+    ),
+    KnowledgeArticle(
+        title = "5. 低内存防杀：内存压缩与后台留存优先级",
+        tag = "内存留存",
+        content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合 8GB/12GB 机型多留后台，大内存机型默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
+    ),
+    KnowledgeArticle(
+        title = "6. 内置无感保护与按需下载防误冻",
+        tag = "防误冻保护",
+        content = "系统默认输入法、已启用无障碍服务、动态壁纸、超级岛/实时更新以及自动填充（Autofill）与通行密钥（Passkey）活跃会话均内置自动豁免，无需手动加白。对网盘、浏览器或游戏更新器可单独开启「按需下载网速防误冻」，仅在准备冻结时按需采样双向吞吐，达到 100 KB/s 时暂缓冻结并在下载结束闲置后自动放行。"
+    ),
+    KnowledgeArticle(
+        title = "7. Android Doze（深度睡眠）协同机制",
+        tag = "深睡协同",
+        content = "息屏后可跳过前置传感检测并忽略设备移动事件，让设备更快进入并保持深度睡眠；支持屏蔽云端免冻与云端 Doze 白名单，防止被后台暗中放行。活跃消息应用仅通过纯内存 AppId 投射保留深睡网络可达，不修改系统持久化电池优化列表，移除或卸载后不留残留。"
+    ),
+    KnowledgeArticle(
+        title = "8. 双开应用（#999）独立策略隔离",
+        tag = "双开隔离",
+        content = "小米双开运行在独立用户空间（User 999，UID 前缀 999）。XMillet 为主用户与双开实例分别编码策略键，免冻白名单、消息应用、强制冻结、下载防误冻与 OOM 留存均按实例独立生效、互不串扰，且调整双开策略时不会误改系统按包名共享的电池优化模式。"
+    ),
+)
+
+private val ABOUT_OPEN_SOURCE_SECTIONS = listOf(
+    OpenSourceSection(
+        title = "界面与基础开发库",
+        projects = listOf(
+            OpenSourceProject(
+                name = "Miuix",
+                license = "Apache-2.0",
+                author = "yukonga (compose-miuix-ui)",
+                description = "小米 HyperOS 风格的 Compose Multiplatform UI 组件库，提供偏好设置、导航与模糊特效基础",
+                url = "https://github.com/compose-miuix-ui/miuix"
+            ),
+            OpenSourceProject(
+                name = "AndroidX & Jetpack Compose",
+                license = "Apache-2.0",
+                author = "Google LLC",
+                description = "官方声明式 UI 工具包与系统扩展库（含 Activity Compose、Material 3、Material Icons Extended 与 NavigationEvent）",
+                url = "https://github.com/androidx/androidx"
+            ),
+            OpenSourceProject(
+                name = "Kotlin",
+                license = "Apache-2.0",
+                author = "JetBrains",
+                description = "模块主体开发语言及协程异步编程基础设施",
+                url = "https://github.com/JetBrains/kotlin"
+            )
+        )
+    ),
+    OpenSourceSection(
+        title = "Xposed 接口与运行时",
+        projects = listOf(
+            OpenSourceProject(
+                name = "LibXposed (API & Service)",
+                license = "Apache-2.0",
+                author = "libxposed",
+                description = "现代 Xposed API 102 接口与 RemotePreferences 跨进程配置同步服务",
+                url = "https://github.com/libxposed"
+            ),
+            OpenSourceProject(
+                name = "LSPosed",
+                license = "GPL-3.0",
+                author = "LSPosed Team",
+                description = "基于 ART 运行时的现代 Xposed Hook 框架，为系统服务与电量性能侧提供注入环境",
+                url = "https://github.com/LSPosed/LSPosed"
+            )
+        )
+    ),
+    OpenSourceSection(
+        title = "源码适配与设计参考",
+        projects = listOf(
+            OpenSourceProject(
+                name = "AndroidLiquidGlass",
+                license = "Apache-2.0",
+                author = "Kyant0",
+                description = "悬浮底栏液态玻璃 AGSL 折射透镜（Lens）、色彩提亮（Vibrancy）与阻尼拖拽动效实现来源",
+                url = "https://github.com/Kyant0/AndroidLiquidGlass"
+            ),
+            OpenSourceProject(
+                name = "HyperCeiler",
+                license = "AGPL-3.0",
+                author = "ReChronoRain & Contributors",
+                description = "OOBE 引导页布局、Oklab 扩散光晕着色器（glow.glsl）、箭头矢量图标及 HyperOS 流光视觉架构参考",
+                url = "https://github.com/ReChronoRain/HyperCeiler"
+            ),
+            OpenSourceProject(
+                name = "InstallerX-Revived",
+                license = "GPL-3.0",
+                author = "wxxsfxyzm",
+                description = "关于页沉浸式头部折叠动效、Miuix 流光蒙版混色（ColorBlend）与版本信息页布局参考",
+                url = "https://github.com/wxxsfxyzm/InstallerX-Revived"
+            ),
+            OpenSourceProject(
+                name = "KernelSU",
+                license = "GPL-3.0",
+                author = "tiann (weishu)",
+                description = "应用图标异步 LRU 缓存（AppIconCache）、子页导航架构与 Miuix 主题调色板设计参考",
+                url = "https://github.com/tiann/KernelSU"
+            ),
+            OpenSourceProject(
+                name = "DexSQL",
+                license = "DexSQL Binary License",
+                author = "LSPosed",
+                description = "对系统 APK 与 DEX 做 SQL 检索与反汇编分析，用于定位系统侧 Hook 点（分析期工具）",
+                url = "https://github.com/LSPosed/dexsql-release"
+            )
+        )
+    )
 )

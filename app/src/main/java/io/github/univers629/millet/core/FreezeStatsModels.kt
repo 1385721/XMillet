@@ -23,11 +23,17 @@ enum class WakeCategory(val label: String) {
     CHARGING("充电"),
     OTHER("系统其他"),
     MODULE_OPERATION("模块操作"),
-    LAUNCH_MODE("启动模式");
+    LAUNCH_MODE("临时冻结恢复"),
+    ALARM("定时任务"),
+    SERVICE("后台服务");
 
-    /** Compatibility property: excludes foreground activity, not proof of a human tap. */
+    /** 系统启动加速暂冻归还或模块主动操作，不计入「后台唤醒」主统计。 */
+    val isPassiveReturn: Boolean
+        get() = this == LAUNCH_MODE || this == MODULE_OPERATION
+
+    /** 计入「后台唤醒」主统计（排除前台活动、启动加速归还与模块操作）。 */
     val isBackground: Boolean
-        get() = this != USER_OPEN
+        get() = this != USER_OPEN && !isPassiveReturn
 }
 
 enum class StatsEventOrigin { UNKNOWN, NATIVE, MODULE, LAUNCH_MODE, SNAPSHOT }
@@ -261,6 +267,8 @@ object FreezeReasonClassifier {
                 norm.contains("binder") -> WakeCategory.BINDER
             isBroadcastNormalized(norm) -> WakeCategory.BROADCAST
             isNetworkWakeNormalized(norm) -> WakeCategory.NETWORK
+            isAlarmNormalized(norm) -> WakeCategory.ALARM
+            isServiceNormalized(norm) -> WakeCategory.SERVICE
             else -> WakeCategory.OTHER
         }
     }
@@ -307,4 +315,16 @@ object FreezeReasonClassifier {
             norm.contains("notify") ||
             norm.contains("notification") ||
             norm.contains("broadcast")
+
+    private fun isAlarmNormalized(norm: String): Boolean =
+        norm == "alarm" ||
+            norm.startsWith("alarm ") ||
+            norm.endsWith(" alarm")
+
+    private fun isServiceNormalized(norm: String): Boolean =
+        norm == "excute service" ||
+            norm == "execute service" ||
+            norm == "startservice" ||
+            norm == "start service" ||
+            norm == "bind service"
 }

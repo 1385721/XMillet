@@ -237,6 +237,9 @@ object FreezeGateHooks {
             isActiveNetworkTransfer = {
                 OnDemandDownloadShield.isActivelyTransferring(uid)
             },
+            hasActiveLowLatencyCodec = {
+                HardwareCodecGuard.hasActiveLowLatencyCodec(uid)
+            },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
             isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
         )
@@ -372,10 +375,18 @@ object FreezeGateHooks {
             val argUids = (param.args.getOrNull(0) as? IntArray) ?: IntArray(0)
             val reason = (param.args.getOrNull(3) as? String) ?: "unknown"
             val accepted = if (param.throwable == null && !param.isSkipped) resolveEffectiveIds(param.result, argUids) else emptyList()
+            val fromWho = (param.args.getOrNull(2) as? Int) ?: 0
             if (SystemState.isGreezeReady && accepted.isNotEmpty()) {
                 OomRetentionController.onUidsFrozen(accepted)
                 PostFreezeCompactor.onUidsFrozen(accepted)
                 MessageAppNetworkWake.onUidsFrozen(accepted)
+                FrozenSensorController.onUidsFrozen(
+                    uids = accepted,
+                    fromXMilletBridge = false,
+                    fromFreezeAction = false,
+                    fromWho = fromWho,
+                    reason = reason,
+                )
             }
 
             val needLog = prefs.isLog || prefs.simplifyLog
@@ -392,7 +403,6 @@ object FreezeGateHooks {
 
             if (needLog) {
                 val timeout = (param.args.getOrNull(1) as? Long) ?: 0L
-                val fromWho = (param.args.getOrNull(2) as? Int) ?: 0
                 val flag = (param.args.getOrNull(4) as? Boolean) ?: false
 
                 if (accepted.isEmpty()) return@HookSpec
@@ -496,6 +506,13 @@ object FreezeGateHooks {
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}正处于自动填充/通行密钥会话，免予冻结")
                     param.blockSafely()
                 }
+                GateReason.ACTIVE_LOW_LATENCY_CODEC -> {
+                    if (prefs.freezeStats && uid >= 10000) {
+                        FreezeStatsRecorder.recordProtect(uid, reason, pkg)
+                    }
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}正持有低延迟硬件视频解码器,暂缓冻结")
+                    param.blockSafely()
+                }
                 GateReason.FOREGROUND_SERVICE -> {
                     if (prefs.freezeStats && uid >= 10000) {
                         FreezeStatsRecorder.recordProtect(uid, reason, pkg)
@@ -521,10 +538,18 @@ object FreezeGateHooks {
             if (uid < 10000) return@HookSpec
             val reason = (param.args.getOrNull(2) as? String) ?: ""
             val accepted = if (param.result == true && param.throwable == null && !param.isSkipped) listOf(uid) else emptyList()
+            val fromWho = (param.args.getOrNull(1) as? Int) ?: 0
             if (accepted.isNotEmpty()) {
                 OomRetentionController.onUidsFrozen(accepted)
                 PostFreezeCompactor.onUidsFrozen(accepted)
                 MessageAppNetworkWake.onUidsFrozen(accepted)
+                FrozenSensorController.onUidsFrozen(
+                    uids = accepted,
+                    fromXMilletBridge = false,
+                    fromFreezeAction = true,
+                    fromWho = fromWho,
+                    reason = reason,
+                )
             }
             val prefs = PrefReader.systemPrefs
             if (!prefs.freezeStats) return@HookSpec
@@ -703,6 +728,7 @@ object FreezeGateHooks {
                 // 冻结期间被延后的 Alarm / Job / 自动同步随解冻立即交回系统调度
                 FrozenAlarmDeferral.onUidThawed(uid)
                 FrozenJobAndSyncDeferral.onUidThawed(uid)
+                FrozenSensorController.onUidThawed(uid)
             }
             recordThawAccounting(param, intArrayOf(uid), reason)
         }
@@ -758,6 +784,7 @@ object FreezeGateHooks {
                     PostFreezeCompactor.onUidsThawed(thawed)
                     FrozenAlarmDeferral.onUidsThawed(thawed)
                     FrozenJobAndSyncDeferral.onUidsThawed(thawed)
+                    FrozenSensorController.onUidsThawed(thawed)
                 }
             }
             recordThawAccounting(param, uids, reason)
@@ -796,6 +823,7 @@ object FreezeGateHooks {
                 PostFreezeCompactor.onUidThawed(uid)
                 FrozenAlarmDeferral.onUidThawed(uid)
                 FrozenJobAndSyncDeferral.onUidThawed(uid)
+                FrozenSensorController.onUidThawed(uid)
             }
             finishStats(param, if (success) listOf(uid) else emptyList(), reason)
             if (success && SystemState.isGreezeReady && PrefReader.systemPrefs.freezeStats) {
@@ -1123,6 +1151,7 @@ object FreezeGateHooks {
                 PostFreezeCompactor.onAllThawed()
                 FrozenAlarmDeferral.onAllThawed()
                 FrozenJobAndSyncDeferral.onAllThawed()
+                FrozenSensorController.onAllThawed()
             }
         }
     )
@@ -1346,7 +1375,7 @@ object FreezeGateHooks {
             val gateReason = GateDecision.decideFreeze(buildSystemGateContext(uid, pkg), prefs, checkFgs = false)
             if (!gateReason.blocksFreeze) return@HookSpec
             param.result = cannotFreeze
-            FreezeRejectionTracker.record(uid, gateReason.label, "ModuleGate")
+            FreezeRejectionTracker.record(uid, gateReason.key, "ModuleGate")
             if (gateReason.recordsProtectStat && prefs.freezeStats) {
                 FreezeStatsRecorder.recordProtect(uid, "isAllowFreeze", pkg)
             }
@@ -1577,7 +1606,9 @@ object FreezeGateHooks {
             val pkg = param.args.getOrNull(1) as? String ?: return@HookSpec
             val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
             if (param.result != true) {
-                if (policy == POLICY_CANNOT_FREEZE && AppUidUtils.isManagedAppUid(uid)) {
+                val isCannotFreezePolicy = policy == POLICY_CANNOT_FREEZE ||
+                    policy == (POLICY_CANNOT_FREEZE and MSG_FILTER_NO_RESTRICT_CASE.inv())
+                if (isCannotFreezePolicy && AppUidUtils.isManagedAppUid(uid)) {
                     val mask = try {
                         XReflect.getIntFieldOr(param.thisObject, "mContinueReason")
                     } catch (_: Throwable) {

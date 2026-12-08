@@ -1,5 +1,5 @@
 package io.github.univers629.millet.ui.screen
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+
 import io.github.univers629.millet.ui.util.MilletTopAppBar
 import io.github.univers629.millet.ui.util.BarIconButton
 
@@ -7,25 +7,13 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.app.Application
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -43,38 +31,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.univers629.millet.core.PredictiveBackController
 import io.github.univers629.millet.ui.component.FoldablePreferenceSection
+import io.github.univers629.millet.ui.component.MilletDropdownPreference
+import io.github.univers629.millet.ui.component.MiuixColorPickerSheet
 import io.github.univers629.millet.ui.model.TombSection
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.BackExitDirection
 import io.github.univers629.millet.ui.theme.BlurMode
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.theme.PopupMaterial
 import io.github.univers629.millet.ui.theme.UiThemeState
-import io.github.univers629.millet.ui.theme.keyColorOptions
 import io.github.univers629.millet.ui.theme.supportsPredictiveBack
 import io.github.univers629.millet.ui.util.BlurredBar
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
@@ -87,16 +67,21 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Album1
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.BottomSplitScreen1
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
+import top.yukonga.miuix.kmp.icon.symbol.FlipRight
 import top.yukonga.miuix.kmp.icon.symbol.Hd
 import top.yukonga.miuix.kmp.icon.symbol.ListView
-import top.yukonga.miuix.kmp.icon.symbol.Ok
+import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Show
+import top.yukonga.miuix.kmp.icon.symbol.SlowMotion
 import top.yukonga.miuix.kmp.icon.symbol.Theme
+import top.yukonga.miuix.kmp.icon.symbol.ThemeCategories
 import top.yukonga.miuix.kmp.icon.symbol.Wallpaper
+import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
@@ -105,7 +90,6 @@ import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThemeSettingsScreenMiuix(
     themeState: UiThemeState,
@@ -120,11 +104,14 @@ fun ThemeSettingsScreenMiuix(
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
-    val isDark = when (themeState.darkMode) {
-        1 -> false
-        2 -> true
-        else -> isSystemInDarkTheme()
+
+    // 当前强调色：keyColor 为 0（跟随系统）或遗留的纯黑种子时回退到主题主色，
+    // 避免取色面板把 0 / 黑色当成初始值。
+    val currentSeedColor = when (themeState.keyColor and 0xFFFFFF) {
+        0 -> colorScheme.primary
+        else -> Color(themeState.keyColor or 0xFF000000.toInt())
     }
+    var showColorPicker by remember { mutableStateOf(false) }
 
     val launcherAlias = remember {
         ComponentName(context.packageName, "${context.packageName}.ui.MainActivityAlias")
@@ -137,20 +124,35 @@ fun ThemeSettingsScreenMiuix(
     val paletteStyles = ThemePaletteStyle.entries
     val paletteLabels = listOf(
         "TonalSpot (标准柔和)",
-        "Spritz (中性淡雅)",
+        "Neutral (中性淡雅)",
         "Vibrant (鲜艳活力)",
         "Expressive (表现力)",
         "Rainbow (彩虹色盘)",
         "FruitSalad (缤纷果色)",
         "Monochrome (单色极简)",
         "Fidelity (高保真)",
-        "Content (内容原色)"
+        "Content (内容原色)",
+        "CMF (Nothing 风格)"
     )
 
     val colorSpecs = ThemeColorSpec.entries
     val colorSpecLabels = listOf(
         "Material Spec 2021",
         "Material Spec 2025"
+    )
+
+    val backAnimationModes = BackAnimationMode.entries
+    val backAnimationLabels = listOf(
+        "Miuix 默认",
+        "无动画",
+        "缩放 (Scale)"
+    )
+
+    val backExitDirections = BackExitDirection.entries
+    val backExitDirectionLabels = listOf(
+        "跟随手势",
+        "始终向右",
+        "始终向左"
     )
 
     Scaffold(
@@ -203,7 +205,7 @@ fun ThemeSettingsScreenMiuix(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 12.dp)
                     ) {
-                        GlassDropdownPreference(
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.BottomSplitScreen1),
@@ -219,10 +221,9 @@ fun ThemeSettingsScreenMiuix(
                             items = listOf("关闭", "Miuix 玻璃", "iOS 液态玻璃"),
                             selectedIndex = themeState.floatingBottomBarStyle,
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
-                            backdrop = backdrop,
                         )
 
-                        GlassDropdownPreference(
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
                                     painter = rememberSymbolPainter(MiuixIcons.Symbol.Wallpaper),
@@ -240,9 +241,36 @@ fun ThemeSettingsScreenMiuix(
                             onSelectedIndexChange = { idx ->
                                 themeState.updateBlurMode(BlurMode.fromPreferenceIndex(idx))
                             },
-                            backdrop = backdrop,
                         )
 
+                        MilletDropdownPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.MoreCircle),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "弹出菜单材质",
+                            summary = "玻璃面板或经典纯色面板",
+                            items = listOf("玻璃", "经典"),
+                            selectedIndex = themeState.popupMaterial.preferenceIndex,
+                            onSelectedIndexChange = { idx ->
+                                themeState.updatePopupMaterial(PopupMaterial.fromPreferenceIndex(idx))
+                            },
+                        )
+                    }
+
+                    SmallTitle(text = "界面元素")
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp)
+                    ) {
                         if (isActivated) {
                             SwitchPreference(
                                 startAction = {
@@ -304,9 +332,118 @@ fun ThemeSettingsScreenMiuix(
                         )
                     }
 
-                    SmallTitle(
-                        text = "返回手势"
-                    )
+                    SmallTitle(text = "取色与风格")
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp)
+                    ) {
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "启用取色定制",
+                            summary = "开启后可自定义取色",
+                            checked = themeState.colorCustomizationEnabled,
+                            onCheckedChange = { themeState.updateColorCustomization(it) }
+                        )
+
+                        AnimatedVisibility(
+                            visible = themeState.colorCustomizationEnabled,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column {
+                                SwitchPreference(
+                                    startAction = {
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Album1),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(24.dp),
+                                            tint = colorScheme.onBackground
+                                        )
+                                    },
+                                    title = "动态取色",
+                                    summary = "从壁纸生成强调色",
+                                    checked = themeState.dynamicColor,
+                                    onCheckedChange = { themeState.setDynamicColor(it) }
+                                )
+
+                                MilletDropdownPreference(
+                                    startAction = {
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Hd),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(24.dp),
+                                            tint = colorScheme.onBackground
+                                        )
+                                    },
+                                    title = "调色板风格 (PaletteStyle)",
+                                    items = paletteLabels,
+                                    selectedIndex = paletteStyles.indexOf(themeState.paletteStyle).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        themeState.updatePaletteStyle(
+                                            paletteStyles.getOrElse(idx) { ThemePaletteStyle.TonalSpot }
+                                        )
+                                    },
+                                )
+
+                                MilletDropdownPreference(
+                                    startAction = {
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.ThemeCategories),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(24.dp),
+                                            tint = colorScheme.onBackground
+                                        )
+                                    },
+                                    title = "色彩规范版本 (ColorSpec)",
+                                    items = colorSpecLabels,
+                                    selectedIndex = colorSpecs.indexOf(themeState.colorSpec).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        themeState.updateColorSpec(
+                                            colorSpecs.getOrElse(idx) { ThemeColorSpec.Spec2021 }
+                                        )
+                                    },
+                                )
+
+                                if (!themeState.dynamicColor) {
+                                    Spacer(Modifier.height(4.dp))
+                                    ArrowPreference(
+                                        startAction = {
+                                            Icon(
+                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Background),
+                                                contentDescription = null,
+                                                modifier = Modifier
+                                                    .padding(end = 8.dp)
+                                                    .size(24.dp),
+                                                tint = colorScheme.onBackground
+                                            )
+                                        },
+                                        title = "选择强调色",
+                                        summary = "手动选择强调色",
+                                        onClick = { showColorPicker = true }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SmallTitle(text = "返回与动效")
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -327,7 +464,7 @@ fun ThemeSettingsScreenMiuix(
                                     )
                                 },
                                 title = "启用预测性返回手势的支持",
-                                summary = "返回事件交给系统 OnBackInvoked 通道，带预测动画",
+                                summary = "使用系统预测返回动画",
                                 checked = themeState.enablePredictiveBack,
                                 onCheckedChange = { enabled ->
                                     themeState.updateEnablePredictiveBack(enabled)
@@ -352,25 +489,15 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "横移返回手势",
-                            summary = "在子页从屏幕边缘横滑返回上一级",
+                            summary = "边缘横滑返回上一级",
                             checked = themeState.enableSwipeBack,
                             onCheckedChange = { themeState.updateEnableSwipeBack(it) }
                         )
-                    }
 
-                    SmallTitle(
-                        text = "莫奈取色与风格"
-                    )
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp)
-                    ) {
-                        SwitchPreference(
+                        MilletDropdownPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Album1),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.SlowMotion),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -378,91 +505,41 @@ fun ThemeSettingsScreenMiuix(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "启用莫奈动态取色 (Monet)",
-                            summary = "根据系统壁纸或所选主题色生成 Miuix 动态调色板",
-                            checked = themeState.monetEnabled,
-                            onCheckedChange = { themeState.updateMonetEnabled(it) }
+                            title = "返回动画",
+                            summary = "子页切换动效",
+                            items = backAnimationLabels,
+                            selectedIndex = backAnimationModes.indexOf(themeState.backAnimation).coerceAtLeast(0),
+                            onSelectedIndexChange = { idx ->
+                                themeState.updateBackAnimation(
+                                    backAnimationModes.getOrElse(idx) { BackAnimationMode.Miuix }
+                                )
+                            },
                         )
 
-                        AnimatedVisibility(
-                            visible = themeState.monetEnabled,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            Column {
-                                GlassDropdownPreference(backdrop = backdrop, 
-                                    title = "调色板风格 (PaletteStyle)",
-                                    startAction = {
-                                        Icon(
-                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Hd),
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                            tint = colorScheme.onBackground
-                                        )
-                                    },
-                                    items = paletteLabels,
-                                    selectedIndex = paletteStyles.indexOf(themeState.paletteStyle).coerceAtLeast(0),
-                                    onSelectedIndexChange = { idx ->
-                                        themeState.updatePaletteStyle(paletteStyles.getOrElse(idx) { ThemePaletteStyle.TonalSpot })
-                                    }
-                                )
-
-                                GlassDropdownPreference(backdrop = backdrop, 
-                                    title = "色彩规范版本 (ColorSpec)",
-                                    startAction = {
-                                        Icon(
-                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Theme),
-                                            contentDescription = null,
-                                            modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                            tint = colorScheme.onBackground
-                                        )
-                                    },
-                                    items = colorSpecLabels,
-                                    selectedIndex = colorSpecs.indexOf(themeState.colorSpec).coerceAtLeast(0),
-                                    onSelectedIndexChange = { idx ->
-                                        themeState.updateColorSpec(colorSpecs.getOrElse(idx) { ThemeColorSpec.Spec2021 })
-                                    }
-                                )
-
-                                FlowRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        val sysColorScheme = if (isDark) {
-                                            dynamicDarkColorScheme(context)
-                                        } else {
-                                            dynamicLightColorScheme(context)
-                                        }
-                                        ColorButtonMiuix(
-                                            color = sysColorScheme.primary,
-                                            isSelected = themeState.keyColor == 0,
-                                            isDark = isDark,
-                                            paletteStyle = themeState.paletteStyle,
-                                            colorSpec = themeState.colorSpec,
-                                            onClick = { themeState.updateKeyColor(0) }
-                                        )
-                                    }
-                                    keyColorOptions.forEach { named ->
-                                        val argb = named.color.toArgb()
-                                        ColorButtonMiuix(
-                                            color = named.color,
-                                            isSelected = themeState.keyColor == argb,
-                                            isDark = isDark,
-                                            paletteStyle = themeState.paletteStyle,
-                                            colorSpec = themeState.colorSpec,
-                                            onClick = { themeState.updateKeyColor(argb) }
-                                        )
-                                    }
-                                }
-                            }
+                        if (themeState.backAnimation == BackAnimationMode.Scale) {
+                            MilletDropdownPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.FlipRight),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "退出方向",
+                                summary = "仅缩放档生效",
+                                items = backExitDirectionLabels,
+                                selectedIndex = backExitDirections
+                                    .indexOf(themeState.backExitDirection)
+                                    .coerceAtLeast(0),
+                                onSelectedIndexChange = { idx ->
+                                    themeState.updateBackExitDirection(
+                                        backExitDirections.getOrElse(idx) { BackExitDirection.FollowGesture }
+                                    )
+                                },
+                            )
                         }
                     }
 
@@ -477,90 +554,14 @@ fun ThemeSettingsScreenMiuix(
             }
         }
     }
-}
 
-@Composable
-private fun ColorButtonMiuix(
-    color: Color,
-    isSelected: Boolean,
-    isDark: Boolean,
-    paletteStyle: ThemePaletteStyle,
-    colorSpec: ThemeColorSpec,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(64.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .border(
-                width = if (isSelected) 2.5.dp else 1.dp,
-                color = if (isSelected) color else colorScheme.outline,
-                shape = RoundedCornerShape(18.dp)
-            )
-            .background(colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.RadioButton },
-        contentAlignment = Alignment.Center
-    ) {
-        val scale by animateFloatAsState(
-            targetValue = if (isSelected) 1.06f else 1.0f,
-            label = "swatchScale"
-        )
-        Box(
-            modifier = Modifier
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .size(44.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.size(44.dp)) {
-                drawArc(
-                    color = color,
-                    startAngle = 180f,
-                    sweepAngle = 180f,
-                    useCenter = true,
-                    topLeft = Offset.Zero,
-                    size = Size(size.width, size.height)
-                )
-                drawArc(
-                    color = color.copy(alpha = 0.65f),
-                    startAngle = 90f,
-                    sweepAngle = 90f,
-                    useCenter = true,
-                    topLeft = Offset.Zero,
-                    size = Size(size.width, size.height)
-                )
-                drawArc(
-                    color = color.copy(alpha = 0.35f),
-                    startAngle = 0f,
-                    sweepAngle = 90f,
-                    useCenter = true,
-                    topLeft = Offset.Zero,
-                    size = Size(size.width, size.height)
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(color),
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedVisibility(
-                    visible = isSelected,
-                    enter = fadeIn() + scaleIn(),
-                    exit = fadeOut() + scaleOut()
-                ) {
-                    Icon(
-                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Ok),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
+    MiuixColorPickerSheet(
+        show = showColorPicker,
+        initialColor = currentSeedColor,
+        onDismiss = { showColorPicker = false },
+        onConfirm = { argb ->
+            themeState.updateKeyColor(argb)
+            showColorPicker = false
         }
-    }
+    )
 }

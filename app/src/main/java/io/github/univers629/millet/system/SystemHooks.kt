@@ -200,6 +200,11 @@ object SystemHooks {
         AutofillCredentialShield.buildS58AutofillEndHook(),
         AutofillCredentialShield.buildS59CredentialStartHook(),
         AutofillCredentialShield.buildS60CredentialEndHook(),
+        HardwareCodecGuard.buildS61NoteStartVideoHook(),
+        HardwareCodecGuard.buildS62NoteStopVideoHook(),
+        HardwareCodecGuard.buildS63NoteResetVideoHook(),
+        FrozenSensorController.buildS64NoteStartSensorHook(),
+        FrozenSensorController.buildS65NoteStopSensorHook(),
         FreezeGateHooks.buildS2GreezeLifecycleReadyHook(),
         FreezeGateHooks.buildWakeLockHook(),
         FreezeGateHooks.buildSystemProcessManagerKillHook()
@@ -275,9 +280,11 @@ object SystemHooks {
      */
     fun onHotReloading() {
         try { ModuleCleanupManager.unregisterUninstallReceiver() } catch (_: Throwable) {}
+        try { ForceFreezeBridge.onHotReloading() } catch (_: Throwable) {}
+        // 先收敛 Doze 退出并同步汇报给统计引擎，再由 FreezeStatsRecorder 落盘，防止 Doze 会话统计丢失
+        try { BroadcastAndDozeHooks.onHotReloading() } catch (_: Throwable) {}
         try { FreezeStatsRecorder.onHotReloading() } catch (_: Throwable) {}
         try { ActiveImeTracker.onHotReloading() } catch (_: Throwable) {}
-        try { BroadcastAndDozeHooks.onHotReloading() } catch (_: Throwable) {}
         try { SystemBinderService.onHotReloading() } catch (_: Throwable) {}
         try { ForegroundState.stop() } catch (_: Throwable) {}
         try { FreezeRejectionTracker.clear() } catch (_: Throwable) {}
@@ -292,7 +299,11 @@ object SystemHooks {
         try { BackgroundServiceWakeGate.onHotReloading() } catch (_: Throwable) {}
         try { OnDemandDownloadShield.onHotReloading() } catch (_: Throwable) {}
         try { AutofillCredentialShield.onHotReloading() } catch (_: Throwable) {}
+        try { HardwareCodecGuard.onHotReloading() } catch (_: Throwable) {}
+        // 先停止并等待 BackgroundMemoryExecutor 退出，再由 FrozenSensorController 同步恢复已暂停传感器，
+        // 避免在途工作线程在恢复后再次下发 allow=false 导致传感器跨热重载永久失活
         try { BackgroundMemoryExecutor.onHotReloading() } catch (_: Throwable) {}
+        try { FrozenSensorController.onHotReloading() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.ModernInvokerCache.clear() } catch (_: Throwable) {}
         try { io.github.univers629.millet.core.UidPackageCache.shutdown() } catch (_: Throwable) {}
         try { SystemState.onHotReloading() } catch (_: Throwable) {}

@@ -97,6 +97,8 @@ object AnrAndProcessHooks {
                 -1
             }
             OomRetentionController.onProcessRemoved(appUid, pid)
+            FrozenSensorController.onProcessRemoved(appUid)
+            HardwareCodecGuard.onProcessRemoved(appUid)
             if (pid > 0) {
                 PostFreezeCompactor.onProcessRemoved(pid)
             }

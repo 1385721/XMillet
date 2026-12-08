@@ -64,10 +64,13 @@ object ModuleCleanupManager {
         }
     }
 
+    @Volatile
+    private var hotReloading: Boolean = false
+
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun registerUninstallReceiver(context: Context) {
         synchronized(receiverLock) {
-            if (uninstallReceiver != null) return
+            if (hotReloading || uninstallReceiver != null) return
             val targetCtx = context.applicationContext ?: context
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
@@ -104,6 +107,7 @@ object ModuleCleanupManager {
 
     fun unregisterUninstallReceiver() {
         synchronized(receiverLock) {
+            hotReloading = true
             val receiver = uninstallReceiver ?: return
             val ctx = registeredContext
             uninstallReceiver = null

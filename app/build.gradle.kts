@@ -52,16 +52,15 @@ val generatedHookFingerprintAssetsDir = layout.buildDirectory.dir("generated/hoo
 android {
     namespace = "io.github.univers629.millet"
     compileSdk = 37
-    // miuix 0.9.5-rc04 的 AAR 元数据要求 minCompileSdk=37 + minCompileMinorSdk=2，AGP 9.4 起会校验次版本
+    // miuix 0.9.5-rc05 的 AAR 元数据要求 minCompileSdk=37 + minCompileMinorSdk=2，AGP 9.4 起会校验次版本
     compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "io.github.univers629.millet"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1469
-        versionName = "1.4.6"
-        buildConfigField("String", "HOOK_FINGERPRINT", "\"$hookFingerprint\"")
+        versionCode = 1512
+        versionName = "1.5.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -131,24 +130,6 @@ android {
         abortOnError = true
         checkReleaseBuilds = false
     }
-
-    sourceSets["main"].assets.directories.add(generatedHookFingerprintAssetsDir.get().asFile.absolutePath)
-}
-
-val writeHookFingerprintAsset = tasks.register("writeHookFingerprintAsset") {
-    val outDir = generatedHookFingerprintAssetsDir
-    val fingerprintValue = hookFingerprint
-    inputs.property("hookFingerprint", fingerprintValue)
-    outputs.dir(outDir)
-    doLast {
-        val dir = outDir.get().asFile
-        dir.mkdirs()
-        dir.resolve("hook_fingerprint.txt").writeText(fingerprintValue)
-    }
-}
-
-tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(writeHookFingerprintAsset)
 }
 
 kotlin {
@@ -174,14 +155,14 @@ dependencies {
     implementation("androidx.navigationevent:navigationevent:1.2.0")
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 
-    // Miuix KMP UI 组件库、可变符号图标、导航、设置项与毛玻璃特效 (0.9.5-rc04，配套 CMP 1.13.0)
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc04")
-    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc04")
+    // Miuix KMP UI 组件库、可变符号图标、导航、设置项与毛玻璃特效 (0.9.5-rc05，配套 CMP 1.13.0)
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc05")
 
     // 返回栈持久化（rememberNavBackStack 的 JSON 编解码）使用
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

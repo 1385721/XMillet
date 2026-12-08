@@ -114,4 +114,47 @@ class AppsViewModelTest {
         collector.cancel()
         repoScope.cancel()
     }
+
+    @Test
+    fun subpageViewModelsExposePopulatedInitialStateWithoutEmptyFrameFlash() = runTest(mainRule.dispatcher) {
+        val prefs = InMemorySharedPreferences()
+        val policyRepo = PolicyRepository(prefs, DirectWriter(prefs))
+        val repoScope = CoroutineScope(SupervisorJob() + mainRule.dispatcher)
+        val runtimeRepo = RuntimeAndAppsRepository(
+            policyRepository = policyRepo,
+            packageSource = FakePackageSource(),
+            environmentSource = FakeRuntimeSource(),
+            scope = repoScope,
+            computeDispatcher = mainRule.dispatcher,
+        )
+
+        // 预加载应用与策略，验证随后进入应用策略 / 策略模板 / 模板详情时的首帧初始状态
+        runtimeRepo.refreshRuntimeAndProcesses()
+        runtimeRepo.refreshInstalledPackages()
+        testScheduler.advanceUntilIdle()
+
+        // 新建 AppsViewModel 时，在协程调度前首帧 initialValue 必须直接包含列表与计数
+        val appsVm = AppsViewModel(policyRepo, runtimeRepo, computeDispatcher = mainRule.dispatcher)
+        assertEquals(2, appsVm.uiState.value.filteredApps.size)
+        assertEquals(1, appsVm.uiState.value.categoryCounts[AppCategoryFilter.CLOUD.ordinal])
+        assertTrue(appsVm.uiState.value.templateCount > 0)
+
+        // 新建 PolicyTemplatesViewModel 时，首帧即包含各模板实际使用计数
+        val templatesVm = PolicyTemplatesViewModel(policyRepo, runtimeRepo, computeDispatcher = mainRule.dispatcher)
+        assertEquals(appsVm.uiState.value.hubSummary.usageByTemplate, templatesVm.uiState.value.usageByTemplate)
+
+        // 给淘宝套用「永久免冻」等价策略，验证新建模板详情 ViewModel 首帧 users 已就绪
+        policyRepo.toggleAppPolicy("com.taobao.taobao", 10124, PolicyFlag.WHITE, true)
+        testScheduler.advanceUntilIdle()
+        val detailVm = PolicyTemplateDetailViewModel(
+            templateId = "builtin_unrestricted",
+            policyRepo = policyRepo,
+            runtimeRepo = runtimeRepo,
+            computeDispatcher = mainRule.dispatcher,
+        )
+        assertEquals(1, detailVm.uiState.value.users.size)
+        assertEquals("com.taobao.taobao", detailVm.uiState.value.users.first().packageName)
+
+        repoScope.cancel()
+    }
 }

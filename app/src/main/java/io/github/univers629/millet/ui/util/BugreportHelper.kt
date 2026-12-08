@@ -8,6 +8,7 @@ import io.github.univers629.millet.BuildConfig
 import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.RootHelper
 import io.github.univers629.millet.ipc.PowerKeeperBinderClient
+import io.github.univers629.millet.system.FreezeStatsRecorder
 import io.github.univers629.millet.ui.BackupRestoreHelper
 import java.io.BufferedOutputStream
 import java.io.File
@@ -17,13 +18,14 @@ import java.io.OutputStream
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
 /**
  * 诊断报告与配置备份文件生成工具。
  *
- * 将设备与系统属性、XMillet 运行状态快照、当前配置、`logcat`、`dmesg`、进程列表及 `dumpsys`
- * 快照统一打包为 `bugreport-yyyyMMdd-HHmmss.tar.gz`，
+ * 将设备与系统属性、XMillet 运行状态快照、当前配置、已落盘的墓碑统计（`stats.v1`）、
+ * `logcat`、`dmesg`、进程列表及 `dumpsys` 快照统一打包为 `bugreport-yyyyMMdd-HHmmss.tar.gz`，
  * 置于应用 `cacheDir` 下，供 `FileProvider` 分享或 SAF 导出。
  */
 object BugreportHelper {
@@ -35,6 +37,8 @@ object BugreportHelper {
     private const val BACKUP_SUFFIX = ".json"
     private const val TMP_DIR_NAME = "bugreport_tmp"
     private const val TAR_BLOCK_SIZE = 512
+    private const val LOGCAT_MAX_LINES = 15_000
+    private const val FALLBACK_CMD_TIMEOUT_SECONDS = 15L
 
     fun formatTimestamp(now: LocalDateTime = LocalDateTime.now()): String {
         return now.format(DateTimeFormatter.ofPattern(TIMESTAMP_PATTERN, Locale.ROOT))
@@ -165,25 +169,38 @@ object BugreportHelper {
         val dirPath = dir.absolutePath
         val script = """
             cat ${Logger.LOCAL_LOG_DIR}/freeze_stats.json > "$dirPath/freeze_stats.json" 2>/dev/null || rm -f "$dirPath/freeze_stats.json"
-            logcat -b all -v uid -d > "$dirPath/logcat.txt" 2>&1
-            dmesg -r > "$dirPath/dmesg.txt" 2>&1
+            cat "${FreezeStatsRecorder.STATS_FILE_PATH}" > "$dirPath/stats.v1" 2>/dev/null || rm -f "$dirPath/stats.v1"
+            getprop > "$dirPath/props.txt" 2>&1
             toybox ps -T -A -w -o PID,TID,UID,COMM,CMDLINE,CMD,LABEL,STAT,WCHAN > "$dirPath/process.txt" 2>&1
             dumpsys greezemanager > "$dirPath/dumpsys_greezemanager.txt" 2>&1
             dumpsys deviceidle > "$dirPath/dumpsys_deviceidle.txt" 2>&1
-            getprop > "$dirPath/props.txt" 2>&1
+            dmesg -r > "$dirPath/dmesg.txt" 2>&1
+            logcat -b all -v uid -t $LOGCAT_MAX_LINES -d > "$dirPath/logcat.txt" 2>&1
             chmod 0644 "$dirPath"/* 2>/dev/null || true
         """.trimIndent()
-        RootHelper.execSu(script)
+        try {
+            RootHelper.execSu(script)
+        } finally {
+            // 若上方脚本中途超时被终止，确保已落盘的 root 文件仍补齐可读权限，不被打包阶段静默过滤。
+            val hasUnreadable = dir.listFiles()?.any { it.isFile && !it.canRead() } == true
+            if (hasUnreadable) {
+                try {
+                    RootHelper.execSu("chmod 0644 \"$dirPath\"/* 2>/dev/null || true")
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private fun collectFallbackDiagnostics(dir: File) {
-        runCommandToFile(listOf("logcat", "-d", "-v", "threadtime"), File(dir, "logcat.txt"))
+        runCommandToFile(listOf("logcat", "-d", "-v", "threadtime", "-t", LOGCAT_MAX_LINES.toString()), File(dir, "logcat.txt"))
         runCommandToFile(listOf("getprop"), File(dir, "props.txt"))
     }
 
     private fun runCommandToFile(command: List<String>, outFile: File) {
+        var process: Process? = null
         try {
-            val process = ProcessBuilder(command)
+            process = ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .start()
             process.inputStream.use { input ->
@@ -191,8 +208,12 @@ object BugreportHelper {
                     input.copyTo(output)
                 }
             }
-            process.waitFor()
-        } catch (_: Throwable) {}
+            if (!process.waitFor(FALLBACK_CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+            }
+        } catch (_: Throwable) {
+            process?.destroyForcibly()
+        }
     }
 
     internal fun writeTarGz(files: List<File>, outputFile: File) {

@@ -264,4 +264,16 @@ object HookDecisions {
         if (packageName != "com.miui.powerkeeper" || !isFirstPackage) return false
         return processName.isNullOrBlank() || processName == "com.miui.powerkeeper"
     }
+
+    /**
+     * 判断进程名是否属于模块实际挂载 Hook 的核心目标进程（`system_server` 与 `com.miui.powerkeeper` 主进程）。
+     *
+     * 同一作用域下的短命辅助子进程（如 `com.miui.powerkeeper:ui`）不承载任何业务 Hook，
+     * 诊断与热重载判定应忽略这类辅助子进程。
+     */
+    fun isCoreTargetProcess(processName: String?): Boolean =
+        processName == "system" ||
+            processName == "android" ||
+            processName == "system_server" ||
+            processName == "com.miui.powerkeeper"
 }

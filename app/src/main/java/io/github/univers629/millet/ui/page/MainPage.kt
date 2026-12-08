@@ -120,7 +120,9 @@ import io.github.univers629.millet.ui.navigation.settingsPaneRoutes
 import io.github.univers629.millet.ui.util.DualPaneDividerWidth
 import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.ui.util.LocalPopupMenuBackdrop
-import io.github.univers629.millet.ui.util.LocalRailTopObstruction
+import io.github.univers629.millet.ui.util.LocalBarCollapsedRailObstruction
+import io.github.univers629.millet.ui.util.LocalBarExtraTopInset
+import io.github.univers629.millet.ui.util.LocalRailTitleAlpha
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.util.SettingsDualPaneMinWidth
@@ -291,17 +293,27 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             .then(if (railBackdrop != null) Modifier.layerBackdrop(railBackdrop) else Modifier),
     ) {
     // 收起态胶囊会压住顶栏内容：把「遮挡高度」下发给 GlassBars 的顶栏，
-    // 标题/按钮整体下移、顶栏自身撑高，模糊色带下边缘随之下移（对齐 Mishka）。
-    // 同样用 remember 固定 lambda：CompositionLocalProvider 用引用相等比较值，
+    // 参照 Mishka：主 tab 顶栏不下移，只把标题按进度淡出；分栏详情页再整体下移一行。
+    // 用 remember 固定 lambda：CompositionLocalProvider 用引用相等比较值，
     // 每次重组新建 lambda 会让整个页面子树（4 个页面的顶栏）全部无效重组。
-    val railTopObstruction: () -> Dp = remember(showRail, glassRail, glassRailState) {
+    val railTitleAlpha: () -> Float = remember(showRail, glassRail, glassRailState) {
+        if (showRail && glassRail) {
+            { glassRailState.progress }
+        } else {
+            { 1f }
+        }
+    }
+    val railObstruction: () -> Dp = remember(showRail, glassRail, glassRailState) {
         if (showRail && glassRail) {
             { 56.dp * (1f - glassRailState.progress) }
         } else {
             { 0.dp }
         }
     }
-    CompositionLocalProvider(LocalRailTopObstruction provides railTopObstruction) {
+    CompositionLocalProvider(
+        LocalRailTitleAlpha provides railTitleAlpha,
+        LocalBarCollapsedRailObstruction provides railObstruction,
+    ) {
     HorizontalPager(
         state = mainPagerState.pagerState,
         modifier = Modifier
@@ -370,6 +382,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             }
 
             BottomBarDestination.Settings -> if (isDualPane) {
+                val railObstructionNow = LocalBarCollapsedRailObstruction.current
                 Row(modifier = Modifier.fillMaxSize()) {
                     Box(
                         modifier = Modifier
@@ -410,6 +423,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 )
                             }
                         } else {
+                            CompositionLocalProvider(LocalBarExtraTopInset provides railObstructionNow) {
                             NavDisplay(
                                 backStack = settingsDetailStack,
                                 onBack = { popSettingsDetail() },
@@ -449,6 +463,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 entry<Route.AboutLicenses> {
                                     AboutLicensesScreenMiuix(onBack = popSettingsDetail)
                                 }
+                            }
                             }
                         }
                     }

@@ -49,16 +49,24 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 val LocalBarBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /**
- * 折叠态玻璃侧栏（顶部胶囊）对顶栏内容的遮挡高度，由 [MainPage] 下发：
- * 展开时 0dp、收起时等于胶囊高度，随 morph 进度线性变化。
+ * 折叠态侧栏对顶栏标题的遮挡程度，由 [MainPage] 下发：0f = 收起态胶囊盖住标题区，
+ * 1f = 完全展开、标题可读。
  *
- * 只在 layout 阶段读取，因此不触发重组；顶栏据此把标题/按钮整体下移，
- * 同时把自身高度加上同样的量，使模糊色带的下边缘一起下移（对齐 Mishka 的
- * `LocalCollapsedRailTopObstruction`）。
+ * miuix example 对该场景不下移顶栏内容，只把标题按该值淡出；Mishka 则整体下移 56dp。
  */
-val LocalRailTopObstruction = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+val LocalRailTitleAlpha = staticCompositionLocalOf<() -> Float> { { 1f } }
 
-/** 顶栏内容按侧栏遮挡量整体下移（同时撑高自身，带动模糊色带下移）。 */
+/**
+ * 收起态玻璃侧栏（顶部胶囊）对顶栏内容的遮挡高度，由 [MainPage] 下发。
+ *
+ * 只有分栏详情页这类容器消费它：主 tab 的顶栏不下移，仅标题淡出；
+ * 分栏详情页整体下移一行躲开胶囊（对齐 Mishka）。
+ */
+val LocalBarCollapsedRailObstruction = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+
+/** 顶栏内容按该高度整体下移，同时撑高自身，使模糊色带下边缘一起下移。 */
+val LocalBarExtraTopInset = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+
 private fun Modifier.railTopObstructionInset(obstruction: () -> Dp): Modifier = layout { measurable, constraints ->
     val extraPx = obstruction().roundToPx().coerceAtLeast(0)
     val placeable = measurable.measure(constraints)
@@ -109,6 +117,8 @@ fun MilletTopAppBar(
     contentScrolledSignal: () -> Boolean,
 ) {
     val backdrop = LocalBarBackdrop.current
+    // 侧栏标题淡出比例（0f = 收起态胶囊盖住标题）。必须在组合期读取，不能放进 lambda。
+    val railTitleAlpha = LocalRailTitleAlpha.current
     val progressive = LocalEnableProgressiveBlur.current && backdrop != null && isRuntimeShaderSupported()
     val blurEnabled = LocalEnableBlur.current
     val band: Brush = when {
@@ -145,7 +155,7 @@ fun MilletTopAppBar(
             title = title,
             isContentScrolled = floating,
             modifier = modifier,
-            contentModifier = Modifier.railTopObstructionInset(LocalRailTopObstruction.current),
+            contentModifier = Modifier.railTopObstructionInset(LocalBarExtraTopInset.current),
             expandable = expandable,
             progressiveBlur = progressive,
             backdrop = backdrop?.takeIf { progressive },
@@ -159,6 +169,7 @@ fun MilletTopAppBar(
             // 非渐进模糊档位（关闭 / 高斯）关闭顶栏按钮的玻璃层、描边与阴影，
             // 避免下拉回弹触发库内 overscrollOffset < -1f 时绘制圆形按钮底座。
             alpha = if (progressive) 1f else 0f,
+            titleAlpha = railTitleAlpha,
             stroke = if (progressive) GlassTopAppBarDefaults.buttonStroke() else null,
             buttonShadow = if (progressive) GlassShadows.Regular else null,
             defaultWindowInsetsPadding = defaultWindowInsetsPadding,

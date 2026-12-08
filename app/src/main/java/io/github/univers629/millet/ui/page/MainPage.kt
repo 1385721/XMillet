@@ -423,47 +423,51 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 )
                             }
                         } else {
-                            CompositionLocalProvider(LocalBarExtraTopInset provides railObstructionNow) {
-                            NavDisplay(
-                                backStack = settingsDetailStack,
-                                onBack = { popSettingsDetail() },
-                                modifier = Modifier.fillMaxSize(),
+                            CompositionLocalProvider(
+                                LocalBarExtraTopInset provides railObstructionNow,
+                                // Mishka 的设置子页不隐藏标题：收起侧栏后标题保持可见，只让页面整体下移。
+                                LocalRailTitleAlpha provides { 1f },
                             ) {
-                                entry<Route.Appearance> {
-                                    ThemeSettingsScreenMiuix(
-                                        themeState = themeState,
-                                        onBack = popSettingsDetail,
-                                        isActivated = isActivated,
-                                    )
+                                NavDisplay(
+                                    backStack = settingsDetailStack,
+                                    onBack = { popSettingsDetail() },
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    entry<Route.Appearance> {
+                                        ThemeSettingsScreenMiuix(
+                                            themeState = themeState,
+                                            onBack = popSettingsDetail,
+                                            isActivated = isActivated,
+                                        )
+                                    }
+                                    entry<Route.Oobe> {
+                                        OobeScreenMiuix(
+                                            isPreview = true,
+                                            onBack = popSettingsDetail,
+                                            onComplete = {
+                                                mainPagerState.animateToPage(0)
+                                                popSettingsDetail()
+                                            },
+                                        )
+                                    }
+                                    entry<Route.About> {
+                                        AboutScreenMiuix(
+                                            onBack = popSettingsDetail,
+                                            onOpenKnowledge = { pushSettingsDetail(Route.AboutKnowledge) },
+                                            onOpenRepo = { pushSettingsDetail(Route.AboutRepo) },
+                                            onOpenLicenses = { pushSettingsDetail(Route.AboutLicenses) },
+                                        )
+                                    }
+                                    entry<Route.AboutKnowledge> {
+                                        AboutKnowledgeScreenMiuix(onBack = popSettingsDetail)
+                                    }
+                                    entry<Route.AboutRepo> {
+                                        AboutRepoScreenMiuix(onBack = popSettingsDetail)
+                                    }
+                                    entry<Route.AboutLicenses> {
+                                        AboutLicensesScreenMiuix(onBack = popSettingsDetail)
+                                    }
                                 }
-                                entry<Route.Oobe> {
-                                    OobeScreenMiuix(
-                                        isPreview = true,
-                                        onBack = popSettingsDetail,
-                                        onComplete = {
-                                            mainPagerState.animateToPage(0)
-                                            popSettingsDetail()
-                                        },
-                                    )
-                                }
-                                entry<Route.About> {
-                                    AboutScreenMiuix(
-                                        onBack = popSettingsDetail,
-                                        onOpenKnowledge = { pushSettingsDetail(Route.AboutKnowledge) },
-                                        onOpenRepo = { pushSettingsDetail(Route.AboutRepo) },
-                                        onOpenLicenses = { pushSettingsDetail(Route.AboutLicenses) },
-                                    )
-                                }
-                                entry<Route.AboutKnowledge> {
-                                    AboutKnowledgeScreenMiuix(onBack = popSettingsDetail)
-                                }
-                                entry<Route.AboutRepo> {
-                                    AboutRepoScreenMiuix(onBack = popSettingsDetail)
-                                }
-                                entry<Route.AboutLicenses> {
-                                    AboutLicensesScreenMiuix(onBack = popSettingsDetail)
-                                }
-                            }
                             }
                         }
                     }

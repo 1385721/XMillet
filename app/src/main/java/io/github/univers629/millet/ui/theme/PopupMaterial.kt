@@ -4,7 +4,7 @@ import androidx.compose.runtime.compositionLocalOf
 
 /**
  * 弹出菜单（顶栏「更多」菜单、设置项下拉、筛选下拉）的材质档位，
- * 对应「外观个性化 → 弹出菜单」的两个选项。
+ * 对应「主题设置 → 弹出菜单」的两个选项。
  *
  * 全应用通过 [LocalPopupMaterial] 决定菜单走 Miuix 玻璃菜单（[top.yukonga.miuix.kmp.glass.GlassTransformPopup]）
  * 还是经典纯色面板（与「背景模糊」开关相互独立）。

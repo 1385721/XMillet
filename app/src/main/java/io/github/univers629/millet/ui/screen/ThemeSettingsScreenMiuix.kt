@@ -174,7 +174,7 @@ fun ThemeSettingsScreenMiuix(
             BlurredBar(backdrop, blurActive) {
                 MilletTopAppBar(
                     color = barColor,
-                    title = "外观个性化",
+                    title = "主题设置",
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
                     navigationIcon = {
@@ -231,7 +231,7 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "悬浮底栏",
-                            summary = if (wideRailActive) "宽屏下由侧栏取代底栏，此项不生效" else "关闭或选择不同样式的悬浮底栏",
+                            summary = if (wideRailActive) "宽屏下由侧栏取代底栏，此项不生效" else "关闭或选择不同样式的底栏",
                             items = listOf("关闭", "Miuix 样式", "iOS 样式"),
                             selectedIndex = themeState.floatingBottomBarStyle,
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
@@ -250,7 +250,7 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "横屏适配",
-                            summary = "宽度 ≥ 600dp 时用侧边栏导航，子页面按层级分栏显示",
+                            summary = "使用侧边栏导航，子页面按层级分栏显示",
                             checked = themeState.enableWideScreenRail,
                             onCheckedChange = { themeState.setWideScreenRail(it) }
 )
@@ -267,7 +267,7 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "背景模糊",
-                            summary = "统一控制顶栏、底栏、弹窗与卡片玻璃",
+                            summary = "统一控制组件模糊效果",
                             items = listOf("关闭", "高斯模糊", "渐进式模糊"),
                             selectedIndex = themeState.blurMode.preferenceIndex,
                             onSelectedIndexChange = { idx ->
@@ -320,8 +320,8 @@ fun ThemeSettingsScreenMiuix(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "启用取色定制",
-                            summary = "开启后可自定义取色",
+                            title = "启用 Monet 取色引擎",
+                            summary = "开启后可使用动态或自定义取色",
                             checked = themeState.colorCustomizationEnabled,
                             onCheckedChange = { themeState.updateColorCustomization(it) }
                         )

@@ -96,8 +96,12 @@ fun MilletTopAppBar(
         // 否则该页没有内容遮挡顶栏时的模糊。
         bandless && !progressive -> SolidColor(Color.Transparent)
         bandless -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
-        // 背景模糊关闭时顶栏保持纯白，不画渐变也不做任何模糊。
-        !blurEnabled -> SolidColor(MiuixTheme.colorScheme.surface)
+        // 背景模糊关闭时不做任何模糊，但保留调用方传入的底色：
+        // 关于页用 color 的 alpha 做「滚过头部才上色」，若在这里强制 surface，
+        // 关闭模糊后顶栏只要被内容压住就会露出实底，彩色页面会被切掉一截。
+        !blurEnabled -> SolidColor(
+            if (color.isSpecified) color else MiuixTheme.colorScheme.surface,
+        )
         progressive -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
         color == Color.Transparent -> SolidColor(Color.Transparent)
         color.isSpecified -> GlassTopAppBarDefaults.bandBrush(color)

@@ -1,6 +1,5 @@
 package io.github.univers629.millet.ui.component
 
-import android.graphics.Color as AndroidColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -39,8 +38,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +47,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import io.github.univers629.millet.ui.theme.keyColorOptions
@@ -71,17 +72,21 @@ import top.yukonga.miuix.kmp.basic.ColorPalette
 import top.yukonga.miuix.kmp.basic.HsvHueSlider
 import top.yukonga.miuix.kmp.basic.HsvSaturationSlider
 import top.yukonga.miuix.kmp.basic.HsvValueSlider
+import top.yukonga.miuix.kmp.basic.HsvAlphaSlider
+
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRowDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import io.github.univers629.millet.ui.theme.LocalEnableBlur
 
 /**
  * 三页共用的内容高度：以「色板」页为基准 —— 180dp 画布 + 12dp 间距 + 26dp 透明度条 = 218dp，
@@ -113,9 +118,10 @@ fun MiuixColorPickerSheet(
     // 调用方传纯黑（Transparent / 0xFF000000）时视为「未设置」，用当前主题强调色兜底，
     // 避免明度条停在 0、怎么调色相都是黑。
     val themeAccent = MiuixTheme.colorScheme.primary
-    val resolvedColor = when (initialColor.toArgb() and 0xFFFFFF) {
-        0 -> themeAccent
-        else -> initialColor.copy(alpha = 1f)
+    val resolvedColor = when {
+        (initialColor.toArgb() and 0xFFFFFF) == 0 -> themeAccent
+        initialColor.alpha == 0f -> initialColor.copy(alpha = 1f)
+        else -> initialColor
     }
     LazySheetMount(show = show) { onDismissFinished ->
         MiuixColorPickerSheetMounted(
@@ -138,15 +144,16 @@ private fun MiuixColorPickerSheetMounted(
 ) {
     var page by remember { mutableIntStateOf(0) }
 
-    // 内部 HSV 状态是真值源。不能每次从 selectedColor 反推：
-    // 低饱和色下改色相会被 ARGB→HSV 的往返塌回原位，滑条就会像拖不动。
+    // 调色盘页的 HSV/alpha 由内部状态做真值源，避免 ARGB→HSV 往返把拖动结果塌回原位；
+    // 色板页则完全交给 ColorPalette 自己维护。
     val initialHsv = remember(initialColor) {
-        FloatArray(3).also { AndroidColor.colorToHSV(initialColor.toArgb(), it) }
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initialColor.toArgb(), it) }
     }
     var hue by remember { mutableFloatStateOf(initialHsv[0]) }
     var saturation by remember { mutableFloatStateOf(initialHsv[1]) }
     var value by remember { mutableFloatStateOf(initialHsv[2]) }
-    var selectedColor by remember { mutableStateOf(initialColor.copy(alpha = 1f)) }
+    var alpha by remember { mutableFloatStateOf(initialColor.alpha) }
+    var selectedColor by remember { mutableStateOf(initialColor) }
     val hexState = rememberTextFieldState(initialText = selectedColor.toHexDigits())
     var lastSyncedHex by remember { mutableStateOf(selectedColor.toHexDigits()) }
     val scrollState = rememberScrollState()
@@ -161,13 +168,13 @@ private fun MiuixColorPickerSheetMounted(
     }
 
     fun applyColor(color: Color) {
-        val opaque = color.copy(alpha = 1f)
-        val hsv = FloatArray(3).also { AndroidColor.colorToHSV(opaque.toArgb(), it) }
+        val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(color.toArgb(), it) }
         hue = hsv[0]
         saturation = hsv[1]
         value = hsv[2]
-        selectedColor = opaque
-        syncHex(opaque)
+        alpha = color.alpha
+        selectedColor = color
+        syncHex(color)
     }
 
     fun applyHsv(
@@ -178,8 +185,14 @@ private fun MiuixColorPickerSheetMounted(
         hue = newHue
         saturation = newSaturation
         value = newValue
-        // 注意：Color.hsv 的饱和度与明度都是 0..1，hue 才是 0..360。
-        selectedColor = Color.hsv(newHue, newSaturation, newValue, 1f)
+        // Color.hsv 的饱和度与明度都是 0..1，hue 才是 0..360。
+        selectedColor = Color.hsv(newHue, newSaturation, newValue, alpha)
+        syncHex(selectedColor)
+    }
+
+    fun applyAlpha(newAlpha: Float) {
+        alpha = newAlpha
+        selectedColor = selectedColor.copy(alpha = newAlpha)
         syncHex(selectedColor)
     }
 
@@ -200,7 +213,7 @@ private fun MiuixColorPickerSheetMounted(
                 val sanitized = text
                     .removePrefix("#")
                     .filter { it.isDigit() || it.uppercaseChar() in 'A'..'F' }
-                    .take(6)
+                    .take(8)
                     .uppercase()
                 if (sanitized != text) {
                     lastSyncedHex = sanitized
@@ -208,9 +221,14 @@ private fun MiuixColorPickerSheetMounted(
                 } else {
                     lastSyncedHex = sanitized
                 }
-                if (sanitized.length == 6) {
-                    sanitized.toLongOrNull(16)?.let { rgb ->
-                        val argb = 0xFF000000.toInt() or rgb.toInt()
+                if (sanitized.length == 6 || sanitized.length == 8) {
+                    sanitized.toLongOrNull(16)?.let { parsed ->
+                        // 6 位视为不透明 RRGGBB，8 位按 AARRGGBB 解释。
+                        val argb = if (sanitized.length == 6) {
+                            0xFF000000.toInt() or parsed.toInt()
+                        } else {
+                            parsed.toInt()
+                        }
                         applyColor(Color(argb))
                     }
                 }
@@ -241,6 +259,7 @@ private fun MiuixColorPickerSheetMounted(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(14.dp))
+                            .checkerboard()
                             .background(selectedColor)
                             .border(
                                 width = 1.dp,
@@ -263,29 +282,29 @@ private fun MiuixColorPickerSheetMounted(
                     )
                 }
 
-                if (backdrop != null) {
-                    GlassSegmentedTabRow(
-                        tabs = listOf("预选", "色板", "调色盘"),
-                        selectedIndex = page,
-                        onSelect = { page = it },
-                        backdrop = backdrop,
-                        surfaceAlpha = 1f,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(top = 10.dp, bottom = 8.dp),
-                    )
-                } else {
-                    TabRow(
-                        tabs = listOf("预选", "色板", "调色盘"),
-                        selectedTabIndex = page,
-                        onTabSelected = { page = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(top = 10.dp, bottom = 8.dp),
-                    )
-                }
+                // 统一用分段式切换：模糊开启时是玻璃轨道，关闭时退化为实心轨道，
+                // 两者的指示器滑行动画完全一致（墓碑统计页同款）。
+                val fallbackTabBackdrop = rememberLayerBackdrop()
+                val glassTrack = LocalEnableBlur.current
+                GlassSegmentedTabRow(
+                    tabs = listOf("预选", "色板", "调色盘"),
+                    selectedIndex = page,
+                    onSelect = { page = it },
+                    backdrop = backdrop ?: fallbackTabBackdrop,
+                    // 模糊开：和墓碑统计页一样启用玻璃材质轨道；模糊关：实心轨道 + 白色指示器。
+                    surfaceAlpha = if (glassTrack) 1f else 0f,
+                    // 模糊关时不能再用 surfaceVariant（与面板容器同色，轨道会「消失」），
+                    // 用 onSurface 半透明叠加，在任何底色上都能显出一条轨道带。
+                    trackColor = if (glassTrack) {
+                        GlassSegmentedTabRowDefaults.restingTrackColor()
+                    } else {
+                        MiuixTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(top = 10.dp, bottom = 8.dp),
+                )
             }
         },
         onDismissRequest = onDismiss,
@@ -323,10 +342,11 @@ private fun MiuixColorPickerSheetMounted(
                             .height(ContentHeight),
                         contentAlignment = Alignment.Center,
                     ) {
+                        // ColorPalette 自带一条透明度条（内部 HsvAlphaSliderImpl），不用再加。
                         ColorPalette(
                             color = selectedColor,
                             onColorChanged = ::applyColor,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
                             showPreview = false,
                         )
                     }
@@ -335,6 +355,7 @@ private fun MiuixColorPickerSheetMounted(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(ContentHeight),
+                        // 四条滑条平分这页高度，间距均匀，不再挤在中间。
                         verticalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         HsvHueSlider(
@@ -352,6 +373,13 @@ private fun MiuixColorPickerSheetMounted(
                             currentSaturation = saturation,
                             currentValue = value,
                             onValueChanged = { applyHsv(newValue = it) },
+                        )
+                        HsvAlphaSlider(
+                            currentHue = hue,
+                            currentSaturation = saturation,
+                            currentValue = value,
+                            currentAlpha = alpha,
+                            onAlphaChanged = ::applyAlpha,
                         )
                     }
                 }
@@ -375,7 +403,7 @@ private fun MiuixColorPickerSheetMounted(
                 TextButton(
                     text = "应用",
                     onClick = {
-                        onConfirm(selectedColor.toArgb() or 0xFF000000.toInt())
+                        onConfirm(selectedColor.toArgb())
                         dismissState?.invoke()
                     },
                     modifier = Modifier.weight(1f),
@@ -506,4 +534,28 @@ private fun PresetSwatch(
     }
 }
 
-private fun Color.toHexDigits(): String = "%06X".format(toArgb() and 0xFFFFFF)
+// 半透明色块的棋盘格底：让 44dp 预览小方块能看出透明度。
+private fun Modifier.checkerboard(cell: Dp = 6.dp): Modifier = drawBehind {
+    val cellPx = cell.toPx()
+    if (cellPx <= 0f) return@drawBehind
+    var y = 0f
+    var row = 0
+    while (y < size.height) {
+        var x = 0f
+        var col = 0
+        while (x < size.width) {
+            val tone = if ((row + col) % 2 == 0) Color(0xFFE6E6E6) else Color(0xFFB8B8B8)
+            drawRect(
+                color = tone,
+                topLeft = Offset(x, y),
+                size = Size(minOf(cellPx, size.width - x), minOf(cellPx, size.height - y)),
+            )
+            x += cellPx
+            col++
+        }
+        y += cellPx
+        row++
+    }
+}
+
+private fun Color.toHexDigits(): String = "%08X".format(toArgb())

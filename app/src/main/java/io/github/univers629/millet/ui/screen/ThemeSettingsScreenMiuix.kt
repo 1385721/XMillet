@@ -36,6 +36,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -103,6 +106,7 @@ fun ThemeSettingsScreenMiuix(
 ) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
+    val scope = rememberCoroutineScope()
     val pageListState = rememberLazyListState()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
@@ -279,8 +283,14 @@ fun ThemeSettingsScreenMiuix(
                             summary = "玻璃面板或经典纯色面板",
                             items = listOf("玻璃", "经典"),
                             selectedIndex = themeState.popupMaterial.preferenceIndex,
+                            // 切换材质会让 MilletDropdownPreference 改走另一条实现分支，展开中的菜单会被销毁重建，
+                            // 重建帧以默认位置绘制菜单。先记住选择，等菜单收起后再落库，菜单不会被替换。
                             onSelectedIndexChange = { idx ->
-                                themeState.updatePopupMaterial(PopupMaterial.fromPreferenceIndex(idx))
+                                val pending = PopupMaterial.fromPreferenceIndex(idx)
+                                scope.launch {
+                                    delay(420)
+                                    themeState.updatePopupMaterial(pending)
+                                }
                             },
                         )
                     }

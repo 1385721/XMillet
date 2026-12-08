@@ -181,9 +181,9 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // 玻璃侧栏是覆盖层：折叠后变成顶部居中胶囊、页面恢复满宽；
     // 页面让位在布局阶段读取 progress 计算，避免逐帧重组造成切换卡顿。
     val showRail = themeState.enableWideScreenRail && maxWidth >= 600.dp
-    // 玻璃侧栏需要可采样的页面层做折射：只有「渐进式模糊」档位提供得了；
-    // 关闭/高斯档位没有可采样的 layerBackdrop，玻璃面板会退化成一块死白，
-    // 所以这两档退回 basic 侧栏（与底栏 liquidGlass = 浮动玻璃 && 模糊开 的判据一致）。
+    // 侧栏材质按模糊挡位分流（对齐库的能力边界）：
+    // 只有「渐进式模糊」能提供可采样的页面层，玻璃侧栏才成立；
+    // 「高斯」「关闭」两档走 basic 侧栏（实心列，占布局空间，不悬浮在内容上）。
     val glassRail = themeState.floatingBottomBarStyle != 0 && themeState.blurMode == BlurMode.Progressive
     val glassRailState = rememberGlassNavigationRailState(initialExpanded = true)
     var basicRailExpanded by remember { mutableStateOf(true) }
@@ -249,7 +249,9 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val targetInsetDp = when {
                 glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
                 basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
-                else -> 0.dp
+                // 收起态仍需让位：basic 侧栏收起后仍占一列（与悬浮底栏收起一致），
+                // 页面左侧必须让出该列宽度，否则内容会落到侧栏下方并被遮挡。
+                else -> NavigationRailDefaults.MinWidth
             }
             val progress = if (glassRail && targetInsetDp > 0.dp) glassRailState.progress else if (targetInsetDp > 0.dp) 1f else 0f
             val inset = with(railDensity) { (targetInsetDp * progress).roundToPx() }
@@ -268,7 +270,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             .fillMaxSize()
             .background(MiuixTheme.colorScheme.surface)
             .then(if (railBackdrop != null) Modifier.layerBackdrop(railBackdrop) else Modifier),
-    )
+    ) {
     // 收起态胶囊会压住顶栏内容：把「遮挡高度」下发给 GlassBars 的顶栏，
     // 标题/按钮整体下移、顶栏自身撑高，模糊色带下边缘随之下移（对齐 Mishka）。
     val railTopObstruction: () -> Dp = if (showRail && glassRail) {
@@ -280,7 +282,6 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     HorizontalPager(
         state = mainPagerState.pagerState,
         modifier = Modifier
-            .then(railInsetModifier)
             .fillMaxSize()
             .then(
                 if (!showRail && bottomBarBackdrop != null) Modifier.layerBackdrop(bottomBarBackdrop)
@@ -294,6 +295,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             snapAnimationSpec = PagerNavigationSpringSpec,
         ),
     ) { page ->
+        Box(Modifier.fillMaxSize().then(railInsetModifier)) {
         when (destinations.getOrNull(page)) {
             BottomBarDestination.Home -> HomeRoute(
                 bottomInnerPadding = navInnerPadding,
@@ -433,9 +435,11 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
 
             null -> Unit
         }
+        }
     }
     }
 
+    }
     if (showRail) {
         if (glassRail) {
             MiuixGlassNavigationRail(
@@ -453,6 +457,10 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight(),
+                // 关闭模糊：实心列，不透传。
+                containerColor = MiuixTheme.colorScheme.surface,
+                // 高斯模糊：整列套 textureBlur，页面内容被模糊后透出。
+                blurBackdrop = if (themeState.blurMode == BlurMode.Gaussian) railBackdrop else null,
             )
         }
     } else {

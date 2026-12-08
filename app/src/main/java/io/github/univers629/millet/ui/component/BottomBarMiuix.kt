@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.util.milletMiuixBlurEffect
 import io.github.univers629.millet.ui.theme.LocalEnableFloatingBottomBarBlur
 import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
 import kotlinx.coroutines.CoroutineScope
@@ -373,14 +374,38 @@ fun MiuixBasicNavigationRail(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    // 模糊关闭时的侧栏底色：略带透明，让切换 tab 时从侧栏下方滑过的内容透出来
+    // （玻璃组件在 backdrop == null 时会退回不透明 surfaceContainer，透不出来）。
+    containerColor: Color = Color.Unspecified,
+    // 高斯模糊：整列套 textureBlur，页面内容被模糊后透出；
+    // 为 null 时不绘制（关闭模糊，或渐进式改走玻璃侧栏）。
+    blurBackdrop: LayerBackdrop? = null,
 ) {
     if (destinations.isEmpty()) return
     // Rail selection follows the pager's real settled page so an interrupted navigation cannot freeze it.
     val safeSelectedIndex = mainState.selectedPage.coerceIn(0, destinations.size - 1)
     // 实底侧栏：占一列、自带分隔线，展开/收起由外部状态驱动
     NavigationRail(
-        modifier = modifier,
+        modifier = if (blurBackdrop != null) {
+            modifier.then(
+                Modifier.milletMiuixBlurEffect(
+                    backdrop = blurBackdrop,
+                    enabled = true,
+                    blurRadius = 25f,
+                    shape = RectangleShape,
+                )
+            )
+        } else {
+            modifier
+        },
         expanded = expanded,
+        color = if (blurBackdrop != null) {
+            Color.Transparent
+        } else if (containerColor == Color.Unspecified) {
+            colorScheme.surfaceContainer.copy(alpha = 0.88f)
+        } else {
+            containerColor
+        },
         header = {
             IconButton(onClick = { onExpandedChange(!expanded) }) {
                 Icon(

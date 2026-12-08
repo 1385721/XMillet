@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -45,6 +47,25 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 由 [BlurredBar] 下发给顶栏的背景采样源；为 null 时顶栏退回纯色渐变带。 */
 val LocalBarBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/**
+ * 折叠态玻璃侧栏（顶部胶囊）对顶栏内容的遮挡高度，由 [MainPage] 下发：
+ * 展开时 0dp、收起时等于胶囊高度，随 morph 进度线性变化。
+ *
+ * 只在 layout 阶段读取，因此不触发重组；顶栏据此把标题/按钮整体下移，
+ * 同时把自身高度加上同样的量，使模糊色带的下边缘一起下移（对齐 Mishka 的
+ * `LocalCollapsedRailTopObstruction`）。
+ */
+val LocalRailTopObstruction = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+
+/** 顶栏内容按侧栏遮挡量整体下移（同时撑高自身，带动模糊色带下移）。 */
+private fun Modifier.railTopObstructionInset(obstruction: () -> Dp): Modifier = layout { measurable, constraints ->
+    val extraPx = obstruction().roundToPx().coerceAtLeast(0)
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height + extraPx) {
+        placeable.placeRelative(0, extraPx)
+    }
+}
 
 /**
  * Miuix Glass 顶栏（HyperOS 4 液态玻璃）。参数与旧 TopAppBar 保持一致，各页面直接平替：
@@ -124,6 +145,7 @@ fun MilletTopAppBar(
             title = title,
             isContentScrolled = floating,
             modifier = modifier,
+            contentModifier = Modifier.railTopObstructionInset(LocalRailTopObstruction.current),
             expandable = expandable,
             progressiveBlur = progressive,
             backdrop = backdrop?.takeIf { progressive },

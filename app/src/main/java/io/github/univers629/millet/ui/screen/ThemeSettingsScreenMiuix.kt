@@ -62,6 +62,9 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -77,6 +80,7 @@ import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Show
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
 import top.yukonga.miuix.kmp.icon.symbol.SlowMotion
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.ThemeCategories
@@ -223,6 +227,23 @@ fun ThemeSettingsScreenMiuix(
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
                         )
 
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "横屏适配",
+                            summary = "宽度 ≥ 600dp 时用侧边栏导航，子页面按层级分栏显示",
+                            checked = themeState.enableWideScreenRail,
+                            onCheckedChange = { themeState.setWideScreenRail(it) }
+)
+
                         MilletDropdownPreference(
                             startAction = {
                                 Icon(
@@ -261,74 +282,6 @@ fun ThemeSettingsScreenMiuix(
                             onSelectedIndexChange = { idx ->
                                 themeState.updatePopupMaterial(PopupMaterial.fromPreferenceIndex(idx))
                             },
-                        )
-                    }
-
-                    SmallTitle(text = "界面元素")
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp)
-                    ) {
-                        if (isActivated) {
-                            SwitchPreference(
-                                startAction = {
-                                    Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DigitalStatistics),
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .padding(end = 8.dp)
-                                            .size(24.dp),
-                                        tint = colorScheme.onBackground
-                                    )
-                                },
-                                title = "墓碑统计",
-                                summary = "在底栏显示墓碑统计页：冻结、唤醒与拦截次数",
-                                checked = themeState.showTombStatsTab,
-                                onCheckedChange = { themeState.updateShowTombStatsTab(it) }
-                            )
-
-                            if (themeState.showTombStatsTab) {
-                                FoldablePreferenceSection(
-                                    title = "墓碑统计显示板块",
-                                    summary = "已显示 ${themeState.tombSections.size}/${TombSection.entries.size} 个板块",
-                                    icon = MiuixIcons.Symbol.ListView,
-                                ) {
-                                    TombSection.entries.forEach { section ->
-                                        SwitchPreference(
-                                            title = section.label,
-                                            checked = section.id in themeState.tombSections,
-                                            onCheckedChange = { themeState.updateTombSection(section.id, it) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        SwitchPreference(
-                            startAction = {
-                                Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Show),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                    tint = colorScheme.onBackground
-                                )
-                            },
-                            title = "显示桌面启动图标",
-                            summary = "关闭后可从 LSPosed 管理器的模块设置中打开 XMillet",
-                            checked = showLauncherIcon,
-                            onCheckedChange = { visible ->
-                                showLauncherIcon = visible
-                                context.packageManager.setComponentEnabledSetting(
-                                    launcherAlias,
-                                    if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                                    PackageManager.DONT_KILL_APP
-                                )
-                            }
                         )
                     }
 
@@ -441,6 +394,74 @@ fun ThemeSettingsScreenMiuix(
                                 }
                             }
                         }
+                    }
+
+                    SmallTitle(text = "界面元素")
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp)
+                    ) {
+                        if (isActivated) {
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DigitalStatistics),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "墓碑统计",
+                                summary = "在底栏显示墓碑统计页：冻结、唤醒与拦截次数",
+                                checked = themeState.showTombStatsTab,
+                                onCheckedChange = { themeState.updateShowTombStatsTab(it) }
+                            )
+
+                            if (themeState.showTombStatsTab) {
+                                FoldablePreferenceSection(
+                                    title = "墓碑统计显示板块",
+                                    summary = "已显示 ${themeState.tombSections.size}/${TombSection.entries.size} 个板块",
+                                    icon = MiuixIcons.Symbol.ListView,
+                                ) {
+                                    TombSection.entries.forEach { section ->
+                                        SwitchPreference(
+                                            title = section.label,
+                                            checked = section.id in themeState.tombSections,
+                                            onCheckedChange = { themeState.updateTombSection(section.id, it) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Show),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "显示桌面启动图标",
+                            summary = "关闭后可从 LSPosed 管理器的模块设置中打开 XMillet",
+                            checked = showLauncherIcon,
+                            onCheckedChange = { visible ->
+                                showLauncherIcon = visible
+                                context.packageManager.setComponentEnabledSetting(
+                                    launcherAlias,
+                                    if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                    PackageManager.DONT_KILL_APP
+                                )
+                            }
+                        )
                     }
 
                     SmallTitle(text = "返回与动效")
@@ -565,3 +586,4 @@ fun ThemeSettingsScreenMiuix(
         }
     )
 }
+

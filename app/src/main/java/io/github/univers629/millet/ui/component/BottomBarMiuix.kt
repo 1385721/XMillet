@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.fillMaxHeight
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +45,15 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.NavigationItem
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.NavigationRail
+import top.yukonga.miuix.kmp.basic.NavigationRailItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -105,6 +117,12 @@ class MainPagerState(
     }
 
     fun syncPage() {
+        // A cancelled navigation can leave isNavigating stuck true, after which every
+        // sync is ignored and the rail keeps highlighting the previous tab forever.
+        // If the pager already sits on the target page the navigation did finish: clear it.
+        if (isNavigating && pagerState.currentPage == selectedPage) {
+            isNavigating = false
+        }
         if (!isNavigating && selectedPage != pagerState.currentPage) {
             selectedPage = pagerState.currentPage
         }
@@ -140,7 +158,7 @@ enum class BottomBarDestination(
     Home(
         "主页",
         MiuixIcons.Symbol.Desktop.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Max),
     ),
     Processes(
         "进程列表",
@@ -150,12 +168,12 @@ enum class BottomBarDestination(
     TombStats(
         "墓碑统计",
         MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Max),
     ),
     Settings(
         "设置",
         MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.AppSettings.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.AppSettings.toImageVector(weight = SymbolWeights.Max),
     );
 
     fun icon(selected: Boolean): ImageVector = if (selected) iconFill else iconOutline
@@ -334,5 +352,100 @@ fun BoxScope.BottomBarMiuix(
                 }
             }
         }
+    }
+}
+
+/**
+ * 宽屏侧栏：平板/横屏手机上替代 [BottomBarMiuix] 的左侧导航栏。
+ *
+ * 材质跟随「悬浮底栏」设置，不另设开关：
+ * - 关闭（经典）→ basic 的 [NavigationRail]，实底 + 分隔线；
+ * - Miuix 玻璃 / iOS 液态玻璃 → [GlassNavigationRail]，折叠胶囊与展开面板之间 morph，
+ *   并在「背景模糊」打开时采样页面背景。
+ *
+ * @param expanded 是否展开成完整面板；折叠后只剩胶囊。
+ * @param onExpandedChange 面板内置收起/展开按钮触发时回调，外层据此让页面让位。
+ */
+@Composable
+fun MiuixBasicNavigationRail(
+    mainState: MainPagerState,
+    destinations: List<BottomBarDestination>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (destinations.isEmpty()) return
+    // Rail selection follows the pager's real settled page so an interrupted navigation cannot freeze it.
+    val safeSelectedIndex = mainState.selectedPage.coerceIn(0, destinations.size - 1)
+    // 实底侧栏：占一列、自带分隔线，展开/收起由外部状态驱动
+    NavigationRail(
+        modifier = modifier,
+        expanded = expanded,
+        header = {
+            IconButton(onClick = { onExpandedChange(!expanded) }) {
+                Icon(
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                    contentDescription = if (expanded) "收起侧栏" else "展开侧栏",
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        },
+    ) {
+        destinations.forEachIndexed { index, destination ->
+            // miuix 的 NavigationRailItem 用 rememberVectorPainter 缓存图标，只替换 ImageVector 时
+            // 绘制不会失效（选中项会一直停在首次组合时的图标上）。用选中态作 key 强制重建该行。
+            androidx.compose.runtime.key(index, safeSelectedIndex == index) {
+                NavigationRailItem(
+                    selected = safeSelectedIndex == index,
+                    onClick = { mainState.animateToPage(index) },
+                    icon = destination.icon(safeSelectedIndex == index),
+                    label = destination.label,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 玻璃侧栏：作为覆盖层叠在页面之上，折叠后变成顶部居中的胶囊，由 [state] 的
+ * progress 驱动页面让位（页面侧在布局阶段读取，避免逐帧重组）。
+ */
+@Composable
+fun MiuixGlassNavigationRail(
+    mainState: MainPagerState,
+    backdrop: LayerBackdrop?,
+    destinations: List<BottomBarDestination>,
+    state: GlassNavigationRailState,
+    modifier: Modifier = Modifier,
+) {
+    if (destinations.isEmpty()) return
+    val enableBlur = LocalEnableBlur.current
+    // Rail selection follows the pager's real settled page so an interrupted navigation cannot freeze it.
+    val safeSelectedIndex = mainState.selectedPage.coerceIn(0, destinations.size - 1)
+    // 与底栏一致：只有开启背景模糊且设备支持 RuntimeShader 时才采样，否则玻璃退化为纯色底
+    val sampleBackdrop = if (enableBlur && isRuntimeShaderSupported()) backdrop else null
+    // Rebuilt on every recomposition on purpose: memoizing the list on
+    // (destinations, selectedIndex) left the fill/outline icons stale on some devices.
+    val glassItems = destinations.mapIndexed { index, destination ->
+        GlassNavigationItem(
+            icon = destination.icon(safeSelectedIndex == index),
+            label = destination.label,
+        )
+    }
+    // 库内每个 item 用 rememberVectorPainter(item.icon) 缓存绘制，仅替换 ImageVector 不会失效；
+    // 以选中索引为 key 重建整个 rail，保证选中/未选中的填充图标真正重绘。
+    androidx.compose.runtime.key(safeSelectedIndex) {
+    GlassNavigationRail(
+        items = glassItems,
+        selectedIndex = safeSelectedIndex,
+        onSelect = { mainState.animateToPage(it) },
+        backdrop = sampleBackdrop,
+        state = state,
+        modifier = modifier,
+        expandedWidth = GlassNavigationRailDefaults.ExpandedWidth,
+        // 与底栏一致：选中项用 primary 上色。库默认在非动态色下取 onSurface，
+        // 选中与未选中只差字重，肉眼几乎看不出变化。
+        selectedColor = colorScheme.primary,
+    )
     }
 }

@@ -95,6 +95,7 @@ class UiThemeState(private val prefs: SharedPreferences) {
         private const val KEY_PROGRESSIVE_BLUR = "ui_progressive_blur" // 顶栏/底栏渐进式模糊
         private const val KEY_POPUP_MATERIAL = "ui_popup_material"     // 弹出菜单材质（0 玻璃 / 1 纯色）
         private const val KEY_AMOLED_BLACK = "ui_amoled_black"         // AMOLED 纯黑背景，默认关闭
+    private const val KEY_WIDE_SCREEN_RAIL = "ui_wide_screen_rail"  // 宽屏（平板/横屏手机）用侧栏替代底栏，默认开启
         private const val KEY_TOMB_SECTIONS = "ui_tomb_sections"       // 墓碑统计页显示的板块
         private const val KEY_BACK_ANIMATION = "ui_back_animation"     // 返回动画（0 Miuix 默认 / 1 无动画 / 2 Scale）
         private const val KEY_BACK_EXIT_DIRECTION = "ui_back_exit_direction" // Scale 档的退出方向（0 跟随手势 / 1 向右 / 2 向左）
@@ -116,7 +117,7 @@ class UiThemeState(private val prefs: SharedPreferences) {
     )
         private set
 
-    fun updateShowTombStatsTab(enabled: Boolean) {
+        fun updateShowTombStatsTab(enabled: Boolean) {
         showTombStatsTab = enabled
         prefs.edit().putBoolean(KEY_SHOW_TOMB_STATS, enabled).apply()
         PrefReader.putBooleanAndNotify(prefs, PrefsKeys.FREEZE_STATS, enabled)
@@ -234,6 +235,10 @@ class UiThemeState(private val prefs: SharedPreferences) {
             else -> 1
         }
     )
+        private set
+
+    /** 宽屏（平板/横屏手机）是否用左侧导航栏替代底部导航栏；样式跟随 [floatingBottomBarStyle]。 */
+    var enableWideScreenRail by mutableStateOf(prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true))
         private set
 
     val enableFloatingBottomBar: Boolean
@@ -360,6 +365,11 @@ class UiThemeState(private val prefs: SharedPreferences) {
             .putBoolean(KEY_FLOATING_BAR, resolved != 0)
             .putBoolean(KEY_FLOATING_BAR_BLUR, resolved == 2)
             .apply()
+    }
+
+    fun setWideScreenRail(enabled: Boolean) {
+        enableWideScreenRail = enabled
+        prefs.edit().putBoolean(KEY_WIDE_SCREEN_RAIL, enabled).apply()
     }
 
     fun updateEnablePredictiveBack(enabled: Boolean) {

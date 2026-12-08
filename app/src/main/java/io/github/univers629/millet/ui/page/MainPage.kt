@@ -1,0 +1,468 @@
+package io.github.univers629.millet.ui.page
+
+// Extracted from the activity shell to mirror the reference navigation layout:
+// MainActivity keeps the activity/navigation wiring, this file owns the tab page.
+
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import android.content.SharedPreferences
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults.flingBehavior
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import androidx.navigationevent.NavigationEventInfo
+import io.github.univers629.millet.BuildConfig
+import io.github.univers629.millet.core.OobeManager
+import io.github.univers629.millet.ipc.PowerKeeperBinderClient
+import io.github.univers629.millet.ui.component.AppUpdateDialogMiuix
+import io.github.univers629.millet.ui.component.BottomBarDestination
+import io.github.univers629.millet.ui.component.BottomBarMiuix
+import io.github.univers629.millet.ui.component.MainPagerState
+import io.github.univers629.millet.ui.component.MiuixBasicNavigationRail
+import io.github.univers629.millet.ui.component.MiuixConfirmDialog
+import io.github.univers629.millet.ui.component.MiuixGlassNavigationRail
+import io.github.univers629.millet.ui.component.rememberMainPagerState
+import io.github.univers629.millet.ui.di.appUiContainer
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.milletNavTransition
+import io.github.univers629.millet.ui.screen.AboutKnowledgeScreenMiuix
+import io.github.univers629.millet.ui.screen.AboutLicensesScreenMiuix
+import io.github.univers629.millet.ui.screen.AboutRepoScreenMiuix
+import io.github.univers629.millet.ui.screen.AboutScreenMiuix
+import io.github.univers629.millet.ui.screen.AppProfileRoute
+import io.github.univers629.millet.ui.screen.AppsRoute
+import io.github.univers629.millet.ui.screen.CloudWhitelistRoute
+import io.github.univers629.millet.ui.screen.HomeRoute
+import io.github.univers629.millet.ui.screen.OobeScreenMiuix
+import io.github.univers629.millet.ui.screen.PolicyTemplateDetailRoute
+import io.github.univers629.millet.ui.screen.PolicyTemplatesRoute
+import io.github.univers629.millet.ui.screen.ProcessListRoute
+import io.github.univers629.millet.ui.screen.SettingsRoute
+import io.github.univers629.millet.ui.screen.ThemeSettingsScreenMiuix
+import io.github.univers629.millet.ui.screen.TombStatsScreenMiuix
+import io.github.univers629.millet.ui.theme.LocalEnableBlur
+import io.github.univers629.millet.ui.theme.BlurMode
+import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
+import io.github.univers629.millet.ui.theme.LocalPopupMaterial
+import io.github.univers629.millet.ui.theme.PopupMaterial
+import io.github.univers629.millet.ui.theme.UiThemeState
+import io.github.univers629.millet.ui.theme.XMilletMiuixTheme
+import io.github.univers629.millet.ui.util.AppUpdateController
+import io.github.univers629.millet.ui.util.AppUpdateDownloadState
+import io.github.univers629.millet.ui.util.calculateDualPaneMasterWidth
+import io.github.univers629.millet.ui.util.CardClickLock
+import io.github.univers629.millet.ui.navigation.Navigator
+import io.github.univers629.millet.ui.navigation.Route
+import io.github.univers629.millet.ui.navigation.rememberNavigator
+import io.github.univers629.millet.ui.navigation.settingsPaneRoutes
+import io.github.univers629.millet.ui.util.DualPaneDividerWidth
+import io.github.univers629.millet.ui.util.LocalCardClickLock
+import io.github.univers629.millet.ui.util.LocalPopupMenuBackdrop
+import io.github.univers629.millet.ui.util.LocalRailTopObstruction
+import io.github.univers629.millet.ui.util.PopupBackdropHolder
+import io.github.univers629.millet.ui.util.rememberBlurBackdrop
+import io.github.univers629.millet.ui.util.SettingsDualPaneMinWidth
+import io.github.univers629.millet.ui.vm.MainShellViewModel
+import io.github.univers629.millet.ui.vm.ProcessListViewModel
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import top.yukonga.miuix.kmp.basic.NavigationRailDefaults
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.nav.core.NavBackStack
+import top.yukonga.miuix.kmp.nav.core.NavCornerClipMode
+import top.yukonga.miuix.kmp.nav.core.NavDisplay
+import top.yukonga.miuix.kmp.nav.core.NavDisplayEffects
+import top.yukonga.miuix.kmp.nav.core.NavKey
+import top.yukonga.miuix.kmp.nav.core.rememberNavBackStack
+import top.yukonga.miuix.kmp.nav.core.rememberNavSystemCornerRadius
+import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
+
+
+/**
+ * The tab host: pager pages, navigation rail / bottom bar and the wide-screen
+ * settings master-detail pane. Everything it needs is passed in, so the
+ * activity stays a pure wiring layer.
+ */
+@Composable
+fun MainPage(
+    shellVm: MainShellViewModel,
+    navigator: Navigator,
+    themeState: UiThemeState,
+    isActivated: Boolean,
+    isForegroundStarted: Boolean,
+    serviceAlive: Boolean,
+    destinations: List<BottomBarDestination>,
+    mainPagerState: MainPagerState,
+    navigateTo: (BottomBarDestination) -> Unit,
+    openProfileByTarget: (String, Int) -> Unit,
+    processListVm: ProcessListViewModel,
+    bottomBarBackdrop: LayerBackdrop?,
+    fallbackBackdrop: LayerBackdrop,
+    enableBlur: Boolean,
+    bottomNavPadding: Dp,
+    settingsDetailStack: SnapshotStateList<NavKey>,
+    modifier: Modifier = Modifier,
+) {
+BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    // 宽屏侧栏：平板/横屏手机（宽度 ≥ 600dp）且开关打开时替代底部导航栏
+    // 宽屏侧栏：平板/横屏手机（宽度 ≥ 600dp）且开关打开时替代底部导航栏。
+    // 玻璃侧栏是覆盖层：折叠后变成顶部居中胶囊、页面恢复满宽；
+    // 页面让位在布局阶段读取 progress 计算，避免逐帧重组造成切换卡顿。
+    val showRail = themeState.enableWideScreenRail && maxWidth >= 600.dp
+    // 玻璃侧栏需要可采样的页面层做折射：只有「渐进式模糊」档位提供得了；
+    // 关闭/高斯档位没有可采样的 layerBackdrop，玻璃面板会退化成一块死白，
+    // 所以这两档退回 basic 侧栏（与底栏 liquidGlass = 浮动玻璃 && 模糊开 的判据一致）。
+    val glassRail = themeState.floatingBottomBarStyle != 0 && themeState.blurMode == BlurMode.Progressive
+    val glassRailState = rememberGlassNavigationRailState(initialExpanded = true)
+    var basicRailExpanded by remember { mutableStateOf(true) }
+    // 侧栏开合进度：1 = 展开，0 = 收起。只被布局/绘制阶段读取，
+    // 不参与重组，因此开合过程中页面内容不会被重新测量。
+    val basicRailProgress = animateFloatAsState(
+        targetValue = if (basicRailExpanded) 1f else 0f,
+        animationSpec = tween(durationMillis = 300),
+        label = "basicRailProgress",
+    )
+    // 横屏侧栏专用的采样层：注册在「完整内容区」这个 Box 上（含侧栏覆盖的那一段），
+    // 侧栏玻璃从它取样。之前复用 bottomBarBackdrop（注册在 pager 上），侧栏区域没有录制内容，
+    // 玻璃只能拿到空层 —— 表现就是侧栏右边一条灰带反复模糊，且白付一次离屏采样。
+    val railBackdrop = rememberBlurBackdrop(enableBlur)
+
+    // 横屏适配：在侧栏展开宽度之外还留得下「列表 + 详情」两栏时，设置页拆成分栏（参照 Mishka 的 WindowSize 口径）。
+    val expandedRailInset: Dp = when {
+        !showRail -> 0.dp
+        glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
+        else -> NavigationRailDefaults.ExpandedWidth
+    }
+    val isDualPane = showRail && (maxWidth - expandedRailInset) >= SettingsDualPaneMinWidth
+    val masterPaneWidth = calculateDualPaneMasterWidth(maxWidth - expandedRailInset)
+    val openSettingsDetail: (Route) -> Unit = { route ->
+        if (isDualPane) {
+            if (settingsDetailStack.size != 1 || settingsDetailStack.firstOrNull() != route) {
+                settingsDetailStack.clear(); settingsDetailStack.add(route)
+            }
+        } else {
+            navigator.push(route)
+        }
+    }
+    val pushSettingsDetail: (Route) -> Unit = { route ->
+        if (isDualPane) { if (route !in settingsDetailStack) settingsDetailStack.add(route) } else navigator.push(route)
+    }
+    val popSettingsDetail: () -> Unit = {
+        if (settingsDetailStack.isNotEmpty()) settingsDetailStack.removeAt(settingsDetailStack.lastIndex) else navigator.pop()
+    }
+    LaunchedEffect(isDualPane) {
+        if (isDualPane) {
+            val suffix = navigator.backStack.drop(1).filterIsInstance<Route>()
+            if (suffix.isNotEmpty() && suffix.all { it in settingsPaneRoutes }) {
+                settingsDetailStack.clear(); settingsDetailStack.addAll(suffix)
+                while (navigator.backStack.size > 1) navigator.pop()
+            }
+        } else if (settingsDetailStack.isNotEmpty()) {
+            settingsDetailStack.forEach { navigator.push(it) }
+            settingsDetailStack.clear()
+        }
+    }
+    // 页面让位与 Mishka 的 AppNavigation 同口径：侧栏展开时内容右移一个面板宽、顶部对齐，
+    // 收起时恢复满宽。让位只在开合切换时发生一次（侧栏自己做展开动画），
+    // 页面不做逐帧重排，因此不会掉帧，也不会出现纵向偏移。
+    // Mishka 架构：页面主体不参与侧栏动画 —— pager 始终全宽，侧栏是覆盖层，开合只发生在绘制阶段。
+    // 让位几何对齐 Mishka：内容宽度 = 满宽 - 侧栏进度对应宽度，整体右移同宽，
+    // 因此右边界始终钉在满宽处（动画中不会从右边「弹出去」），收放与面板同步。
+    // 每帧只做 layout，progress 在 layout 阶段读取，不触发重组。
+    val railDensity = LocalDensity.current
+    val railInsetModifier: Modifier = if (!showRail) {
+        Modifier
+    } else {
+        Modifier.layout { measurable, constraints ->
+            val targetInsetDp = when {
+                glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
+                basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
+                else -> 0.dp
+            }
+            val progress = if (glassRail && targetInsetDp > 0.dp) glassRailState.progress else if (targetInsetDp > 0.dp) 1f else 0f
+            val inset = with(railDensity) { (targetInsetDp * progress).roundToPx() }
+            val placeable = measurable.measure(
+                constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth - inset).coerceAtLeast(0)),
+            )
+            layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
+        }
+    }
+    val navInnerPadding = if (showRail) 0.dp else bottomNavPadding
+    // 侧栏玻璃的采样层：只录一层纯 surface 底，不包含 pager 内容。
+    // 侧栏开合时 pager 只做绘制阶段位移/缩放（不重新测量），采样层保持静止，
+    // 玻璃因此不需要每帧重录整屏；采样层只随主题色变化重建。
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MiuixTheme.colorScheme.surface)
+            .then(if (railBackdrop != null) Modifier.layerBackdrop(railBackdrop) else Modifier),
+    )
+    // 收起态胶囊会压住顶栏内容：把「遮挡高度」下发给 GlassBars 的顶栏，
+    // 标题/按钮整体下移、顶栏自身撑高，模糊色带下边缘随之下移（对齐 Mishka）。
+    val railTopObstruction: () -> Dp = if (showRail && glassRail) {
+        { 56.dp * (1f - glassRailState.progress) }
+    } else {
+        { 0.dp }
+    }
+    CompositionLocalProvider(LocalRailTopObstruction provides railTopObstruction) {
+    HorizontalPager(
+        state = mainPagerState.pagerState,
+        modifier = Modifier
+            .then(railInsetModifier)
+            .fillMaxSize()
+            .then(
+                if (!showRail && bottomBarBackdrop != null) Modifier.layerBackdrop(bottomBarBackdrop)
+                else Modifier
+            ),
+        // 只预组合相邻 1 页：之前把 4 页全组合，侧栏开合时每帧要重排 4 个页面，是卡顿主因。
+        beyondViewportPageCount = 1,
+        overscrollEffect = null,
+        flingBehavior = flingBehavior(
+            state = mainPagerState.pagerState,
+            snapAnimationSpec = PagerNavigationSpringSpec,
+        ),
+    ) { page ->
+        when (destinations.getOrNull(page)) {
+            BottomBarDestination.Home -> HomeRoute(
+                bottomInnerPadding = navInnerPadding,
+                onNavigateToTab = navigateTo,
+                onNavigateToProcessList = { filterIndex ->
+                    processListVm.applyPresetFilter(filterIndex)
+                    navigateTo(BottomBarDestination.Processes)
+                },
+                onOpenAbout = { navigator.push(Route.About) },
+                onOpenAppProfile = openProfileByTarget,
+                onOpenApps = { navigator.push(Route.Apps) },
+                isActivated = isActivated,
+            )
+
+            BottomBarDestination.Processes -> {
+                val isCurrentPage by remember(mainPagerState, page) {
+                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                }
+                ProcessListRoute(
+                    isCurrentPage = isCurrentPage,
+                    bottomInnerPadding = navInnerPadding,
+                    onOpenAppProfile = openProfileByTarget,
+                    onOpenApps = { navigator.push(Route.Apps) },
+                )
+            }
+
+            BottomBarDestination.TombStats -> {
+                val isOnMainRoute by shellVm.isOnMainRoute.collectAsStateWithLifecycle()
+                val isCurrentPage by remember(mainPagerState, page) {
+                    derivedStateOf { mainPagerState.pagerState.settledPage == page }
+                }
+                TombStatsScreenMiuix(
+                    isActive = isCurrentPage && isForegroundStarted && isOnMainRoute,
+                    serviceAlive = serviceAlive,
+                    statsEnabled = themeState.showTombStatsTab,
+                    visibleSections = themeState.tombSections,
+                    bottomInnerPadding = navInnerPadding,
+                    onEnableStats = { themeState.updateShowTombStatsTab(true) },
+                    onOpenAppProfile = openProfileByTarget,
+                )
+            }
+
+            BottomBarDestination.Settings -> if (isDualPane) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .width(masterPaneWidth)
+                            .fillMaxHeight()
+                            .clipToBounds(),
+                    ) {
+                        SettingsRoute(
+                            themeState = themeState,
+                            bottomInnerPadding = navInnerPadding,
+                            onOpenAppearance = { openSettingsDetail(Route.Appearance) },
+                            onOpenOobe = { openSettingsDetail(Route.Oobe) },
+                            onOpenAbout = { openSettingsDetail(Route.About) },
+                            isActivated = isActivated,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(DualPaneDividerWidth)
+                            .fillMaxHeight()
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clipToBounds(),
+                    ) {
+                        if (settingsDetailStack.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "选择左侧任意一项",
+                                    fontSize = 15.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                        } else {
+                            NavDisplay(
+                                backStack = settingsDetailStack,
+                                onBack = { popSettingsDetail() },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                entry<Route.Appearance> {
+                                    ThemeSettingsScreenMiuix(
+                                        themeState = themeState,
+                                        onBack = popSettingsDetail,
+                                        isActivated = isActivated,
+                                    )
+                                }
+                                entry<Route.Oobe> {
+                                    OobeScreenMiuix(
+                                        isPreview = true,
+                                        onBack = popSettingsDetail,
+                                        onComplete = {
+                                            mainPagerState.animateToPage(0)
+                                            popSettingsDetail()
+                                        },
+                                    )
+                                }
+                                entry<Route.About> {
+                                    AboutScreenMiuix(
+                                        onBack = popSettingsDetail,
+                                        onOpenKnowledge = { pushSettingsDetail(Route.AboutKnowledge) },
+                                        onOpenRepo = { pushSettingsDetail(Route.AboutRepo) },
+                                        onOpenLicenses = { pushSettingsDetail(Route.AboutLicenses) },
+                                    )
+                                }
+                                entry<Route.AboutKnowledge> {
+                                    AboutKnowledgeScreenMiuix(onBack = popSettingsDetail)
+                                }
+                                entry<Route.AboutRepo> {
+                                    AboutRepoScreenMiuix(onBack = popSettingsDetail)
+                                }
+                                entry<Route.AboutLicenses> {
+                                    AboutLicensesScreenMiuix(onBack = popSettingsDetail)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                SettingsRoute(
+                    themeState = themeState,
+                    bottomInnerPadding = navInnerPadding,
+                    onOpenAppearance = { navigator.push(Route.Appearance) },
+                    onOpenOobe = { navigator.push(Route.Oobe) },
+                    onOpenAbout = { navigator.push(Route.About) },
+                    isActivated = isActivated,
+                )
+            }
+
+            null -> Unit
+        }
+    }
+    }
+
+    if (showRail) {
+        if (glassRail) {
+            MiuixGlassNavigationRail(
+                mainState = mainPagerState,
+                backdrop = railBackdrop,
+                destinations = destinations,
+                state = glassRailState,
+            )
+        } else {
+            MiuixBasicNavigationRail(
+                mainState = mainPagerState,
+                destinations = destinations,
+                expanded = basicRailExpanded,
+                onExpandedChange = { basicRailExpanded = it },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight(),
+            )
+        }
+    } else {
+        BottomBarMiuix(
+            mainState = mainPagerState,
+            blurBackdrop = bottomBarBackdrop,
+            backdrop = bottomBarBackdrop ?: fallbackBackdrop,
+            destinations = destinations,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+}
+}

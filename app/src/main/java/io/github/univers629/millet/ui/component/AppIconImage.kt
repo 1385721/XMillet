@@ -83,6 +83,6 @@ private fun PlaceHolderBox(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .padding(4.dp)
-            .background(MiuixTheme.colorScheme.secondaryContainer, AppIconPlaceholderShape)
+            .background(MiuixTheme.colorScheme.secondaryContainerVariant, AppIconPlaceholderShape)
     )
 }

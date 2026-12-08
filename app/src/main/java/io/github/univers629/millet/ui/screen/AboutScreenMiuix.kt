@@ -794,7 +794,7 @@ fun AboutRepoScreenMiuix(
                                 )
                             } else {
                                 Box(
-                                    modifier = qrModifier.background(colorScheme.secondaryContainer.copy(alpha = 0.4f))
+                                    modifier = qrModifier.background(colorScheme.secondaryContainerVariant.copy(alpha = 0.4f))
                                 )
                             }
                         }

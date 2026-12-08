@@ -476,7 +476,7 @@ private fun AppItemCardMiuix(
                     add(AppTagMeta("电池白名单", scheme.primary, scheme.onPrimary, fontSizeSp = 9f))
                 }
                 if (app.isSystem) {
-                    add(AppTagMeta("SYSTEM", scheme.secondaryContainer, scheme.onSecondaryContainer))
+                    add(AppTagMeta("SYSTEM", scheme.secondaryContainerVariant, scheme.onSecondaryContainerVariant))
                 }
                 if (app.inWhiteSet) {
                     add(AppTagMeta("免冻白名单", scheme.primary, scheme.onPrimary, fontSizeSp = 9f))

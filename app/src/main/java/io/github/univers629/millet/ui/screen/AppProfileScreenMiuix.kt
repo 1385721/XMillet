@@ -361,8 +361,8 @@ fun AppProfileContent(
                                 if (app.isSystem) {
                                     StatusTagMiuix(
                                         label = "SYSTEM",
-                                        backgroundColor = colorScheme.secondaryContainer,
-                                        contentColor = colorScheme.onSecondaryContainer
+                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                        contentColor = colorScheme.onSecondaryContainerVariant
                                     )
                                 }
                             }
@@ -547,15 +547,15 @@ fun AppProfileContent(
                                                 RootHelper.FreezeState.RUNNING -> {
                                                     StatusTagMiuix(
                                                         label = "未冻结",
-                                                        backgroundColor = colorScheme.secondaryContainer,
-                                                        contentColor = colorScheme.onSecondaryContainer
+                                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                                        contentColor = colorScheme.onSecondaryContainerVariant
                                                     )
                                                 }
                                                 RootHelper.FreezeState.UNKNOWN -> {
                                                     StatusTagMiuix(
                                                         label = "冻结状态未知",
-                                                        backgroundColor = colorScheme.secondaryContainer,
-                                                        contentColor = colorScheme.onSecondaryContainer
+                                                        backgroundColor = colorScheme.secondaryContainerVariant,
+                                                        contentColor = colorScheme.onSecondaryContainerVariant
                                                     )
                                                 }
                                             }

@@ -704,13 +704,13 @@ private fun PolicyTemplateDetailContent(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(colorScheme.secondaryContainer),
+                            .background(colorScheme.secondaryContainerVariant),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             painter = rememberSymbolPainter(MiuixIcons.Symbol.ListView),
                             contentDescription = null,
-                            tint = colorScheme.onSecondaryContainer,
+                            tint = colorScheme.onSecondaryContainerVariant,
                             modifier = Modifier.size(26.dp)
                         )
                     }
@@ -744,8 +744,8 @@ private fun PolicyTemplateDetailContent(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusTagMiuix(
                                 label = if (template.builtIn) "预设" else "自定义",
-                                backgroundColor = colorScheme.secondaryContainer,
-                                contentColor = colorScheme.onSecondaryContainer
+                                backgroundColor = colorScheme.secondaryContainerVariant,
+                                contentColor = colorScheme.onSecondaryContainerVariant
                             )
                             StatusTagMiuix(
                                 label = "${users.size} 个应用在用",
@@ -826,8 +826,8 @@ private fun PolicyTemplateDetailContent(
                         val specifiesOom = template.oomLevel != null
                         StatusTagMiuix(
                             label = oomTemplateLabel(template.oomLevel),
-                            backgroundColor = if (specifiesOom) colorScheme.secondaryContainer else Color.Transparent,
-                            contentColor = if (specifiesOom) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariantSummary,
+                            backgroundColor = if (specifiesOom) colorScheme.secondaryContainerVariant else Color.Transparent,
+                            contentColor = if (specifiesOom) colorScheme.onSecondaryContainerVariant else colorScheme.onSurfaceVariantSummary,
                             borderColor = if (specifiesOom) null else colorScheme.outline,
                             fontSize = 10.sp
                         )
@@ -1532,8 +1532,8 @@ private fun PickerAppRow(
                 if (app.isSystem) {
                     StatusTagMiuix(
                         label = "SYSTEM",
-                        backgroundColor = colorScheme.secondaryContainer,
-                        contentColor = colorScheme.onSecondaryContainer,
+                        backgroundColor = colorScheme.secondaryContainerVariant,
+                        contentColor = colorScheme.onSecondaryContainerVariant,
                     )
                 }
             }

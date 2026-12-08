@@ -700,7 +700,7 @@ private fun StatusCardMiuix(
             colors = CardDefaults.defaultColors(
                 color = when (status.level) {
                     HomeStatusLevel.WORKING -> when {
-                        isDynamicColor -> colorScheme.secondaryContainer
+                        isDynamicColor -> colorScheme.secondaryContainerVariant
                         isDark -> Color(0xFF1A3825)
                         else -> Color(0xFFDFFAE4)
                     }
@@ -751,7 +751,7 @@ private fun StatusCardMiuix(
                         fontWeight = FontWeight.Medium,
                         color = when (status.level) {
                             HomeStatusLevel.WORKING -> when {
-                                isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                isDynamicColor -> colorScheme.onSecondaryContainerVariant.copy(alpha = 0.85f)
                                 isDark -> Color(0xFFB8E8C5)
                                 else -> Color(0xFF164A29)
                             }
@@ -777,7 +777,7 @@ private fun StatusCardMiuix(
                             fontWeight = FontWeight.SemiBold,
                             color = when (status.level) {
                                 HomeStatusLevel.WORKING -> when {
-                                    isDynamicColor -> colorScheme.onSecondaryContainer
+                                    isDynamicColor -> colorScheme.onSecondaryContainerVariant
                                     isDark -> Color.White
                                     else -> Color(0xFF164A29)
                                 }
@@ -801,7 +801,7 @@ private fun StatusCardMiuix(
                                 fontSize = 12.sp,
                                 color = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                        isDynamicColor -> colorScheme.onSecondaryContainerVariant.copy(alpha = 0.85f)
                                         isDark -> Color(0xFFB8E8C5).copy(alpha = 0.85f)
                                         else -> Color(0xFF164A29).copy(alpha = 0.85f)
                                     }
@@ -822,7 +822,7 @@ private fun StatusCardMiuix(
                                 label = status.badgeLabel,
                                 contentColor = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.onTertiaryContainer
+                                        isDynamicColor -> colorScheme.onPrimary
                                         isDark -> Color(0xFFB8E8C5)
                                         else -> Color(0xFF164A29)
                                     }
@@ -835,7 +835,7 @@ private fun StatusCardMiuix(
                                 },
                                 backgroundColor = when (status.level) {
                                     HomeStatusLevel.WORKING -> when {
-                                        isDynamicColor -> colorScheme.tertiaryContainer
+                                        isDynamicColor -> colorScheme.primary
                                         isDark -> Color(0xFF315D3E)
                                         else -> Color(0xFFB8E8C5)
                                     }

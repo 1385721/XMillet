@@ -531,8 +531,8 @@ fun OobeScreenMiuix(
                                                     } else {
                                                         StatusTagMiuix(
                                                             label = "未激活",
-                                                            backgroundColor = colorScheme.secondaryContainer,
-                                                            contentColor = colorScheme.onSecondaryContainer
+                                                            backgroundColor = colorScheme.secondaryContainerVariant,
+                                                            contentColor = colorScheme.onSecondaryContainerVariant
                                                         )
                                                     }
                                                 },
@@ -558,8 +558,8 @@ fun OobeScreenMiuix(
                                                     } else {
                                                         StatusTagMiuix(
                                                             label = "点击授权",
-                                                            backgroundColor = colorScheme.secondaryContainer,
-                                                            contentColor = colorScheme.onSecondaryContainer
+                                                            backgroundColor = colorScheme.secondaryContainerVariant,
+                                                            contentColor = colorScheme.onSecondaryContainerVariant
                                                         )
                                                     }
                                                 },

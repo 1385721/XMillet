@@ -221,8 +221,8 @@ private fun AppUpdateDialogMounted(
                     if (sizeText.isNotEmpty()) {
                         StatusTagMiuix(
                             label = sizeText,
-                            backgroundColor = colorScheme.secondaryContainer,
-                            contentColor = colorScheme.onSecondaryContainer,
+                            backgroundColor = colorScheme.secondaryContainerVariant,
+                            contentColor = colorScheme.onSecondaryContainerVariant,
                             fontSize = 10.sp,
                         )
                     }

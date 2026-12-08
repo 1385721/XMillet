@@ -110,6 +110,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
 import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
+import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -388,7 +389,7 @@ fun SettingsContent(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.DisplayBrightness),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)

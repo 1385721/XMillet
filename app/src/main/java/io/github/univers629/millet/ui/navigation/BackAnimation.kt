@@ -7,7 +7,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import top.yukonga.miuix.kmp.nav.runtime.NavProgrammaticEasing
 import top.yukonga.miuix.kmp.nav.transition.NavGesture
 import top.yukonga.miuix.kmp.nav.transition.NavMotion
-import top.yukonga.miuix.kmp.nav.transition.NavRole
 import top.yukonga.miuix.kmp.nav.transition.NavSettlePhase
 import top.yukonga.miuix.kmp.nav.transition.NavSettleSpec
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeEdge
@@ -88,6 +87,9 @@ private val ScaleExitMotion = NavMotion(
     programmatic = NavTransitions.MiuixDefault.motion.programmatic,
 )
 
+/** 与 [ScaleExitMotion] 的提交时长保持一致，固定方向档按这个时钟滑出。 */
+private const val ScaleCommitMillis = 200f
+
 private fun scaleNavTransition(
     exitDirection: BackExitDirection,
 ): NavTransition {
@@ -106,26 +108,19 @@ private fun scaleNavTransition(
         },
     ) { scope ->
         val depth = scope.relativeDepth
-        val widthPx = scope.layoutSize.width.toFloat()
-        val heightPx = scope.layoutSize.height.toFloat()
-        val gesture = scope.gesture
-        val sign = exitDirectionSign(exitDirection, scope)
-        val committing = scope.settle?.phase == NavSettlePhase.Commit
-        val cancelling = scope.settle?.phase == NavSettlePhase.Cancel
-        val outgoingCommit = scope.role == NavRole.Outgoing && committing && gesture != null
         if (depth <= 0f) {
-            val progress = (1f + depth).coerceIn(0f, 1f)
-            val pageScale = if (outgoingCommit) {
-                val releaseProgress = (1f - gesture.progress).coerceAtLeast(0.01f)
-                val post = (1f - progress / releaseProgress).coerceIn(0f, 1f)
-                val releaseEasedProgress = shapedTopProgress(releaseProgress, gesture)
-                val committedScale = 0.85f + (1f - 0.85f) * releaseEasedProgress
-                committedScale + (0.85f - committedScale) * post
-            } else {
-                val easedProgress = shapedTopProgress(progress, gesture)
-                0.85f + (1f - 0.85f) * easedProgress
-            }
-            val pivotX = if (gesture == null || gesture.swipeEdge == NavSwipeEdge.Left) 0.8f else 0.2f
+            val widthPx = scope.layoutSize.width.toFloat()
+            val heightPx = scope.layoutSize.height.toFloat()
+            val gesture = scope.gesture
+            val settle = scope.settle
+            // 手势结束后运行时会把 gesture 冻结到 settle 完成，所以「手指仍在驱动」= 有 gesture 且无 settle。
+            val liveGesture = gesture != null && settle == null
+            val followGesture = exitDirection == BackExitDirection.FollowGesture
+            val sign = exitDirectionSign(exitDirection, scope)
+            // p = 1 表示页面完整可见，p = 0 表示已完全退出。
+            val p = (1f + depth).coerceIn(0f, 1f)
+            val pageScale = 0.85f + (1f - 0.85f) * shapedTopProgress(p, gesture)
+            val pivotX = if (followGesture && gesture?.swipeEdge == NavSwipeEdge.Right) 0.2f else if (sign >= 0f) 0.8f else 0.2f
             val pivotY = gesturePivotY(gesture, heightPx)
             scaleX = snapScaleToPixelExtent(pageScale, widthPx)
             scaleY = scaleX
@@ -133,17 +128,25 @@ private fun scaleNavTransition(
                 pivotFractionX = pivotX,
                 pivotFractionY = pivotY,
             )
-            val rawTranslationX = if (gesture != null && (scope.settle == null || cancelling)) {
-                0f
-            } else if (outgoingCommit) {
-                val releaseProgress = (1f - gesture.progress).coerceAtLeast(0.01f)
-                val post = (1f - progress / releaseProgress).coerceIn(0f, 1f)
-                sign * post * widthPx
-            } else {
-                sign * (1f - progress) * widthPx
+            val translation = when {
+                // 跟手阶段：跟随手势档让页面跟着手指横向位移，固定方向档留在原位只做缩放。
+                liveGesture && followGesture -> sign * gesture.progress.coerceIn(0f, 1f) * widthPx
+
+                liveGesture -> 0f
+
+                // 跟随手势档：释放后由 p 连续收口，与跟手时的位移连续。
+                followGesture -> sign * (1f - p) * widthPx
+
+                // 固定方向档：从原位按提交时钟滑出（与拖动阶段 0 位移衔接），取消则回弹到原位。
+                settle?.phase == NavSettlePhase.Commit ->
+                    sign * (settle.elapsedMillis / ScaleCommitMillis).coerceIn(0f, 1f) * widthPx
+
+                settle?.phase == NavSettlePhase.Programmatic -> sign * (1f - p) * widthPx
+
+                else -> 0f
             }
             translationX = snapTranslationToPixelEdge(
-                translation = rawTranslationX,
+                translation = translation,
                 scale = scaleX,
                 extent = widthPx,
                 pivotFraction = pivotX,

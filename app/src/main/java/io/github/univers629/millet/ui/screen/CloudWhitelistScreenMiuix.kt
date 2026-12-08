@@ -300,8 +300,8 @@ private fun CloudWhitelistContent(
                         }
                         StatusTagMiuix(
                             label = "已装 ${uiState.installedPkgCount} / 共 ${uiState.tabPackageCount}",
-                            backgroundColor = colorScheme.secondaryContainer,
-                            contentColor = colorScheme.onSecondaryContainer,
+                            backgroundColor = colorScheme.secondaryContainerVariant,
+                            contentColor = colorScheme.onSecondaryContainerVariant,
                             fontSize = 13.sp
                         )
                     }

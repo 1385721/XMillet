@@ -415,16 +415,16 @@ private fun ProcessItemRowCard(
                             proc.unknownCount > 0 -> "状态未知"
                             else -> "运行中"
                         },
-                        backgroundColor = colorScheme.secondaryContainer,
-                        contentColor = colorScheme.onSecondaryContainer
+                        backgroundColor = colorScheme.secondaryContainerVariant,
+                        contentColor = colorScheme.onSecondaryContainerVariant
                     )
                 }
                 if (proc.isFrozen) {
                     if (proc.freezerTypes.isEmpty()) {
                         StatusTagMiuix(
                             label = "冻结方式未知",
-                            backgroundColor = colorScheme.secondaryContainer,
-                            contentColor = colorScheme.onSecondaryContainer
+                            backgroundColor = colorScheme.secondaryContainerVariant,
+                            contentColor = colorScheme.onSecondaryContainerVariant
                         )
                     } else {
                         for (fType in proc.freezerTypes) {
@@ -434,12 +434,12 @@ private fun ProcessItemRowCard(
                                 backgroundColor = if (modeColor != null) {
                                     Color(modeColor)
                                 } else {
-                                    colorScheme.secondaryContainer
+                                    colorScheme.secondaryContainerVariant
                                 },
                                 contentColor = if (modeColor != null) {
                                     Color.White
                                 } else {
-                                    colorScheme.onSecondaryContainer
+                                    colorScheme.onSecondaryContainerVariant
                                 }
                             )
                         }

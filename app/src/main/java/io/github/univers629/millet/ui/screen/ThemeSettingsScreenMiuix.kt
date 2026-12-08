@@ -66,16 +66,16 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Album1
-import top.yukonga.miuix.kmp.icon.symbol.Album2
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.BottomSplitScreen1
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.FlipRight
-import top.yukonga.miuix.kmp.icon.symbol.GesturePassword
 import top.yukonga.miuix.kmp.icon.symbol.Hd
 import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
+import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Show
 import top.yukonga.miuix.kmp.icon.symbol.SlowMotion
 import top.yukonga.miuix.kmp.icon.symbol.Theme
@@ -426,7 +426,7 @@ fun ThemeSettingsScreenMiuix(
                                     ArrowPreference(
                                         startAction = {
                                             Icon(
-                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Album2),
+                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Background),
                                                 contentDescription = null,
                                                 modifier = Modifier
                                                     .padding(end = 8.dp)
@@ -480,7 +480,7 @@ fun ThemeSettingsScreenMiuix(
                         SwitchPreference(
                             startAction = {
                                 Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.GesturePassword),
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Reset),
                                     contentDescription = null,
                                     modifier = Modifier
                                         .padding(end = 8.dp)
@@ -565,5 +565,3 @@ fun ThemeSettingsScreenMiuix(
         }
     )
 }
-
-

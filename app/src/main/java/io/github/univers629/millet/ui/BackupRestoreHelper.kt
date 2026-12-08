@@ -9,20 +9,28 @@ import io.github.univers629.millet.core.PolicyTemplateCodec
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
+import io.github.univers629.millet.core.UiPrefsKeys
+import io.github.univers629.millet.ui.model.TombSection
+import io.github.univers629.millet.ui.navigation.BackAnimationMode
+import io.github.univers629.millet.ui.navigation.BackExitDirection
+import io.github.univers629.millet.ui.theme.PopupMaterial
 import io.github.univers629.millet.ui.util.PolicyTemplateStore
+import top.yukonga.miuix.kmp.theme.ThemeColorSpec
+import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.Locale
 
 /**
- * 模块配置 JSON 备份导出、导入恢复与重置工具。
- * 导入先校验全部配置再按完整快照写入，重置仅写入 [PrefsDefaults] 定义的核心键。
+ * 模块配置与界面外观的 JSON 备份导出、导入恢复与重置工具。
+ * 导入先校验全部配置再按完整快照写入；备份中缺省的界面外观键保持本机原值，避免旧备份清空外观设置。
+ * 重置写入 [PrefsDefaults] 定义的核心键，并把界面外观恢复为出厂默认值。
  */
 object BackupRestoreHelper {
 
     private const val SCHEMA_KEY = "schemaVersion"
-    private const val SCHEMA_VERSION = 1
+    private const val SCHEMA_VERSION = 2
     private const val CUSTOM_TEMPLATES_KEY = PolicyTemplateStore.KEY_CUSTOM_TEMPLATES
 
     /** 曾出现在旧版 v1 备份中的已废弃键：导入时兼容忽略并按需迁移，不因未知键拒绝恢复。 */
@@ -67,10 +75,54 @@ object BackupRestoreHelper {
         PrefsKeys.IGNORE_NETWORK_WAKE_SET,
         PrefsKeys.DOWNLOAD_PROTECT_SET
     )
+    /** 界面外观的布尔键与缺省值：与 Hook 配置分开收集，互不覆盖。 */
+    private val UI_BOOLEAN_KEYS: Map<String, Boolean> = linkedMapOf(
+        UiPrefsKeys.COLOR_CUSTOMIZATION to false,
+        UiPrefsKeys.ENABLE_BLUR to true,
+        UiPrefsKeys.PROGRESSIVE_BLUR to true,
+        UiPrefsKeys.AMOLED_BLACK to false,
+        UiPrefsKeys.WIDE_SCREEN_RAIL to true,
+        UiPrefsKeys.BASIC_RAIL_COLLAPSED to false,
+        UiPrefsKeys.GLASS_RAIL_COLLAPSED to false,
+        UiPrefsKeys.SHOW_TOMB_STATS to PrefsDefaults.FREEZE_STATS,
+        UiPrefsKeys.PREDICTIVE_BACK to false,
+        UiPrefsKeys.SWIPE_BACK to true,
+    )
+
+    /** 手动强调色缺省值（小米蓝），与 UiThemeState 保持一致。 */
+    private val UI_DEFAULT_CUSTOM_KEY_COLOR = 0xFF2196F3.toInt()
+
+    private val UI_INT_KEYS: Map<String, Int> = linkedMapOf(
+        UiPrefsKeys.THEME_DARK_MODE to 0,
+        UiPrefsKeys.KEY_COLOR to 0,
+        UiPrefsKeys.LAST_CUSTOM_KEY_COLOR to UI_DEFAULT_CUSTOM_KEY_COLOR,
+        UiPrefsKeys.FLOATING_BAR_STYLE to 2,
+        UiPrefsKeys.POPUP_MATERIAL to PopupMaterial.Glass.preferenceIndex,
+        UiPrefsKeys.BACK_ANIMATION to BackAnimationMode.Miuix.preferenceIndex,
+        UiPrefsKeys.BACK_EXIT_DIRECTION to BackExitDirection.FollowGesture.preferenceIndex,
+    )
+
+    /** 整型 UI 键的合法取值，防止恢复出界面读不懂的档位。 */
+    private val UI_INT_RANGES: Map<String, IntRange> = mapOf(
+        UiPrefsKeys.THEME_DARK_MODE to 0..6,
+        UiPrefsKeys.FLOATING_BAR_STYLE to 0..2,
+        UiPrefsKeys.POPUP_MATERIAL to 0..1,
+        UiPrefsKeys.BACK_ANIMATION to 0..2,
+        UiPrefsKeys.BACK_EXIT_DIRECTION to 0..2,
+    )
+
+    private val UI_STRING_KEYS: Map<String, String> = linkedMapOf(
+        UiPrefsKeys.PALETTE_STYLE to ThemePaletteStyle.TonalSpot.name,
+        UiPrefsKeys.COLOR_SPEC to ThemeColorSpec.Spec2021.name,
+    )
 
     internal data class ParsedBackup(
         val booleans: Map<String, Boolean>,
         val sets: Map<String, Set<String>>,
+        val uiBooleans: Map<String, Boolean>,
+        val uiInts: Map<String, Int>,
+        val uiStrings: Map<String, String>,
+        val uiTombSections: Set<String>?,
         val oomProtectSet: Set<String>,
         val logType: String,
         val logLevel: String,
@@ -113,6 +165,21 @@ object BackupRestoreHelper {
         root.put(PrefsKeys.LOG_TYPE, sp.getString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE) ?: PrefsDefaults.LOG_TYPE)
         root.put(PrefsKeys.LOG_LEVEL, sp.getString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL) ?: PrefsDefaults.LOG_LEVEL)
 
+        for ((key, default) in UI_BOOLEAN_KEYS) {
+            root.put(key, sp.getBoolean(key, default))
+        }
+        for ((key, default) in UI_INT_KEYS) {
+            root.put(key, sp.getInt(key, default))
+        }
+        for ((key, default) in UI_STRING_KEYS) {
+            root.put(key, sp.getString(key, default) ?: default)
+        }
+        if (sp.contains(UiPrefsKeys.TOMB_SECTIONS)) {
+            val tombArray = JSONArray()
+            PrefReader.readUiStringSet(sp, UiPrefsKeys.TOMB_SECTIONS).sorted().forEach { tombArray.put(it) }
+            root.put(UiPrefsKeys.TOMB_SECTIONS, tombArray)
+        }
+
         val customTemplates = PolicyTemplateStore.loadCustom(sp)
         if (customTemplates.isNotEmpty()) {
             root.put(CUSTOM_TEMPLATES_KEY, PolicyTemplateCodec.encode(customTemplates))
@@ -136,7 +203,7 @@ object BackupRestoreHelper {
         }
         val version = if (root.has(SCHEMA_KEY)) {
             val value = root.get(SCHEMA_KEY)
-            require(value is Int && value == SCHEMA_VERSION) { "Unsupported backup schema" }
+            require(value is Int && value in 1..SCHEMA_VERSION) { "Unsupported backup schema" }
             value
         } else {
             0
@@ -147,6 +214,10 @@ object BackupRestoreHelper {
             require(
                 key == SCHEMA_KEY ||
                     key in PrefsKeys.ALL_KEYS ||
+                    key in UI_BOOLEAN_KEYS ||
+                    key in UI_INT_KEYS ||
+                    key in UI_STRING_KEYS ||
+                    key == UiPrefsKeys.TOMB_SECTIONS ||
                     key in DEPRECATED_KEYS ||
                     key == CUSTOM_TEMPLATES_KEY
             ) { "Unknown backup key: $key" }
@@ -194,6 +265,59 @@ object BackupRestoreHelper {
             }
         }
 
+        val parsedUiBooleans = LinkedHashMap<String, Boolean>(UI_BOOLEAN_KEYS.size)
+        for ((key, _) in UI_BOOLEAN_KEYS) {
+            if (root.has(key)) {
+                val value = root.get(key)
+                require(value is Boolean) { "Expected Boolean for $key" }
+                parsedUiBooleans[key] = value
+                recognizedFieldCount++
+            }
+        }
+        val parsedUiInts = LinkedHashMap<String, Int>(UI_INT_KEYS.size)
+        for ((key, _) in UI_INT_KEYS) {
+            if (root.has(key)) {
+                val value = root.get(key)
+                require(value is Int) { "Expected Int for $key" }
+                val range = UI_INT_RANGES[key]
+                if (range != null) {
+                    require(value in range) { "Out of range value for $key" }
+                }
+                parsedUiInts[key] = value
+                recognizedFieldCount++
+            }
+        }
+        val parsedUiStrings = LinkedHashMap<String, String>(UI_STRING_KEYS.size)
+        for ((key, _) in UI_STRING_KEYS) {
+            if (root.has(key)) {
+                val value = root.get(key)
+                require(value is String) { "Expected String for $key" }
+                val valid = when (key) {
+                    UiPrefsKeys.PALETTE_STYLE -> runCatching { ThemePaletteStyle.valueOf(value) }.isSuccess
+                    UiPrefsKeys.COLOR_SPEC -> runCatching { ThemeColorSpec.valueOf(value) }.isSuccess
+                    else -> false
+                }
+                require(valid) { "Invalid value for $key" }
+                parsedUiStrings[key] = value
+                recognizedFieldCount++
+            }
+        }
+        val parsedTombSections = if (root.has(UiPrefsKeys.TOMB_SECTIONS)) {
+            recognizedFieldCount++
+            val raw = root.get(UiPrefsKeys.TOMB_SECTIONS)
+            require(raw is JSONArray) { "Expected string array for ${UiPrefsKeys.TOMB_SECTIONS}" }
+            val sections = LinkedHashSet<String>()
+            for (index in 0 until raw.length()) {
+                val item = raw.get(index)
+                require(item is String) { "Invalid tomb section at index $index" }
+                if (item in TombSection.allIds) {
+                    sections.add(item)
+                }
+            }
+            sections
+        } else {
+            null
+        }
         val resolvedOomProtect = if (root.has(PrefsKeys.OOM_PROTECT_SET)) {
             recognizedFieldCount++
             parseOomProtectSet(root.get(PrefsKeys.OOM_PROTECT_SET))
@@ -260,6 +384,10 @@ object BackupRestoreHelper {
         return ParsedBackup(
             booleans = resolvedBooleans,
             sets = resolvedSets,
+            uiBooleans = parsedUiBooleans,
+            uiInts = parsedUiInts,
+            uiStrings = parsedUiStrings,
+            uiTombSections = parsedTombSections,
             oomProtectSet = sanitizedOomProtect,
             logType = resolvedLogType,
             logLevel = resolvedLogLevel,
@@ -278,6 +406,10 @@ object BackupRestoreHelper {
         return PrefReader.editAllAndNotify(sp, clearFirst = false) {
             for ((key, value) in parsed.booleans) putBoolean(key, value)
             for ((key, value) in parsed.sets) putStringSet(key, value)
+            for ((key, value) in parsed.uiBooleans) putBoolean(key, value)
+            for ((key, value) in parsed.uiInts) putInt(key, value)
+            for ((key, value) in parsed.uiStrings) putString(key, value)
+            parsed.uiTombSections?.let { putStringSet(UiPrefsKeys.TOMB_SECTIONS, it) }
             putStringSet(PrefsKeys.OOM_PROTECT_SET, parsed.oomProtectSet)
             putString(PrefsKeys.LOG_TYPE, parsed.logType)
             putString(PrefsKeys.LOG_LEVEL, parsed.logLevel)
@@ -346,6 +478,16 @@ object BackupRestoreHelper {
             for (key in STRING_SET_KEYS) {
                 putStringSet(key, PrefsDefaults.stringSetDefault(key))
             }
+            for ((key, default) in UI_BOOLEAN_KEYS) {
+                putBoolean(key, default)
+            }
+            for ((key, default) in UI_INT_KEYS) {
+                putInt(key, default)
+            }
+            for ((key, default) in UI_STRING_KEYS) {
+                putString(key, default)
+            }
+            putStringSet(UiPrefsKeys.TOMB_SECTIONS, TombSection.allIds)
             putStringSet(PrefsKeys.OOM_PROTECT_SET, PrefsDefaults.stringSetDefault(PrefsKeys.OOM_PROTECT_SET))
             putString(PrefsKeys.LOG_TYPE, PrefsDefaults.LOG_TYPE)
             putString(PrefsKeys.LOG_LEVEL, PrefsDefaults.LOG_LEVEL)

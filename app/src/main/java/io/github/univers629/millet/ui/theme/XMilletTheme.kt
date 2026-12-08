@@ -46,6 +46,7 @@ import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsDefaults
 import io.github.univers629.millet.core.PrefsKeys
+import io.github.univers629.millet.core.UiPrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.Colors
@@ -78,29 +79,29 @@ fun isInDarkTheme(): Boolean {
 class UiThemeState(private val prefs: SharedPreferences) {
 
     companion object {
-        private const val KEY_THEME_DARK_MODE = "ui_theme_dark_mode" // 0: 跟随系统, 1: 浅色, 2: 深色
-        private const val KEY_LAST_CUSTOM_KEY_COLOR = "ui_last_custom_key_color" // 手动强调色（关闭动态取色时恢复）
+        private const val KEY_THEME_DARK_MODE = UiPrefsKeys.THEME_DARK_MODE // 0: 跟随系统, 1: 浅色, 2: 深色
+        private const val KEY_LAST_CUSTOM_KEY_COLOR = UiPrefsKeys.LAST_CUSTOM_KEY_COLOR // 手动强调色（关闭动态取色时恢复）
         private val DEFAULT_CUSTOM_KEY_COLOR = 0xFF2196F3.toInt() // 默认强调色（小米蓝）
-        private const val KEY_KEY_COLOR = "ui_key_color"             // 0: 系统壁纸取色, 其余为 ARGB
-        private const val KEY_PALETTE_STYLE = "ui_palette_style"      // ThemePaletteStyle.name
-        private const val KEY_COLOR_CUSTOMIZATION = "ui_color_customization" // 取色定制总开关
-        private const val KEY_COLOR_SPEC = "ui_color_spec"           // ThemeColorSpec.name
-        private const val KEY_ENABLE_BLUR = "ui_enable_blur"         // 顶栏/底栏毛玻璃
+        private const val KEY_KEY_COLOR = UiPrefsKeys.KEY_COLOR             // 0: 系统壁纸取色, 其余为 ARGB
+        private const val KEY_PALETTE_STYLE = UiPrefsKeys.PALETTE_STYLE      // ThemePaletteStyle.name
+        private const val KEY_COLOR_CUSTOMIZATION = UiPrefsKeys.COLOR_CUSTOMIZATION // 取色定制总开关
+        private const val KEY_COLOR_SPEC = UiPrefsKeys.COLOR_SPEC           // ThemeColorSpec.name
+        private const val KEY_ENABLE_BLUR = UiPrefsKeys.ENABLE_BLUR         // 顶栏/底栏毛玻璃
         private const val KEY_FLOATING_BAR = "ui_floating_bar"       // 悬浮底栏
     private const val KEY_FLOATING_BAR_BLUR = "ui_floating_bar_blur" // 旧版液态玻璃标记，仅用于迁移到 ui_floating_bar_style
-        private const val KEY_SHOW_TOMB_STATS = "ui_show_tomb_stats"   // 底栏显示「墓碑统计」，默认开启
-    private const val KEY_FLOATING_BAR_STYLE = "ui_floating_bar_style" // 悬浮底栏样式（0 关闭 / 1 Miuix 玻璃 / 2 iOS 液态玻璃）
-        private const val KEY_PREDICTIVE_BACK = "ui_predictive_back"   // 预测性返回（OnBackInvoked 通道），默认关闭
-        private const val KEY_SWIPE_BACK = "ui_swipe_back"             // 横移返回手势，默认开启
-        private const val KEY_PROGRESSIVE_BLUR = "ui_progressive_blur" // 顶栏/底栏渐进式模糊
-        private const val KEY_POPUP_MATERIAL = "ui_popup_material"     // 弹出菜单材质（0 玻璃 / 1 纯色）
-        private const val KEY_AMOLED_BLACK = "ui_amoled_black"         // AMOLED 纯黑背景，默认关闭
-    private const val KEY_WIDE_SCREEN_RAIL = "ui_wide_screen_rail"  // 宽屏（平板/横屏手机）用侧栏替代底栏，默认开启
-private const val KEY_BASIC_RAIL_COLLAPSED = "ui_basic_rail_collapsed"  // 横屏侧栏（basic）收起状态，默认展开
-private const val KEY_GLASS_RAIL_COLLAPSED = "ui_glass_rail_collapsed"  // 横屏侧栏（glass）收起状态，默认展开在侧边
-        private const val KEY_TOMB_SECTIONS = "ui_tomb_sections"       // 墓碑统计页显示的板块
-        private const val KEY_BACK_ANIMATION = "ui_back_animation"     // 返回动画（0 Miuix 默认 / 1 无动画 / 2 Scale）
-        private const val KEY_BACK_EXIT_DIRECTION = "ui_back_exit_direction" // Scale 档的退出方向（0 跟随手势 / 1 向右 / 2 向左）
+        private const val KEY_SHOW_TOMB_STATS = UiPrefsKeys.SHOW_TOMB_STATS   // 底栏显示「墓碑统计」，默认开启
+    private const val KEY_FLOATING_BAR_STYLE = UiPrefsKeys.FLOATING_BAR_STYLE // 悬浮底栏样式（0 关闭 / 1 Miuix 玻璃 / 2 iOS 液态玻璃）
+        private const val KEY_PREDICTIVE_BACK = UiPrefsKeys.PREDICTIVE_BACK   // 预测性返回（OnBackInvoked 通道），默认关闭
+        private const val KEY_SWIPE_BACK = UiPrefsKeys.SWIPE_BACK             // 横移返回手势，默认开启
+        private const val KEY_PROGRESSIVE_BLUR = UiPrefsKeys.PROGRESSIVE_BLUR // 顶栏/底栏渐进式模糊
+        private const val KEY_POPUP_MATERIAL = UiPrefsKeys.POPUP_MATERIAL     // 弹出菜单材质（0 玻璃 / 1 纯色）
+        private const val KEY_AMOLED_BLACK = UiPrefsKeys.AMOLED_BLACK         // AMOLED 纯黑背景，默认关闭
+    private const val KEY_WIDE_SCREEN_RAIL = UiPrefsKeys.WIDE_SCREEN_RAIL  // 宽屏（平板/横屏手机）用侧栏替代底栏，默认开启
+private const val KEY_BASIC_RAIL_COLLAPSED = UiPrefsKeys.BASIC_RAIL_COLLAPSED  // 横屏侧栏（basic）收起状态，默认展开
+private const val KEY_GLASS_RAIL_COLLAPSED = UiPrefsKeys.GLASS_RAIL_COLLAPSED  // 横屏侧栏（glass）收起状态，默认展开在侧边
+        private const val KEY_TOMB_SECTIONS = UiPrefsKeys.TOMB_SECTIONS       // 墓碑统计页显示的板块
+        private const val KEY_BACK_ANIMATION = UiPrefsKeys.BACK_ANIMATION     // 返回动画（0 Miuix 默认 / 1 无动画 / 2 Scale）
+        private const val KEY_BACK_EXIT_DIRECTION = UiPrefsKeys.BACK_EXIT_DIRECTION // Scale 档的退出方向（0 跟随手势 / 1 向右 / 2 向左）
         private const val KEY_COLOR_CUSTOMIZATION_V2 = "ui_color_customization_v2" // 旧版莫奈开关迁移标记
         private const val KEY_TOMB_SECTIONS_V2 = "ui_tomb_sections_v2" // 板块偏好迁移标记（新增「深睡归因」后置位）
         private const val KEY_TOMB_SECTIONS_V3 = "ui_tomb_sections_v3" // 板块偏好迁移标记（补回「系统记录」后置位）
@@ -297,6 +298,70 @@ private const val KEY_GLASS_RAIL_COLLAPSED = "ui_glass_rail_collapsed"  // 横�
             .putBoolean(KEY_ENABLE_BLUR, mode.enabled)
             .putBoolean(KEY_PROGRESSIVE_BLUR, mode.progressive)
             .apply()
+    }
+    /**
+     * 从 SharedPreferences 重新读取全部界面外观设置。
+     *
+     * 备份恢复、恢复默认值等外部写入不经过本类的 setter，因此需要显式同步内存状态。
+     */
+    fun reloadFromPrefs() {
+        darkMode = prefs.getInt(KEY_THEME_DARK_MODE, 0)
+        lastCustomKeyColor = prefs.getInt(KEY_LAST_CUSTOM_KEY_COLOR, DEFAULT_CUSTOM_KEY_COLOR)
+        keyColor = prefs.getInt(KEY_KEY_COLOR, 0)
+        paletteStyle = runCatching {
+            ThemePaletteStyle.valueOf(
+                prefs.getString(KEY_PALETTE_STYLE, ThemePaletteStyle.TonalSpot.name)
+                    ?: ThemePaletteStyle.TonalSpot.name
+            )
+        }.getOrDefault(ThemePaletteStyle.TonalSpot)
+        colorSpec = runCatching {
+            ThemeColorSpec.valueOf(
+                prefs.getString(KEY_COLOR_SPEC, ThemeColorSpec.Spec2021.name)
+                    ?: ThemeColorSpec.Spec2021.name
+            )
+        }.getOrDefault(ThemeColorSpec.Spec2021)
+        colorCustomizationEnabled = prefs.getBoolean(KEY_COLOR_CUSTOMIZATION, false)
+        enableBlur = prefs.getBoolean(KEY_ENABLE_BLUR, true)
+        enableProgressiveBlur = prefs.getBoolean(KEY_PROGRESSIVE_BLUR, true)
+        floatingBottomBarStyle = if (prefs.contains(KEY_FLOATING_BAR_STYLE)) {
+            prefs.getInt(KEY_FLOATING_BAR_STYLE, 2).coerceIn(0, 2)
+        } else when {
+            !prefs.getBoolean(KEY_FLOATING_BAR, true) -> 0
+            prefs.getBoolean(KEY_FLOATING_BAR_BLUR, true) -> 2
+            else -> 1
+        }
+        enableWideScreenRail = prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true)
+        basicRailCollapsed = prefs.getBoolean(KEY_BASIC_RAIL_COLLAPSED, false)
+        glassRailCollapsed = prefs.getBoolean(KEY_GLASS_RAIL_COLLAPSED, false)
+        enablePredictiveBack = prefs.getBoolean(KEY_PREDICTIVE_BACK, false)
+        enableSwipeBack = prefs.getBoolean(KEY_SWIPE_BACK, true)
+        backAnimation = BackAnimationMode.fromPreferenceIndex(
+            prefs.getInt(KEY_BACK_ANIMATION, BackAnimationMode.Miuix.preferenceIndex)
+        )
+        backExitDirection = BackExitDirection.fromPreferenceIndex(
+            prefs.getInt(KEY_BACK_EXIT_DIRECTION, BackExitDirection.FollowGesture.preferenceIndex)
+        )
+        amoledBlack = prefs.getBoolean(KEY_AMOLED_BLACK, false)
+        popupMaterial = PopupMaterial.fromPreferenceIndex(
+            prefs.getInt(KEY_POPUP_MATERIAL, PopupMaterial.Glass.preferenceIndex)
+        )
+        tombSections = TombSection.parse(prefs.getStringSet(KEY_TOMB_SECTIONS, null)?.toSet())
+        showTombStatsTab = syncTombStatsValue()
+    }
+
+    private fun syncTombStatsValue(): Boolean =
+        if (prefs.contains(PrefsKeys.FREEZE_STATS)) {
+            PrefReader.readUiBoolean(prefs, PrefsKeys.FREEZE_STATS)
+        } else {
+            prefs.getBoolean(KEY_SHOW_TOMB_STATS, PrefsDefaults.FREEZE_STATS)
+        }
+
+    init {
+        // 备份恢复与恢复默认值会绕过本类直接写 SharedPreferences；
+        // 监听 ui_* 键把内存状态同步回来，避免设置页停留在旧值。
+        prefs.registerOnSharedPreferenceChangeListener { _, key ->
+            if (key != null && key.startsWith("ui_")) reloadFromPrefs()
+        }
     }
 
     /**

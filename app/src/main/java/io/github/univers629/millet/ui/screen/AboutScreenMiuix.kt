@@ -1071,6 +1071,11 @@ private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
         tag = "双开隔离",
         content = "小米双开运行在独立用户空间（User 999，UID 前缀 999）。XMillet 为主用户与双开实例分别编码策略键，免冻白名单、消息应用、强制冻结、下载防误冻与 OOM 留存均按实例独立生效、互不串扰，且调整双开策略时不会误改系统按包名共享的电池优化模式。"
     ),
+    KnowledgeArticle(
+        title = "9. FCM 推送与 Google Play 服务（GMS）",
+        tag = "推送保活",
+        content = "FCM 消息先由 Google Play 服务中转：GMS 一旦被冻结，长连接随之断开，只能等亮屏补投。把「Google Play 服务」加入「消息应用」或免冻白名单后，模块保持其不冻结，并在每次推送到达后为目标应用保留约 20 秒运行宽限，息屏深睡即可即时收信；未加入时，严格冻结下 FCM 不保证即时送达，可改用 HyperOS_FCM_Live、fcmfix 或系统 Doze 白名单兜底。"
+    ),
 )
 
 private val ABOUT_OPEN_SOURCE_SECTIONS = listOf(

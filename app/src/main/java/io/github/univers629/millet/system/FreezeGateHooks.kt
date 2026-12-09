@@ -255,6 +255,7 @@ object FreezeGateHooks {
             reason,
             prefs,
             pushHandoffActive = SystemState.isPushHandoffActive(uid),
+            proxyNotifyCovered = SystemState.isProxyNotifyCovered(uid),
         ) as? ThawGateVerdict.Intercept)?.rule
 
     private fun recordThawIntercept(uid: Int, pkg: String?, reason: String, rule: InterceptRule, prefs: PrefsSnapshot) {
@@ -1083,6 +1084,9 @@ object FreezeGateHooks {
                 if (BroadcastGovernancePolicy.isProxyNotifyPushSender(pushCaller)) {
                     // MiPush / 厂商推送会由推送服务代发通知栏消息，保持冻结即可拿到通知；
                     // 再放行应用侧唤醒会让应用自己又弹一条，出现「两条一样的通知」。
+                    // 记为该应用的推送由推送服务代发通知，后续它自身的广播唤醒持续被闸门拦下，
+                    // 与 v1.5.1 针对 QQ 的固定拦截语义一致。
+                    SystemState.markProxyNotifyCovered(calleeUid)
                     if (prefs.isLog) {
                         Logger.info("系统推送代发通知，保持冻结: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
                     }

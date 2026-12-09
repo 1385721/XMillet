@@ -240,12 +240,16 @@ internal object GateDecision {
 
     /**
      * 解冻闸门统一裁决（供 S20/S21/S24/S26/S27 共用）。
+     *
+     * @param pushHandoffActive 系统推送刚投递过「需要应用自己构建通知」的广播，窗口内放行一次广播解冻
+     * @param proxyNotifyCovered 系统推送刚替该应用代发过通知，窗口内继续拦截它自身的广播唤醒以免重复通知
      */
     fun decideThaw(
         ctx: AppGateContext,
         reason: String,
         prefs: PrefsSnapshot,
         pushHandoffActive: Boolean = false,
+        proxyNotifyCovered: Boolean = false,
     ): ThawGateVerdict {
         val pkgs = ctx.allPackages
         if (!ctx.isGreezeReady ||
@@ -291,8 +295,10 @@ internal object GateDecision {
             AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) &&
                 !allowedForActiveMessage &&
                 !(pushHandoffActive && FreezeReasonClassifier.isBroadcastThawReason(reason)) &&
+                // 广播类解冻维持历史语义（消息应用靠自身广播/长连接唤醒收消息）；
+                // 仅当该应用的推送由推送服务代发通知时继续拦截其自身广播唤醒，避免重复通知。
                 (!FreezeReasonClassifier.isAllowedThawReason(reason) ||
-                    FreezeReasonClassifier.isBroadcastThawReason(reason)) ->
+                    (proxyNotifyCovered && FreezeReasonClassifier.isBroadcastThawReason(reason))) ->
                 InterceptRule.BLOCK_THAW
             else -> null
         }

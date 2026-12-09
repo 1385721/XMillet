@@ -56,11 +56,11 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 
 修复（已实现）：把「广播一律拦」收窄为「仅当推送服务刚替该应用代发过通知时拦」：
 
-- `system/SystemState.kt` 新增 `markProxyNotifyCovered()` / `isProxyNotifyCovered()`：`isAllowBroadcast` 识别到代理推送发送方（`PUSH_PROXY_NOTIFY_SENDERS`）时标记目标 UID，TTL 120s、容量 64，热重载清空；
+- `system/SystemState.kt` 新增 `markProxyNotifyCovered()` / `isProxyNotifyCovered()`：`isAllowBroadcast` 识别到代理推送发送方（`PUSH_PROXY_NOTIFY_SENDERS`）时标记目标 UID，标记在模块生命周期内持续有效（容量 64，热重载清空）；
 - `system/FreezeGateHooks.kt` 的推送分支对 `isProxyNotifyPushSender` 命中者打标记；
 - `core/GateDecision.kt` 的 `BLOCK_THAW` 条件改为 `!isAllowedThawReason(reason) || (proxyNotifyCovered && isBroadcastThawReason(reason))`。
 
-效果：微信等自建推送应用恢复 v1.5.1 的广播唤醒；QQ 这类由 MiPush 代发通知的应用在收到推送后的 120s 内仍被拦，不会重复通知。
+效果：微信等自建推送应用恢复 v1.5.1 的广播唤醒；QQ 这类由 MiPush 代发通知的应用一旦被观察到一次代发通知，其自身广播唤醒会持续被拦（等价于 v1.5.1 的 QQ 固定拦截），不会重复通知。
 
 待验证（E3）。
 

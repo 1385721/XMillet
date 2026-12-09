@@ -52,7 +52,7 @@
 
 ### 2. 分应用策略
 - 支持应用策略配置与双开空间（user 999）独立分组。七个应用集合区分主用户与 user 999，UID 入口按目标用户裁决；系统仅接收裸包名的全局名单不保证跨用户独立
-- 广播策略联动 `isAllowBroadcast` / `deferBroadcastForMiui`（HyperOS 2.0 及以上；更早版本缺少对应接口，自检时标为版本差异），常规消息放行仍受严格策略与安全豁免裁决，不保证严格冻结时 FCM 即时送达。模块不承担 GMS 心跳保活或专用推送唤醒
+- 广播策略联动 `isAllowBroadcast` / `deferBroadcastForMiui`（按 ROM 实际接口判定，缺失时自检标记版本差异），常规消息放行仍受严格策略与安全豁免裁决，不保证严格冻结时 FCM 即时送达。模块不承担 GMS 心跳保活或专用推送唤醒，需要心跳保活的用户请配合 `HyperOS_FCM_Live`（HyperGreeze）、`fcmfix` 或 `universal-gms-doze`，或执行 `adb shell dumpsys deviceidle whitelist +com.google.android.gms` 把 GMS 加入系统 Doze 白名单（本模块 P37/P8 会阻止 ForceDoze 息屏时将其还原）
 - 云名单与宿主特判兼容：直接走系统 `GlobalFeatureConfigureHelper` 读取云端三表，不自行篡改解析底层数据库，并在后台将「消息应用」同步进系统 `mAurogonAlarmAllowList` 闹钟唤醒白名单
 - 支持系统/三方应用筛选、搜索定位，以及配置 JSON 备份/恢复与 `bugreport-*.tar.gz` 诊断日志打包分享
 

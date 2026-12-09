@@ -9,6 +9,7 @@
 | [小米官方 Millet / Greeze 架构分析](./official-millet-architecture.md) | MIUI 14 与 HyperOS 1–4 的内核模块、`millet_monitor` 进程模型、Netlink 协议、`millet_pkg` 网络统计与不丢包证据、cgroup 冻结粒度及双开应用（`userId = 999`）跨代演进 |
 | [跨代 Hook 点位与适配矩阵](./hook-points-matrix.md) | `system_server`（`S*`）与 `com.miui.powerkeeper`（`P*`）全部 Hook 点位清单、签名跨代变化、能力探测门控、冻结/解冻/广播闸门规则及省电策略保护机制 |
 | [Doze 状态机、强制深睡与阻断因素](./doze-state-machine-and-blockers.md) | `DeviceIdleController` 状态流转与 OS3/OS4 `QUICK_DOZE_DELAY`、系统拒绝深睡的阻断条件、强制深睡四点联动（`S14`/`S34`/`S41`/`S42`）、多通道观测（`S38`/`S39`/`S40`）与诊断排查命令 |
+| [冻结链路遗留问题：分类、二分验证与修复计划](./freeze-gate-followups-bisect.md) | 延后 Alarm 回放丢失、`decideThaw` 未冻结短路、微信零 handoff、fcmfix 冻结、高频冻结抖动与日志重复六项问题的代码定位、二分验证矩阵与修复批次 |
 
 ## 覆盖的系统代次与基准版本
 

@@ -61,7 +61,7 @@ enum class PolicyFlag(
         PrefsKeys.FORBID_SYNC_BINDER_SET,
         "阻止同步 Binder 唤醒",
         "拦截 Sync Binder 与 MilletHandler 唤醒（依附强制冻结）；" +
-            "Check Binder 是系统因在途 Binder 事务发起的保护性解冻，拦截后调用方可能等待 5 秒超时，仅在极端省电场景勾选",
+            "Check Binder 是系统因在途 Binder 事务发起的保护性解冻，拦截后调用方可能等待 5 秒超时",
         PolicyRole.FORCE_DEPENDENT,
     ),
     IGNORE_NETWORK_WAKE(
@@ -317,9 +317,10 @@ object PolicyTemplatePresets {
             flags = setOf(
                 PolicyFlag.FORCE_FREEZE,
                 PolicyFlag.BLOCK_THAW,
+                PolicyFlag.FORBID_SYNC,
                 PolicyFlag.MESSAGE,
             ),
-            description = "离开前台快速冻结，压制后台服务等非消息唤醒；保留深睡网络、长连接保活、内核网络包、官方推送唤醒与 Check Binder 系统检查解冻，保障息屏与深睡下消息和来电秒冻秒解。",
+            description = "离开前台快速冻结，压制同步 Binder、后台服务等非消息唤醒；保留深睡网络、长连接保活、内核网络包与官方推送唤醒，保障息屏与深睡下消息和来电秒冻秒解。",
             builtIn = true,
             badge = "新",
         ),
@@ -340,8 +341,8 @@ object PolicyTemplatePresets {
         PolicyTemplate(
             id = "builtin_battery",
             name = "省电优先",
-            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW),
-            description = "强冻结并压制后台解冻与冻结态非闹钟 Alarm，基本只在打开时运行。适合偶尔使用、爱自启的应用。",
+            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC),
+            description = "强冻结并压制后台解冻、同步 Binder 与冻结态非闹钟 Alarm，基本只在打开时运行。适合偶尔使用、爱自启的应用。",
             builtIn = true,
         ),
         PolicyTemplate(
@@ -350,6 +351,7 @@ object PolicyTemplatePresets {
             flags = setOf(
                 PolicyFlag.FORCE_FREEZE,
                 PolicyFlag.BLOCK_THAW,
+                PolicyFlag.FORBID_SYNC,
                 PolicyFlag.IGNORE_NETWORK_WAKE,
             ),
             description = "在省电优先基础上忽略网络唤醒并全天候延后自身非闹钟 Alarm，冻结持续到手动打开或系统级 FCM/MiPush 广播到达。",

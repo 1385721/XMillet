@@ -13,6 +13,7 @@ import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
 import io.github.univers629.millet.core.InterceptRule
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.BroadcastGovernancePolicy
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
@@ -217,7 +218,11 @@ object FreezeGateHooks {
             serviceRoleProvider = {
                 var resolved = ServiceRoleProtection.NONE
                 for (candidate in allPackages) {
-                    val role = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, candidate, uid)
+                    // 必须走同步解析：异步缓存在 30s TTL 过期后先返回 null（=未就绪），
+                    // 会导致每轮第一次冻结被「保守保护」拦下，应用因此长期保持热态。
+                    val role = ActiveImeTracker.resolveServiceRoleProtectionSync(
+                        SystemState.systemContext, candidate, uid,
+                    )
                     if (role.blocksFreeze) {
                         resolved = role
                         break
@@ -249,6 +254,7 @@ object FreezeGateHooks {
             buildSystemGateContext(uid, pkg, includeGreezeLiveForeground = true),
             reason,
             prefs,
+            pushHandoffActive = SystemState.isPushHandoffActive(uid),
         ) as? ThawGateVerdict.Intercept)?.rule
 
     private fun recordThawIntercept(uid: Int, pkg: String?, reason: String, rule: InterceptRule, prefs: PrefsSnapshot) {
@@ -492,6 +498,7 @@ object FreezeGateHooks {
                     Logger.logEvent(Logger.Level.INFO, "FAH判断白名单阻断冻结", pkg, uid, reason)
                     param.blockSafely()
                 }
+                GateReason.SELF_PROTECT -> param.blockSafely()
                 GateReason.DEFAULT_IME -> {
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}为当前默认输入法，免予冻结")
                     param.blockSafely()
@@ -665,8 +672,22 @@ object FreezeGateHooks {
             Int::class.javaPrimitiveType!!,
             String::class.java
         ),
-        mode = HookMode.AFTER,
-        gate = { PrefReader.systemPrefs.simplifyLog },
+        mode = HookMode.BEFORE_AND_AFTER,
+        gate = { true },
+        before = { param ->
+            if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val pid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val reason = (param.args.getOrNull(2) as? String) ?: return@HookSpec
+            val uid = uidForPid(pid)
+            if (uid < 10000) return@HookSpec
+            val pkg = SystemState.getPackageNameForUid(uid) ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            val rule = thawInterceptRule(uid, pkg, reason, prefs) ?: return@HookSpec
+            if (param.blockSafely()) {
+                recordThawIntercept(uid, pkg, reason, rule, prefs)
+            }
+        },
         after = { param ->
             if (!PrefReader.systemPrefs.simplifyLog) return@HookSpec
             val succeeded = (param.result as? Boolean) ?: false
@@ -1053,6 +1074,26 @@ object FreezeGateHooks {
             val calleePkg = (param.args.getOrNull(3) as? String)?.takeIf { it.isNotEmpty() }
                 ?: SystemState.getPackageNameForUid(calleeUid)
                 ?: return@HookSpec param.invokeOriginal()
+            // 官方推送通道（小米推送/Play 推送等）的投递：应用热态时推送侧会把消息转交给在线应用，
+            // 若此时仍按「禁止后台解冻」拒绝随后的广播解冻，消息与通知会一起落空。
+            // 这里只对「验证过的发送方 + 推送动作」打一个短窗口标记，让闸门放行这一次广播解冻。
+            val pushAction = param.args.getOrNull(4) as? String
+            val pushCaller = (param.args.getOrNull(1) as? String)?.takeIf { it.isNotEmpty() }
+            if (BroadcastGovernancePolicy.isVerifiedPushBroadcast(pushAction, pushCaller)) {
+                if (BroadcastGovernancePolicy.isProxyNotifyPushSender(pushCaller)) {
+                    // MiPush / 厂商推送会由推送服务代发通知栏消息，保持冻结即可拿到通知；
+                    // 再放行应用侧唤醒会让应用自己又弹一条，出现「两条一样的通知」。
+                    if (prefs.isLog) {
+                        Logger.info("系统推送代发通知，保持冻结: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
+                    }
+                } else {
+                    SystemState.markPushHandoff(calleeUid)
+                    if (prefs.isLog) {
+                        Logger.info("系统推送放行解冻窗口: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
+                    }
+                    return@HookSpec true
+                }
+            }
             when (val verdict = GateDecision.decideBroadcastAllow(buildSystemGateContext(calleeUid, calleePkg), prefs)) {
                 is BroadcastGateVerdict.Intercept -> {
                     recordThawIntercept(calleeUid, calleePkg, "broadcast", verdict.rule, prefs)

@@ -57,6 +57,35 @@ object SystemState {
     var lastToFrontPackage: String = ""
 
     /**
+     * 系统推送 handoff 有效期。
+     *
+     * 应用热态（进程仍在、只是被冻结）时，小米推送会把消息转交给在线应用而不再自己投递通知；
+     * 若此时解冻闸门仍按「禁止后台解冻」拒绝该广播解冻，消息与通知会同时落空。
+     * 因此 S24 识别到「验证过的系统推送广播」时给收件 UID 打一个短标记，
+     * 解冻闸门对该标记窗口内的广播解冻放行一次，应用弹完通知后照常回冻。
+     */
+    private const val PUSH_HANDOFF_TTL_MS = 3000L
+
+    private val pushHandoffUids = ConcurrentHashMap<Int, Long>()
+
+    /** 标记该 UID 刚收到「验证过的系统推送广播」，供解冻闸门在窗口内放行。 */
+    fun markPushHandoff(uid: Int) {
+        if (uid < 0) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        pushHandoffUids.keys.removeIf { now - (pushHandoffUids[it] ?: 0L) > PUSH_HANDOFF_TTL_MS }
+        pushHandoffUids[uid] = now
+    }
+
+    /** 该 UID 是否处于系统推送 handoff 窗口内（窗口内多次解冻裁决都放行，避免被后续闸门二次拦截）。 */
+    fun isPushHandoffActive(uid: Int): Boolean {
+        val at = pushHandoffUids[uid] ?: return false
+        return android.os.SystemClock.elapsedRealtime() - at <= PUSH_HANDOFF_TTL_MS
+    }
+
+    /** 热重载时清除推送 handoff 标记，避免旧代实例的残留状态。 */
+    fun clearPushHandoff() = pushHandoffUids.clear()
+
+    /**
      * 判断包名当前是否处于系统前台或用户可见状态（如分屏/小窗/顶层 Activity）。
      *
      * 先匹配 [lastToFrontPackage]；否则读 [ForegroundState] 的异步快照。快照缺失时按「可能在前台」

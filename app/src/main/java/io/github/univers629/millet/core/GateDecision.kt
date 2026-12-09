@@ -23,6 +23,7 @@ enum class GateReason(
     ACTIVE_LOW_LATENCY_CODEC("low_latency_codec", "低延迟硬件视频解码保护", blocksFreeze = true, recordsProtectStat = true),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
     ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
+    SELF_PROTECT("self_protect", "模块自身保护", blocksFreeze = true, recordsProtectStat = false),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
 
@@ -164,6 +165,7 @@ internal object GateDecision {
         if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) {
             return GateReason.BUILTIN_PROTECT
         }
+        if (pkgs.any { it == BuiltinProtect.SELF_PACKAGE }) return GateReason.SELF_PROTECT
         when (ctx.serviceRoleProtection()) {
             ServiceRoleProtection.DEFAULT_IME -> return GateReason.DEFAULT_IME
             ServiceRoleProtection.ACCESSIBILITY -> return GateReason.ACCESSIBILITY_SERVICE
@@ -243,6 +245,7 @@ internal object GateDecision {
         ctx: AppGateContext,
         reason: String,
         prefs: PrefsSnapshot,
+        pushHandoffActive: Boolean = false,
     ): ThawGateVerdict {
         val pkgs = ctx.allPackages
         if (!ctx.isGreezeReady ||
@@ -275,8 +278,6 @@ internal object GateDecision {
         val normReason = FreezeReasonClassifier.normalizeReason(reason)
         val allowedForActiveMessage = isActiveMessageApp && (normReason == "mipush" || normReason == "alarm")
         val rule = when {
-            "com.tencent.mobileqq" in pkgs && reason.trim().equals("broadcast", ignoreCase = true) ->
-                InterceptRule.HARD_RULE
             FreezeReasonClassifier.isSyncBinderThawReason(reason) &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.forbidSyncBinderSet, pkgs, ctx.uid) ->
                 InterceptRule.FORBID_SYNC_BINDER
@@ -289,7 +290,9 @@ internal object GateDecision {
                 InterceptRule.NO_SCREEN_ON_THAW
             AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) &&
                 !allowedForActiveMessage &&
-                !FreezeReasonClassifier.isAllowedThawReason(reason) ->
+                !(pushHandoffActive && FreezeReasonClassifier.isBroadcastThawReason(reason)) &&
+                (!FreezeReasonClassifier.isAllowedThawReason(reason) ||
+                    FreezeReasonClassifier.isBroadcastThawReason(reason)) ->
                 InterceptRule.BLOCK_THAW
             else -> null
         }

@@ -232,6 +232,12 @@ object FreezeReasonClassifier {
             norm.contains("media button")
     }
 
+    /** 广播/接收器触发的解冻：禁止后台解冻 目标默认拦截，避免推送把应用从墓碑里拉起来。 */
+    fun isBroadcastThawReason(reason: String): Boolean {
+        val norm = normalizeReason(reason)
+        return norm.startsWith("broadcast") || norm.startsWith("bc action") || norm.startsWith("receiver")
+    }
+
     fun isToFrontReason(reason: String): Boolean =
         isToFrontNormalized(normalizeReason(reason))
 

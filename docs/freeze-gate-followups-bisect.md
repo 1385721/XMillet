@@ -52,7 +52,7 @@ if (!ctx.isUidFrozen()) return ThawGateVerdict.Allow(ThawAllowReason.NOT_FROZEN)
     FreezeReasonClassifier.isBroadcastThawReason(reason))
 ```
 
-v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawReason()` 本身把 `broadcast` / `receiver` 视为允许原因。微信没有官方推送，靠自建 MSF 的广播唤醒收消息，于是「强冻消息唤醒」模板（`FORCE_FREEZE + BLOCK_THAW + FORBID_SYNC + MESSAGE`）下广播解冻全被拦，表现为「深睡息屏收不到即时消息」。
+v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawReason()` 本身把 `broadcast` / `receiver` 视为允许原因。微信没有官方推送，靠自建 MSF 的广播唤醒收消息，于是「强冻消息唤醒」模板（`FORCE_FREEZE + BLOCK_THAW + FORBID_SYNC + MESSAGE`）下广播解冻全被拦，深睡息屏收不到即时消息。
 
 修复（已实现）：把「广播一律拦」收窄为「仅当推送服务刚替该应用代发过通知时拦」：
 
@@ -128,3 +128,21 @@ ROM 证据：
 3. ③ 已按「代发通知应用持续拦截」实现（`SystemState.proxyNotifyCoveredUids`，无 TTL），需 E3 验证微信恢复即时收消息且 QQ 不再重复通知。
 4. ④ 不做：fcmfix 与冻结策略不冲突，交由用户自行决定。
 5. A 已实现（Check Binder 拦截日志聚合）；C 已回退（内置模板保持原有 `FORBID_SYNC` 预设，防止旧用户被静默改行为）；④ 不做（与 fcmfix 不冲突，交给用户自行决定）。
+
+## 六、GMS 与 FCM：系统推送服务免冻（设备实验记录）
+
+用户报告「1.5.1 息屏深睡时 GMS 推送能响、新版本不响」，随后在真机（OS3.0.304.0，Android 16）上做了五轮对照：
+
+| 实验 | 配置 | 结果 |
+| --- | --- | --- |
+| 2 | GMS 在「消息应用」，照常冻结 | 息屏即冻结；仅收到广播性解冻，通知要亮屏才看到 |
+| 4 | 同上，息屏 3 分钟后再发 | 16:20:27–16:20:52 全冻结且零推送；按电源键亮屏**同一秒** FCM 到达 |
+| 5 | GMS 加入「免冻白名单」 | 16:30:02 进入深度睡眠（IDLE）后，16:31:02–16:32:50 六次推送全部在息屏到达，通知正常入队 |
+
+结论：**GMS 被冻结，FCM 套接字就断，推送只能等亮屏补投**；「消息应用」身份只提供广播放行，不保活 GMS 连接。另外观察到 Greeze 解冻后固定 5 秒重冻（`PolicyMaker.BINDER_DELAYED_TIME`），FCM 应用来不及建连，会触发推送重试（实验 5 中同一消息重试 5 次才成功）。
+
+实现（不加新开关）：
+
+- `GateReason.SYSTEM_PUSH_SERVICE`：`com.google.android.gms` / `com.google.android.gsf` 出现在 `messageAppSet` 中时保持免冻（`BuiltinProtect.SYSTEM_PUSH_PACKAGES`），等价于用户手动加白名单。
+- `GateReason.PUSH_WAKE_GRACE`：被验证过的系统推送唤醒后给该 UID 20 秒免冻宽限（`SystemState.markPushWakeGrace`），让应用有时间建连、拉消息、构建通知；窗口结束照常回冻。
+- 两个原因均 `recordsProtectStat = false`，不污染「保护统计」。

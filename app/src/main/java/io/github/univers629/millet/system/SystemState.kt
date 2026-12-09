@@ -84,6 +84,33 @@ object SystemState {
     }
 
     /**
+     * 推送唤醒后的运行宽限窗口。
+     *
+     * Greeze 在解冻后固定按 `PolicyMaker.BINDER_DELAYED_TIME`（5 秒）重新冻结，而 FCM 应用拿到唤醒后
+     * 还要重建连接、拉取消息、构建通知，5 秒往往不够，导致推送反复重试或通知延迟。
+     * 这里给被验证推送唤醒的应用一个更长的免冻窗口，窗口结束后照常回冻。
+     */
+    private const val PUSH_WAKE_GRACE_MS = 20_000L
+    private const val PUSH_WAKE_GRACE_MAX = 64
+
+    private val pushWakeGraceUntil = ConcurrentHashMap<Int, Long>()
+
+    /** 标记该 UID 刚被验证过的系统推送唤醒，宽限窗口内冻结闸门不执行冻结。 */
+    fun markPushWakeGrace(uid: Int) {
+        if (uid < 0) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        pushWakeGraceUntil.keys.removeIf { (pushWakeGraceUntil[it] ?: 0L) <= now }
+        if (pushWakeGraceUntil.size >= PUSH_WAKE_GRACE_MAX && !pushWakeGraceUntil.containsKey(uid)) {
+            pushWakeGraceUntil.entries.minByOrNull { it.value }?.let { pushWakeGraceUntil.remove(it.key) }
+        }
+        pushWakeGraceUntil[uid] = now + PUSH_WAKE_GRACE_MS
+    }
+
+    /** 该 UID 是否仍在推送唤醒宽限窗口内。 */
+    fun isPushWakeGraceActive(uid: Int): Boolean =
+        (pushWakeGraceUntil[uid] ?: return false) > android.os.SystemClock.elapsedRealtime()
+
+    /**
      * 「系统推送由推送服务代发通知」的应用记录。
      *
      * MiPush / 厂商推送在目标冻结时会由推送进程自己渲染通知，随后系统仍会给应用投递一次唤醒广播；
@@ -107,10 +134,11 @@ object SystemState {
     /** 该 UID 的推送是否由推送服务代发通知（是则其自身广播唤醒应持续拦截）。 */
     fun isProxyNotifyCovered(uid: Int): Boolean = proxyNotifyCoveredUids.containsKey(uid)
 
-    /** 热重载时清除推送 handoff 与「推送代发通知」标记，避免旧代实例的残留状态。 */
+    /** 热重载时清除推送 handoff、「推送代发通知」与推送 wakes 宽限标记，避免旧代实例的残留状态。 */
     fun clearPushState() {
         pushHandoffUids.clear()
         proxyNotifyCoveredUids.clear()
+        pushWakeGraceUntil.clear()
     }
 
     /**

@@ -247,6 +247,7 @@ object FreezeGateHooks {
             },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
             isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
+            isPushWakeGrace = { SystemState.isPushWakeGraceActive(uid) },
         )
     }
 
@@ -549,6 +550,14 @@ object FreezeGateHooks {
                         FreezeStatsRecorder.recordProtect(uid, reason, pkg)
                     }
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}处于活跃下载传输中,暂缓冻结")
+                    param.blockSafely()
+                }
+                GateReason.SYSTEM_PUSH_SERVICE -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}是系统推送服务并已在消息应用，保持不冻结")
+                    param.blockSafely()
+                }
+                GateReason.PUSH_WAKE_GRACE -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}刚被推送唤醒,宽限期内暂缓冻结")
                     param.blockSafely()
                 }
                 GateReason.ALLOW_FREEZE -> Unit
@@ -1108,6 +1117,8 @@ object FreezeGateHooks {
                     }
                 } else {
                     SystemState.markPushHandoff(calleeUid)
+                    // 解冻后前端还要建连、拉消息、构建通知；给一个宽限窗口，避免 5 秒重冻把它截断。
+                    SystemState.markPushWakeGrace(calleeUid)
                     if (prefs.isLog) {
                         Logger.info("系统推送放行解冻窗口: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
                     }

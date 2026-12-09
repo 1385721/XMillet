@@ -23,6 +23,8 @@ enum class GateReason(
     ACTIVE_LOW_LATENCY_CODEC("low_latency_codec", "低延迟硬件视频解码保护", blocksFreeze = true, recordsProtectStat = true),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
     ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
+    SYSTEM_PUSH_SERVICE("system_push_service", "系统推送服务免冻", blocksFreeze = true, recordsProtectStat = false),
+    PUSH_WAKE_GRACE("push_wake_grace", "推送唤醒运行宽限", blocksFreeze = true, recordsProtectStat = false),
     SELF_PROTECT("self_protect", "模块自身保护", blocksFreeze = true, recordsProtectStat = false),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
@@ -81,6 +83,7 @@ internal class AppGateContext(
     private val hasActiveLowLatencyCodec: () -> Boolean = { false },
     private val isForegroundBinderBound: () -> Boolean = { false },
     private val isWidgetApp: () -> Boolean = { false },
+    private val isPushWakeGrace: () -> Boolean = { false },
 ) {
     val allPackages: List<String> = when {
         packageNames.isEmpty() -> if (packageName.isNullOrEmpty()) emptyList() else listOf(packageName)
@@ -101,6 +104,7 @@ internal class AppGateContext(
     private var cachedLowLatencyCodec: Boolean? = null
     private var cachedForegroundBinder: Boolean? = null
     private var cachedWidgetApp: Boolean? = null
+    private var cachedPushWakeGrace: Boolean? = null
 
     fun isUidFrozen(): Boolean =
         cachedUidFrozen ?: isUidFrozen.invoke().also { cachedUidFrozen = it }
@@ -135,6 +139,10 @@ internal class AppGateContext(
 
     fun isWidgetApp(): Boolean =
         cachedWidgetApp ?: isWidgetApp.invoke().also { cachedWidgetApp = it }
+
+    /** 该 UID 是否刚被系统推送唤醒、仍处于「允许应用完成建连与通知构建」的宽限窗口内。 */
+    fun isPushWakeGrace(): Boolean =
+        cachedPushWakeGrace ?: isPushWakeGrace.invoke().also { cachedPushWakeGrace = it }
 }
 
 /**
@@ -150,7 +158,9 @@ internal object GateDecision {
      * 冻结闸门三层判定。
      *
      * 注意：`messageAppSet` 应用设计语义是「平时照常墓碑冻结省电，收到推送包/广播时短暂解冻」，
-     * 因此此处对单纯消息应用始终返回 [GateReason.ALLOW_FREEZE]。
+     * 因此此处对单纯消息应用始终返回 [GateReason.ALLOW_FREEZE]；仅当消息应用里的条目属于系统推送服务
+     * （[BuiltinProtect.SYSTEM_PUSH_PACKAGES]）时改为 [GateReason.SYSTEM_PUSH_SERVICE] 免冻——
+     * 冻结推送服务会掐断 FCM 套接字，息屏推送只能等亮屏补投。
      */
     fun decideFreeze(
         ctx: AppGateContext,
@@ -161,6 +171,20 @@ internal object GateDecision {
         if (pkgs.isEmpty()) return GateReason.ALLOW_FREEZE
         if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {
             return GateReason.WHITE_LIST
+        }
+        // 系统推送服务（GMS/GSF）被列入消息应用时视为「需要保持长连接」：冻结它会掐断 FCM 套接字，
+        // 息屏期间的推送只能等亮屏后补投。此处保持其免冻，等价于用户手动加白名单，但不需要额外开关；
+        // 用户显式把它加入「强制冻结」时仍尊重其选择。
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid) &&
+            pkgs.any { it in BuiltinProtect.SYSTEM_PUSH_PACKAGES } &&
+            !AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
+        ) {
+            return GateReason.SYSTEM_PUSH_SERVICE
+        }
+        // 刚被系统推送唤醒的应用需要时间完成建连、拉消息与构建通知；Greeze 默认 5 秒重冻会把它截断，
+        // 通知延迟与推送反复重试，因此宽限窗口内不执行冻结。
+        if (ctx.uid >= 10000 && ctx.isPushWakeGrace()) {
+            return GateReason.PUSH_WAKE_GRACE
         }
         if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) {
             return GateReason.BUILTIN_PROTECT

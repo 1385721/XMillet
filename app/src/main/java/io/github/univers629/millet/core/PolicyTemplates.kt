@@ -36,7 +36,8 @@ enum class PolicyFlag(
     MESSAGE(
         PrefsKeys.MESSAGE_APP_SET,
         "消息应用",
-        "冻结态保留长连接并在收到推送或切网时短暂解冻处理消息",
+        "冻结态保留长连接并在收到推送或切网时短暂解冻处理消息；" +
+            "把系统推送服务（Google Play 服务）加进来则保持其不冻结，息屏也能收到 FCM 推送",
         PolicyRole.SOFT_EXEMPTION,
     ),
     NOT_FREEZE_FGS(

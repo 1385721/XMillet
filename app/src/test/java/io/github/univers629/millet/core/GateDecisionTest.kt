@@ -119,6 +119,50 @@ class GateDecisionTest {
     }
 
     @Test
+    fun `decideFreeze keeps system push services unfrozen inside message apps and honors push wake grace`() {
+        val prefs = PrefsSnapshot(
+            messageAppSet = setOf("com.tencent.mm", "com.google.android.gms"),
+        )
+
+        assertEquals(
+            GateReason.SYSTEM_PUSH_SERVICE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10131, packageName = "com.google.android.gms"),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10304, packageName = "org.telegram.messenger"),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.PUSH_WAKE_GRACE,
+            GateDecision.decideFreeze(
+                AppGateContext(
+                    uid = 10304,
+                    packageName = "org.telegram.messenger",
+                    isPushWakeGrace = { true },
+                ),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10131, packageName = "com.google.android.gms"),
+                PrefsSnapshot(messageAppSet = setOf("com.tencent.mm")),
+                checkFgs = false,
+            ),
+        )
+    }
+
+    @Test
     fun `decideFreeze evaluates FGS lambda lazily only when needed`() {
         var fgsChecked = false
         val prefs = PrefsSnapshot(

@@ -7,6 +7,7 @@ import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.XReflect
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.LogThrottle
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RomCapabilities
@@ -1129,15 +1130,22 @@ object SystemState {
         }
 
         if (emitThawTombstone || emitFreezeTombstone) {
-            // 完整冻结列表仅在详细日志(isLog)下输出；默认只输出数量，避免每次冻结/解冻遍历整张冻结表取应用名。
-            val frozenSummary = if (PrefReader.systemPrefs.isLog) {
-                "冻结列表:${getFrozenAppNames()}"
-            } else {
-                "冻结数:${getFrozenUidsArray().size}"
+            // 同一 UID 的墓碑状态可能被检查/解冻/再冻结反复翻转，同方向同原因在窗口内只输出一条。
+            val merged = LogThrottle.acquire("tombstone|$emitThawTombstone|$uid|$effectiveReason")
+            if (merged >= 0) {
+                // 完整冻结列表仅在详细日志(isLog)下输出；默认只输出数量，避免每次冻结/解冻遍历整张冻结表取应用名。
+                val frozenSummary = if (PrefReader.systemPrefs.isLog) {
+                    "冻结列表:${getFrozenAppNames()}"
+                } else {
+                    "冻结数:${getFrozenUidsArray().size}"
+                }
+                val tag = if (emitThawTombstone) "墓碑日志(T)" else "墓碑日志(F)"
+                val action = if (emitThawTombstone) "解冻应用" else "冻结应用"
+                Logger.alwaysWarn(
+                    "$tag:由于[$effectiveReason],$action[${formatAppLabelOnly(uid)}]," +
+                        "$frozenSummary${LogThrottle.suffix(merged)}"
+                )
             }
-            val tag = if (emitThawTombstone) "墓碑日志(T)" else "墓碑日志(F)"
-            val action = if (emitThawTombstone) "解冻应用" else "冻结应用"
-            Logger.alwaysWarn("$tag:由于[$effectiveReason],$action[${formatAppLabelOnly(uid)}],$frozenSummary")
         }
         return record
     }

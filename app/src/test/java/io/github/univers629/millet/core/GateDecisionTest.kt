@@ -188,13 +188,22 @@ class GateDecisionTest {
         )
         assertEquals(ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY), os1Broadcast)
 
-        // QQ "broadcast" still hits HARD_RULE.
+        // QQ broadcast：未观测到推送服务代发通知时按普通广播唤醒放行。
         val qqBroadcast = GateDecision.decideThaw(
             AppGateContext(10201, "com.tencent.mobileqq", isUidFrozen = { true }),
             "broadcast",
             prefs,
         )
-        assertEquals(ThawGateVerdict.Intercept(InterceptRule.HARD_RULE), qqBroadcast)
+        assertEquals(ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY), qqBroadcast)
+
+        // 一旦观察到推送服务替其代发过通知，其自身广播唤醒在模块生命周期内持续拦截。
+        val qqBroadcastCovered = GateDecision.decideThaw(
+            AppGateContext(10201, "com.tencent.mobileqq", isUidFrozen = { true }),
+            "broadcast",
+            prefs,
+            proxyNotifyCovered = true,
+        )
+        assertEquals(ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW), qqBroadcastCovered)
 
         // User-open and foreground always win.
         assertEquals(

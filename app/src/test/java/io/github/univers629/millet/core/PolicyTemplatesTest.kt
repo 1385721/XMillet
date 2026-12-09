@@ -192,7 +192,6 @@ class PolicyTemplatesTest {
             setOf(
                 PolicyFlag.FORCE_FREEZE,
                 PolicyFlag.BLOCK_THAW,
-                PolicyFlag.FORBID_SYNC,
                 PolicyFlag.MESSAGE,
             ),
             forceMessage.flags,
@@ -220,7 +219,7 @@ class PolicyTemplatesTest {
     @Test
     fun `template matches requires exact flag equality`() {
         val battery = requireNotNull(PolicyTemplatePresets.find("builtin_battery"))
-        assertTrue(battery.matches(setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC)))
+        assertTrue(battery.matches(setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW)))
         assertFalse(battery.matches(setOf(PolicyFlag.FORCE_FREEZE)))
         assertFalse(
             battery.matches(

@@ -1,6 +1,6 @@
 # 冻结链路遗留问题：分类、二分验证与修复计划
 
-本文汇总 2026-12-09 实机日志复核中发现的六项问题，按「代码正确性 / 策略决策 / 可观测性」分类，给出代码定位、二分验证矩阵、修复批次与验收判据。所有行号与当前工作区代码一致；设备基准为 miro（HyperOS 4 / Android 17），日志 Tag 统一为 `XMillet`。
+本文汇总 2026-12-09 实机日志复核中发现的六项问题及一项官方行为判定（Check Binder），按「代码正确性 / 策略决策 / 可观测性」分类，给出代码定位、二分验证矩阵、修复批次与验收判据。所有行号与当前工作区代码一致；设备基准为 miro（HyperOS 4 / Android 17），日志 Tag 统一为 `XMillet`。
 
 ## 一、问题总表
 
@@ -10,8 +10,8 @@
 | ② | 正确性（待复核） | 连续 4 次「拒绝[Excute Service]解冻」后第 5 次放行 | `core/GateDecision.kt:244-304` | 疑似短路次序问题，P1 |
 | ③ | 策略缺陷（已修复，待验证） | 微信 `拒绝[broadcast]` 34 次、`拒绝[Check Binder]` 20 次、0 次 handoff | `core/GateDecision.kt:276-279`、`core/WakeGovernancePolicy.kt` | 广播解冻被过度拦截 |
 | ④ | 策略决策 | `com.kooritea.fcmfix` 拉起 11 秒后被 `[tobg]` 冻结 | 无需改码，依赖链盲区 | 策略/文档 |
-| ⑤ | 可观测性 | `com.fankes.apperrorstracking` 约每 5 秒被冻结一次，窗口内 38 次 | 冻结事件日志无合并 | 抖动 |
-| ⑥ | 可观测性 | 1247 行日志中 552 行（44%）为重复的冻结列表/明细/墓碑行 | `system/FreezeGateHooks.kt:419-425`、`system/SystemState.kt:1104-1113` | 日志膨胀 |
+| ⑤ | 可观测性 | `com.fankes.apperrorstracking` 约每 5 秒被冻结一次，窗口内 38 次 | `core/LogThrottle.kt`、`system/FreezeGateHooks.kt`（冻结日志） | 抖动，已修复 |
+| ⑥ | 可观测性 | 1247 行日志中 552 行（44%）为重复的冻结列表/明细/墓碑行 | `core/LogThrottle.kt`、`system/FreezeGateHooks.kt`（冻结列表）、`system/SystemState.kt`（墓碑日志） | 日志膨胀，已修复 |
 
 ## 二、逐条根因
 
@@ -70,7 +70,9 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 
 ### 5. 高频冻结事件
 
-`com.fankes.apperrorstracking` 每约 5 秒被冻结一次。策略正确，但日志与唤醒抖动明显。修法：同 UID 冻结事件 30–60 秒合并窗口，窗口内只记首条并累计次数。
+`com.fankes.apperrorstracking` 每约 5 秒被冻结一次。策略正确，但日志与唤醒抖动明显。修正：同 UID 冻结事件 30–60 秒合并窗口，窗口内只记首条并累计次数。
+
+修法（已实现）：冻结日志按「原因 + 包列表」在 `core/LogThrottle` 的 60 秒窗口内只输出首条，窗口结束时补「合并 N 条」，重复冻结不再逐条刷屏。
 
 ### 6. 日志重复
 
@@ -79,11 +81,22 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 - `system/FreezeGateHooks.kt:419-425`：`isLog` 时每条冻结事件都追加一次完整 `冻结列表`（:421）；`simplifyLog` 时每条仍输出含完整包列表的 `++冻结日志`（:424）。
 - `system/SystemState.kt:1104-1113`：每次冻结/解冻都打 `墓碑日志`，`isLog` 时附 `getFrozenAppNames()` 全表。
 
-修法：
+修法（已实现）：新增 `core/LogThrottle`，对三类高频行统一做 60 秒窗口合并——冻结日志（`system/FreezeGateHooks.kt` 的冻结 Uids/冻结列表/`++冻结日志`）、解冻拦截（`--系统[解冻uid]`，Check Binder 等保护性解冻的主要噪声源）、墓碑日志（`system/SystemState.kt` 的冻结/解冻翻转）。窗口内重复次数在下一条输出行尾以「（合并 N 条）」呈现；统计计数不受影响（`FreezeStatsRecorder` 仍逐次记录）。选窗口合并而不是「快照 diff」的原因：diff 只能消掉内容相同的整表行，对同 UID 反复冻结、Check Binder 反复解冻这类「内容不同但语义重复」的行无效。
 
-1. 冻结列表改为「快照变化才输出」：与上次输出做集合 diff，空 diff 省略。
-2. `simplifyLog` 行改为「包数 + 首 N 个」，不再整表。
-3. 墓碑日志的 `frozenSummary` 复用同一快照去重。
+### 7. Check Binder 是官方保护性解冻，不适合默认拦截
+
+ROM 证据：
+
+- OS2（A15）`GreezeManagerService.java:116`：`GREEZE_UNF_REASON_CHECK_BINDER = "Check Binder"`，与 `Activity Start`、`broadcast`、`PACKET` 并列，是官方解冻原因常量。
+- OS3/OS4 `greeze/power/ActionExecute.java:181`（`dealBinderState`）：`delayFreeze(pkgs, PolicyMaker.BINDER_DELAYED_TIME, "check binder", true)`，而 `PolicyMaker.java:42` 中 `BINDER_DELAYED_TIME = 5000`。
+
+语义：冻结进程还有在途 Binder 事务（其他进程正在调它的 Binder 服务）时，系统先解冻让事务完成，5 秒后再冻结；不这么做，调用方会阻塞到 Binder 超时（约 5 秒）。因此「几秒一次 Check Binder」是官方正常节奏，不是异常。
+
+决策（A+C）：
+
+- A：`InterceptRule.FORBID_SYNC_BINDER` 的拦截日志走 `LogThrottle` 60 秒合并；统计侧本就按「禁止同步 Binder」单列，不并入总拦截。
+- C：内置模板不再预设 `FORBID_SYNC`（`builtin_force_message`/`builtin_battery`/`builtin_offline` 已移除该位），该开关只在「强力冻结与唤醒压制」折叠区作为高级选项，描述中写明「拦截后调用方可能等待 5 秒超时」。
+- 保留拦截能力本身：仍有用户需要极端省电，是否拦截交由用户决定而非默认开启。
 
 ## 三、二分验证矩阵
 
@@ -103,7 +116,7 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 | 批次 | 内容 | 提交类型 | 验收 |
 | --- | --- | --- | --- |
 | A | ①（回放丢失）+ ②（若 E2 证实） | `fix:` | E1 复测通过；`./gradlew assembleDebug` 成功 |
-| B | ⑥（日志去重）+ ⑤（合并窗口） | `fix:` | E6 复测重复行占比下降 |
+| B | ⑥（日志去重）+ ⑤（合并窗口）+ Check Binder 日志聚合，已实现 | `fix:` | E6 复测重复行占比下降（待设备） |
 | C | ③（广播解冻收窄，已实现）④（fcmfix 提示） | `fix:` / `docs:` | E3/E4 |
 
 每批一个提交：`versionCode` 末位 +1、`versionName` 不变、不 push；提交前跑 `./gradlew assembleDebug` 并在提交正文注明验证命令与结果。
@@ -112,5 +125,6 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 
 1. ② 是否接受「未冻结也按禁解冻拦截」的语义：当前决定先复核（E2）不改。
 2. 设备侧二分实验（E1–E6）需要用户配合操作与观察，开始前先确认时间窗口。
-3. ③ 已按「推送代发通知窗口」实现，需 E3 验证微信恢复即时收消息且 QQ 不再重复通知。
+3. ③ 已按「代发通知应用持续拦截」实现（`SystemState.proxyNotifyCoveredUids`，无 TTL），需 E3 验证微信恢复即时收消息且 QQ 不再重复通知。
 4. ④ fcmfix 是否只做文档提示，仍需确认。
+5. A+C 已实现：Check Binder 拦截日志聚合、内置模板移除 `FORBID_SYNC`；需在设备上确认套用模板后的策略摘要符合预期。

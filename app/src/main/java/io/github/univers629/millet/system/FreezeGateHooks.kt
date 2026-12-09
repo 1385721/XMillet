@@ -13,6 +13,7 @@ import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
 import io.github.univers629.millet.core.InterceptRule
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.LogThrottle
 import io.github.univers629.millet.core.BroadcastGovernancePolicy
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
@@ -260,7 +261,16 @@ object FreezeGateHooks {
 
     private fun recordThawIntercept(uid: Int, pkg: String?, reason: String, rule: InterceptRule, prefs: PrefsSnapshot) {
         if (prefs.freezeStats) FreezeStatsRecorder.recordIntercept(uid, rule, reason, pkg)
-        if (prefs.isLog) Logger.warn("--系统[解冻uid]:${rule.label},拒绝[$reason]解冻[$pkg]uid:$uid")
+        if (prefs.isLog) {
+            // Check Binder 等系统保护性解冻可能每几秒重复一次：同一规则/UID/原因在窗口内只保留一条，
+            // 窗口结束时把合并条数补在行尾，避免日志被同类拦截淹没。
+            val merged = LogThrottle.acquire("thaw-intercept|${rule.name}|$uid|$reason")
+            if (merged >= 0) {
+                Logger.warn(
+                    "--系统[解冻uid]:${rule.label},拒绝[$reason]解冻[$pkg]uid:$uid${LogThrottle.suffix(merged)}"
+                )
+            }
+        }
     }
 
     private data class StatsInvocation(val freeze: Boolean, val outer: Boolean,
@@ -417,12 +427,18 @@ object FreezeGateHooks {
                     SystemState.formatAppLabelAndUid(uid)
                 }
 
+                // 冻结器会对同一批应用在几秒内重发 freeze 调用（Check Binder 扫描等），
+                // 同一「原因 + 包列表」在窗口内只打印一次，重复次数补在行尾。
+                val merged = LogThrottle.acquire("freeze|$reason|$labelList")
+                if (merged < 0) return@HookSpec
+                val suffix = LogThrottle.suffix(merged)
+
                 if (prefs.isLog) {
-                    Logger.warn("++系统[冻结Uids]:[$reason],包列表=[$labelList],time=$timeout,值=$flag,param3=$fromWho")
-                    Logger.warn("冻结列表${SystemState.getFrozenUidLabels()}")
+                    Logger.warn("++系统[冻结Uids]:[$reason],包列表=[$labelList],time=$timeout,值=$flag,param3=$fromWho$suffix")
+                    Logger.warn("冻结列表${SystemState.getFrozenUidLabels()}$suffix")
                 }
                 if (prefs.simplifyLog) {
-                    Logger.warn("++冻结日志:冻结,因[$reason],[$labelList]")
+                    Logger.warn("++冻结日志:冻结,因[$reason],[$labelList]$suffix")
                 }
             }
         }

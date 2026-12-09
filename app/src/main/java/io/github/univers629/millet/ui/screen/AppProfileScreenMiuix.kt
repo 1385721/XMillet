@@ -794,7 +794,7 @@ fun AppProfileContent(
                                         )
                                     },
                                     title = "阻止同步 Binder 唤醒",
-                                    summary = "拦截 Sync Binder / Check Binder 与 MilletHandler what=13 唤醒",
+                                    summary = "拦截 Sync Binder 与 MilletHandler what=13 唤醒；勾选后 Check Binder 保护性解冻也会被拦，调用方可能等待 5 秒超时",
                                     checked = inForbidSync,
                                     onCheckedChange = onSetForbidSyncBinder
                                 )

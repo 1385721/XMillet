@@ -168,8 +168,8 @@ internal object GateDecision {
     ): GateReason {
         val pkgs = ctx.allPackages
         if (pkgs.isEmpty()) return GateReason.ALLOW_FREEZE
-        // 强制冻结是用户显式选择：下面这些「软保护」只对非强冻生效，
-        // 否则用户勾了强制冻结也会被推送宽限、低时延解码器、前台服务、下载逐一否决。
+        // 强制冻结是用户显式选择：以下软保护只对非强制冻结生效，
+        // 强制冻结目标仅受白名单、内置保护、系统关键角色与前台可见硬闸约束。
         // 无条件生效的只有：白名单（用户显式豁免）、内置保护、系统关键角色，以及调用方的前台可见硬闸。
         val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {

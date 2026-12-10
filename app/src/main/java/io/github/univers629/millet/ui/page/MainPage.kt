@@ -273,7 +273,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     fun railInsetLayout(progressProvider: () -> Float): Modifier = Modifier.layout { measurable, constraints ->
         val progress = progressProvider().coerceIn(0f, 1f)
         // basic 侧栏收起态仍占一列最小宽，所以让位从最小宽插值到展开宽，
-        // 而不是从 0 开始 —— 否则收起后内容会钻到侧栏底下。
+        // 而不是从 0 开始，否则收起后内容会落到侧栏下方。
         val insetDp = when {
             glassRail -> (GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth) * progress
             else -> lerp(NavigationRailDefaults.MinWidth, NavigationRailDefaults.ExpandedWidth, progress)

@@ -612,7 +612,7 @@ class GateDecisionTest {
             hasActiveLowLatencyCodec = { true },
         )
 
-        // 用户勾了强制冻结：推送宽限、前台服务、下载、低时延解码器都不得再否决冻结。
+        // 强制冻结目标：推送宽限、前台服务、下载、低时延解码器都不再否决冻结。
         assertEquals(GateReason.ALLOW_FREEZE, GateDecision.decideFreeze(softTriggers, prefs, checkFgs = true))
         assertEquals(GateReason.ALLOW_FREEZE, GateDecision.decideFreeze(videoWithCodec, prefs, checkFgs = true))
 

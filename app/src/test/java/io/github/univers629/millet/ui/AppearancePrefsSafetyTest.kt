@@ -16,7 +16,7 @@ import java.lang.reflect.Modifier
  * 外观配置在版本演进中的安全性：备份覆盖与枚举存档契约。
  *
  * 这两点对应两类「升级后才被发现」的丢设置问题：
- * 1. 新增 [UiPrefsKeys] 键却忘记登记进备份，用户换机恢复后少了那一项；
+ * 1. 新增 [UiPrefsKeys] 键而未登记进备份，换机恢复后会少那一项；
  * 2. 外观档位枚举重排或插入新值，老用户存的 preferenceIndex 指向了别的档位。
  */
 class AppearancePrefsSafetyTest {

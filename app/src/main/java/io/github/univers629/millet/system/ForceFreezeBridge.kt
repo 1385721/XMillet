@@ -180,8 +180,8 @@ object ForceFreezeBridge {
                 skipped++
                 continue
             }
-            // 前台可见是唯一硬闸：冻了会白屏/卡死。解码器、灵动岛这类软保护对强制冻结一律让位，
-            // 否则用户勾了强冻仍会因为"在后台放视频/挂灵动岛"而冻不住。
+            // 前台可见是唯一硬闸：冻结前台进程会导致界面无响应。解码器与灵动岛属于软保护，
+            // 对强制冻结目标不生效。
             if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
                 complete = false
                 skipped++

@@ -113,9 +113,12 @@ import io.github.univers629.millet.ui.page.MainPage
 import io.github.univers629.millet.ui.util.DualPaneDividerWidth
 import io.github.univers629.millet.ui.util.LocalCardClickLock
 import io.github.univers629.millet.ui.util.LocalPopupMenuBackdrop
+import io.github.univers629.millet.ui.util.LocalTopLayer
 import io.github.univers629.millet.ui.util.PopupBackdropHolder
 import io.github.univers629.millet.ui.util.rememberBlurBackdrop
 import io.github.univers629.millet.ui.util.SettingsDualPaneMinWidth
+import io.github.univers629.millet.ui.util.TopLayerHost
+import io.github.univers629.millet.ui.util.TopLayerState
 import io.github.univers629.millet.ui.vm.MainShellViewModel
 import io.github.univers629.millet.ui.vm.ProcessListViewModel
 import kotlin.math.roundToInt
@@ -348,7 +351,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        CompositionLocalProvider(LocalPopupMenuBackdrop provides menuBackdrop) {
+        val topLayer = remember { TopLayerState() }
+
+        CompositionLocalProvider(
+            LocalPopupMenuBackdrop provides menuBackdrop,
+            LocalTopLayer provides topLayer,
+        ) {
             // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
             // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
             Scaffold(
@@ -396,36 +404,40 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (rootBackdropNeeded) Modifier.layerBackdrop(popupBackdrop) else Modifier)
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (rootBackdropNeeded) Modifier.layerBackdrop(popupBackdrop) else Modifier)
+                ) {
 
-                AppNavigation(
-                    shellVm = shellVm,
-                    activity = this@MainActivity,
-                    themeState = themeState,
-                    navigator = navigator,
-                    isProvisioned = isProvisioned,
-                    isActivated = isActivated,
-                    isForegroundStarted = isForegroundStarted,
-                    serviceAlive = serviceAlive,
-                    destinations = destinations,
-                    mainPagerState = mainPagerState,
-                    navigateTo = navigateTo,
-                    openProfileByTarget = openProfileByTarget,
-                    processListVm = processListVm,
-                    bottomBarBackdrop = bottomBarBackdrop,
-                    fallbackBackdrop = fallbackBackdrop,
-                    enableBlur = enableBlur,
-                    bottomNavPadding = bottomNavPadding,
-                    settingsDetailStack = settingsDetailStack,
-                    onOobeComplete = {
-                        OobeManager.setProvisioned(this@MainActivity, true)
-                        shellVm.markProvisioned()
-                    },
-                )
+                    AppNavigation(
+                        shellVm = shellVm,
+                        activity = this@MainActivity,
+                        themeState = themeState,
+                        navigator = navigator,
+                        isProvisioned = isProvisioned,
+                        isActivated = isActivated,
+                        isForegroundStarted = isForegroundStarted,
+                        serviceAlive = serviceAlive,
+                        destinations = destinations,
+                        mainPagerState = mainPagerState,
+                        navigateTo = navigateTo,
+                        openProfileByTarget = openProfileByTarget,
+                        processListVm = processListVm,
+                        bottomBarBackdrop = bottomBarBackdrop,
+                        fallbackBackdrop = fallbackBackdrop,
+                        enableBlur = enableBlur,
+                        bottomNavPadding = bottomNavPadding,
+                        settingsDetailStack = settingsDetailStack,
+                        onOobeComplete = {
+                            OobeManager.setProvisioned(this@MainActivity, true)
+                            shellVm.markProvisioned()
+                        },
+                    )
+                }
+                // 玻璃弹出菜单提升到根层：放在采样层之外，弹层不会被自身的采样层包含。
+                TopLayerHost(topLayer)
             }
         }
         }

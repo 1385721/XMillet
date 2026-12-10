@@ -326,27 +326,6 @@ object PolicyTemplatePresets {
             badge = "新",
         ),
         PolicyTemplate(
-            id = "builtin_fgs",
-            name = "前台保活",
-            flags = setOf(PolicyFlag.NOT_FREEZE_FGS),
-            description = "有活跃前台服务时不冻结。适合音乐、导航、运动记录、录音等后台持续工作的应用。",
-            builtIn = true,
-        ),
-        PolicyTemplate(
-            id = "builtin_download",
-            name = "下载传输保活",
-            flags = setOf(PolicyFlag.NOT_FREEZE_FGS, PolicyFlag.DOWNLOAD_PROTECT),
-            description = "存在前台服务或活跃下载网速（≥ 100 KB/s）时暂缓冻结，下载完成后闲置自动冻结。适合网盘、浏览器、下载器与游戏更新。",
-            builtIn = true,
-        ),
-        PolicyTemplate(
-            id = "builtin_battery",
-            name = "省电优先",
-            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC),
-            description = "强冻结并压制后台解冻、同步 Binder 与冻结态非闹钟 Alarm，基本只在打开时运行。适合偶尔使用、爱自启的应用。",
-            builtIn = true,
-        ),
-        PolicyTemplate(
             id = "builtin_offline",
             name = "离线冻结",
             flags = setOf(
@@ -355,7 +334,37 @@ object PolicyTemplatePresets {
                 PolicyFlag.FORBID_SYNC,
                 PolicyFlag.IGNORE_NETWORK_WAKE,
             ),
-            description = "在省电优先基础上忽略网络唤醒并全天候延后自身非闹钟 Alarm，冻结持续到手动打开或系统级 FCM/MiPush 广播到达。",
+            description = "强制冻结并压制后台解冻、同步 Binder，同时忽略网络唤醒并全天候延后自身非闹钟 Alarm，冻结持续到手动打开或系统级 FCM/MiPush 广播到达。",
+            builtIn = true,
+        ),
+    )
+
+    /**
+     * 1.6.0 起从内置列表移除的预设。
+     *
+     * 不从升级用户的模板列表里凭空消失：[RetiredTemplateMigration] 会在配置页首次打开时，
+     * 把仍在使用这些组合的应用对应的模板迁成自定义模板。
+     */
+    val RETIRED: List<PolicyTemplate> = listOf(
+        PolicyTemplate(
+            id = "builtin_fgs",
+            name = "前台保活",
+            flags = setOf(PolicyFlag.NOT_FREEZE_FGS),
+            description = "有活跃前台服务时不冻结。",
+            builtIn = true,
+        ),
+        PolicyTemplate(
+            id = "builtin_download",
+            name = "下载传输保活",
+            flags = setOf(PolicyFlag.NOT_FREEZE_FGS, PolicyFlag.DOWNLOAD_PROTECT),
+            description = "存在前台服务或活跃下载网速（≥ 100 KB/s）时暂缓冻结。",
+            builtIn = true,
+        ),
+        PolicyTemplate(
+            id = "builtin_battery",
+            name = "省电优先",
+            flags = setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC),
+            description = "强冻结并压制后台解冻与同步 Binder。",
             builtIn = true,
         ),
     )
@@ -458,5 +467,76 @@ object PolicyTemplateCodec {
         "500" -> true to OomProtectLevel.MODERATE
         "200" -> true to OomProtectLevel.STRONG
         else -> false to null
+    }
+}
+
+/**
+ * 内置模板移除的平滑迁移：把升级前仍在用的组合物化成自定义模板，避免模板凭空消失。
+ *
+ * 只由 UI 进程的 [PrefReader.ensureUiPrefsSchema] 调用——自定义模板是 UI 侧键，Hook 不读；
+ * 用 [KEY_MIGRATED] 标记幂等，重复执行不会产生重复模板。
+ */
+object RetiredTemplateMigration {
+
+    /** 迁移完成标记，写入后不再重复扫描。 */
+    const val KEY_MIGRATED = "ui_retired_presets_migrated"
+
+    /** 自定义模板在 prefs 里的键，与 UI 侧 PolicyTemplateStore 共用同一字符串。 */
+    const val KEY_CUSTOM_TEMPLATES = "ui_policy_custom_templates"
+
+    data class Result(val customTemplatesRaw: String?, val migrated: Boolean)
+
+    /**
+     * 计算迁移结果但不读写 prefs，便于单测。
+     *
+     * @param customTemplatesRaw 现有自定义模板编码
+     * @param usedFlags 当前被至少一个应用完整使用的策略组合
+     * @param alreadyMigrated 是否已经迁移过
+     */
+    fun plan(
+        customTemplatesRaw: String?,
+        usedFlags: Set<Set<PolicyFlag>>,
+        alreadyMigrated: Boolean,
+    ): Result {
+        if (alreadyMigrated) return Result(customTemplatesRaw, true)
+        val current = PolicyTemplateCodec.decode(customTemplatesRaw).toMutableList()
+        for (preset in PolicyTemplatePresets.RETIRED) {
+            if (preset.flags !in usedFlags) continue
+            if (current.any { it.flags == preset.flags && it.name == preset.name }) continue
+            current += PolicyTemplateCodec.custom(nextId(current), preset.name, preset.flags, preset.oomLevel)
+        }
+        return Result(PolicyTemplateCodec.encode(current), true)
+    }
+
+    /** 统计被至少一个应用完整使用的策略组合；按目标条目归属，忽略 OOM 档位。 */
+    fun usedFlagSets(snapshot: PrefsSnapshot): Set<Set<PolicyFlag>> {
+        val byKey = mapOf(
+            PolicyFlag.WHITE.key to snapshot.whiteAppSet,
+            PolicyFlag.MESSAGE.key to snapshot.messageAppSet,
+            PolicyFlag.FORCE_FREEZE.key to snapshot.forceFreezeSet,
+            PolicyFlag.BLOCK_THAW.key to snapshot.blockThawSet,
+            PolicyFlag.FORBID_SYNC.key to snapshot.forbidSyncBinderSet,
+            PolicyFlag.NOT_FREEZE_FGS.key to snapshot.notFreezeWhenHasFgsSet,
+            PolicyFlag.IGNORE_NETWORK_WAKE.key to snapshot.ignoreNetworkWakeSet,
+            PolicyFlag.DOWNLOAD_PROTECT.key to snapshot.downloadProtectSet,
+        )
+        val targets = LinkedHashSet<String>()
+        byKey.values.forEach { targets.addAll(it) }
+        return targets.mapNotNullTo(HashSet()) { target ->
+            val flags = PolicyFlag.entries.filter { target in byKey[it.key].orEmpty() }
+            if (flags.isEmpty()) null else flags.toSet()
+        }
+    }
+
+    private fun nextId(existing: List<PolicyTemplate>): String {
+        val base = PolicyTemplateCodec.CUSTOM_ID_PREFIX + "retired_" +
+            System.currentTimeMillis().toString(36)
+        var candidate = base
+        var suffix = 1
+        while (existing.any { it.id == candidate }) {
+            candidate = base + "_" + suffix
+            suffix++
+        }
+        return candidate
     }
 }

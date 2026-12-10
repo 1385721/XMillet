@@ -402,6 +402,7 @@ object PrefReader {
         synchronized(migratedUiPrefs) {
             if (!migratedUiPrefs.add(prefs)) return
         }
+        migrateRetiredTemplates(prefs)
         val staleKeys = listOf(
             "fastScreenOffFreeze",
             "launchModePolicy",
@@ -613,5 +614,24 @@ object PrefReader {
     ): Boolean {
         applyPrefsSuppressed(prefs, clearFirst = clearFirst, block = block)
         return XposedPrefsBridge.syncAndNotifyAll()
+    }
+
+    /**
+     * 把已从内置列表移除的模板（前台保活 / 下载传输保活 / 省电优先）迁成自定义模板。
+     *
+     * 自定义模板只存在 UI 侧键里，所以这一步放在 UI 进程的 schema 检查里执行；
+     * 用 [RetiredTemplateMigration.KEY_MIGRATED] 幂等，重复打开配置页不会重复生成。
+     */
+    private fun migrateRetiredTemplates(prefs: SharedPreferences) {
+        if (prefs.getBoolean(RetiredTemplateMigration.KEY_MIGRATED, false)) return
+        val result = RetiredTemplateMigration.plan(
+            customTemplatesRaw = prefs.getString(RetiredTemplateMigration.KEY_CUSTOM_TEMPLATES, null),
+            usedFlags = RetiredTemplateMigration.usedFlagSets(readRawUiSnapshot(prefs)),
+            alreadyMigrated = false,
+        )
+        applyPrefsSuppressed(prefs, clearFirst = false) {
+            result.customTemplatesRaw?.let { putString(RetiredTemplateMigration.KEY_CUSTOM_TEMPLATES, it) }
+            putBoolean(RetiredTemplateMigration.KEY_MIGRATED, true)
+        }
     }
 }

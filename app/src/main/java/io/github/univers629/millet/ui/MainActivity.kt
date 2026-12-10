@@ -359,6 +359,9 @@ class MainActivity : ComponentActivity() {
         ) {
             // 根级 Miuix Scaffold 承载最外层 MiuixPopupHost，确保所有 Tab 的 Dialog / BottomSheet / ListPopup
             // 及其暗色遮罩统一渲染在 BottomBarMiuix 之上，且共享 insets 不重复叠加
+            // TopLayerHost 必须放在 Scaffold 之外：miuix Scaffold 先摆 body，再摆 topBar/bottomBar/根级弹窗，
+            // 挂在 content 里的弹层排在顶栏之前，顶栏按钮会盖住玻璃面板。
+            Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 containerColor = Color.Transparent,
@@ -436,9 +439,10 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
-                // 玻璃弹出菜单提升到根层：放在采样层之外，弹层不会被自身的采样层包含。
-                TopLayerHost(topLayer)
             }
+        }
+        // 玻璃弹出菜单提升到根层：放在 Scaffold 之外，弹层不会被顶栏、底栏和根级弹窗覆盖。
+        TopLayerHost(topLayer)
         }
         }
     }

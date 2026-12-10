@@ -95,7 +95,7 @@ ROM 证据：
 决策（A+C，C 已回退）：
 
 - A：`InterceptRule.FORBID_SYNC_BINDER` 的拦截日志走 `LogThrottle` 60 秒合并；统计侧本就按「禁止同步 Binder」单列，不并入总拦截。
-- C（按维护者决定回退）：内置模板继续预设 `FORBID_SYNC`（`builtin_force_message`/`builtin_battery`/`builtin_offline` 保持原有位），避免已套用模板的用户在模板未变的情况下被静默改行为；选项描述保留「拦截后调用方可能等待 5 秒超时」的风险说明。
+- C（按维护者决定回退）：内置模板继续预设 `FORBID_SYNC`（`builtin_force_message`/`builtin_offline` 保持原有位），避免已套用模板的用户在模板未变的情况下被静默改行为；选项描述保留「拦截后调用方可能等待 5 秒超时」的风险说明。1.6.0 删除 `builtin_battery` 内置模板，升级时由 `RetiredTemplateMigration` 迁成自定义模板。
 - 保留拦截能力本身：已套模板的用户策略不变，新用户套用模板也得到同样的「压制同步 Binder」语义，是否取消由用户自行决定。
 
 ## 三、二分验证矩阵

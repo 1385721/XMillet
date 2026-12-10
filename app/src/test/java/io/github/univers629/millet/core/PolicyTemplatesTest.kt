@@ -3,6 +3,7 @@ package io.github.univers629.millet.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -186,7 +187,7 @@ class PolicyTemplatesTest {
 
     @Test
     fun `download protect mutex rules and new presets work properly`() {
-        assertEquals(7, PolicyTemplatePresets.ALL.size)
+        assertEquals(4, PolicyTemplatePresets.ALL.size)
         val forceMessage = requireNotNull(PolicyTemplatePresets.find("builtin_force_message"))
         assertEquals(
             setOf(
@@ -197,7 +198,7 @@ class PolicyTemplatesTest {
             ),
             forceMessage.flags,
         )
-        assertNotNull(PolicyTemplatePresets.find("builtin_download"))
+        assertNull(PolicyTemplatePresets.find("builtin_download"))
         assertEquals(
             setOf(PolicyFlag.DOWNLOAD_PROTECT),
             PolicyRules.toggle(
@@ -219,10 +220,8 @@ class PolicyTemplatesTest {
 
     @Test
     fun `template matches requires exact flag equality`() {
-        val battery = requireNotNull(PolicyTemplatePresets.find("builtin_battery"))
-        assertTrue(battery.matches(setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC)))
-        assertFalse(battery.matches(setOf(PolicyFlag.FORCE_FREEZE)))
-        assertFalse(
+        val battery = requireNotNull(PolicyTemplatePresets.find("builtin_offline"))
+        assertTrue(
             battery.matches(
                 setOf(
                     PolicyFlag.FORCE_FREEZE,
@@ -232,5 +231,68 @@ class PolicyTemplatesTest {
                 )
             )
         )
+        assertFalse(battery.matches(setOf(PolicyFlag.FORCE_FREEZE)))
+        assertFalse(
+            battery.matches(
+                setOf(
+                    PolicyFlag.FORCE_FREEZE,
+                    PolicyFlag.BLOCK_THAW,
+                    PolicyFlag.FORBID_SYNC,
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `retired presets migrate into custom templates while still in use`() {
+        val snapshot = PrefsSnapshot(
+            forceFreezeSet = setOf("com.example.battery"),
+            blockThawSet = setOf("com.example.battery"),
+            forbidSyncBinderSet = setOf("com.example.battery"),
+            notFreezeWhenHasFgsSet = setOf("com.example.player"),
+        )
+        val used = RetiredTemplateMigration.usedFlagSets(snapshot)
+        assertTrue(
+            setOf(PolicyFlag.FORCE_FREEZE, PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC) in used
+        )
+        assertTrue(setOf(PolicyFlag.NOT_FREEZE_FGS) in used)
+
+        val result = RetiredTemplateMigration.plan(
+            customTemplatesRaw = null,
+            usedFlags = used,
+            alreadyMigrated = false,
+        )
+        val migrated = PolicyTemplateCodec.decode(result.customTemplatesRaw)
+        assertEquals(2, migrated.size)
+        assertEquals(setOf("前台保活", "省电优先"), migrated.map { it.name }.toSet())
+        assertTrue(migrated.all { !it.builtIn })
+        assertTrue(result.migrated)
+    }
+
+    @Test
+    fun `retired preset migration is idempotent and skips unused presets`() {
+        val unused = RetiredTemplateMigration.plan(
+            customTemplatesRaw = null,
+            usedFlags = setOf(setOf(PolicyFlag.MESSAGE)),
+            alreadyMigrated = false,
+        )
+        assertNull(PolicyTemplateCodec.decode(unused.customTemplatesRaw).firstOrNull())
+        assertTrue(unused.migrated)
+
+        val existing = PolicyTemplateCodec.encode(
+            listOf(
+                PolicyTemplateCodec.custom(
+                    "custom_keep",
+                    "自定义",
+                    setOf(PolicyFlag.MESSAGE),
+                )
+            )
+        )
+        val rerun = RetiredTemplateMigration.plan(
+            customTemplatesRaw = existing,
+            usedFlags = setOf(setOf(PolicyFlag.NOT_FREEZE_FGS)),
+            alreadyMigrated = true,
+        )
+        assertEquals(existing, rerun.customTemplatesRaw)
     }
 }

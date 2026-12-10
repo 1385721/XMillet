@@ -15,6 +15,7 @@ import io.github.univers629.millet.core.PolicyTemplatePresets
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
+import io.github.univers629.millet.core.RetiredTemplateMigration
 import io.github.univers629.millet.core.SystemBatteryOptimizationHelper
 import io.github.univers629.millet.ui.screen.InstalledAppUiModel
 import kotlinx.coroutines.CancellationException
@@ -34,7 +35,7 @@ import java.util.EnumSet
  */
 object PolicyTemplateStore {
 
-    const val KEY_CUSTOM_TEMPLATES = "ui_policy_custom_templates"
+    const val KEY_CUSTOM_TEMPLATES = RetiredTemplateMigration.KEY_CUSTOM_TEMPLATES
 
     fun loadCustom(prefs: SharedPreferences): List<PolicyTemplate> =
         PolicyTemplateCodec.decode(prefs.getString(KEY_CUSTOM_TEMPLATES, null))

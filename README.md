@@ -52,7 +52,7 @@
 
 ### 2. 分应用策略
 - 支持应用策略配置与双开空间（user 999）独立分组。七个应用集合区分主用户与 user 999，UID 入口按目标用户裁决；系统仅接收裸包名的全局名单不保证跨用户独立
-- 广播策略联动 `isAllowBroadcast` / `deferBroadcastForMiui`（按 ROM 实际接口判定，缺失时自检标记版本差异），常规消息放行仍受严格策略与安全豁免裁决。需要息屏深睡即时收到 FCM 的应用，把「Google Play 服务」加入「消息应用」或免冻白名单即可：模块保持 GMS 不被冻结，并在推送到达后给目标应用约 20 秒运行宽限，避免 5 秒回冻触发重试；未加入且坚持严格冻结时，FCM 链路会随 GMS 冻结断开，可配合 `HyperOS_FCM_Live`（HyperGreeze）、`fcmfix`、`universal-gms-doze`，或执行 `adb shell dumpsys deviceidle whitelist +com.google.android.gms` 兜底（本模块 P37/P8 会阻止 ForceDoze 息屏时将其还原）
+- 广播策略联动 `isAllowBroadcast` / `deferBroadcastForMiui`（按 ROM 实际接口判定，缺失时自检标记版本差异），常规消息放行仍受严格策略与安全豁免裁决。FCM 消息的到达只取决于 GMS 是否被冻结：把「Google Play 服务」加入「消息应用」或免冻白名单后，GMS 不被冻结，消息才能收进来。消息投递到应用后，5 秒后即回冻（未开强制冻结的消息应用可获得约 20 秒运行宽限）；开启强制冻结的应用同样会被广播叫起收信，但没有这段宽限、回冻更快。未加入且坚持严格冻结时，FCM 链路会随 GMS 冻结断开，可配合 `HyperOS_FCM_Live`（HyperGreeze）、`fcmfix`、`universal-gms-doze`，或执行 `adb shell dumpsys deviceidle whitelist +com.google.android.gms` 兜底（本模块 P37/P8 会阻止 ForceDoze 息屏时将其还原）
 - 云名单与宿主特判兼容：直接走系统 `GlobalFeatureConfigureHelper` 读取云端三表，不自行篡改解析底层数据库，并在后台将「消息应用」同步进系统 `mAurogonAlarmAllowList` 闹钟唤醒白名单
 - 支持系统/三方应用筛选、搜索定位，以及配置 JSON 备份/恢复与 `bugreport-*.tar.gz` 诊断日志打包分享
 

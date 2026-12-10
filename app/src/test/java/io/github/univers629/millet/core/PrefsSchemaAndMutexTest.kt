@@ -97,6 +97,27 @@ class PrefsSchemaAndMutexTest {
     }
 
     @Test
+    fun `ensureUiPrefsSchema migrates retired presets into custom templates once`() {
+        val sp = InMemorySharedPreferences()
+        sp.edit()
+            .putStringSet(PrefsKeys.FORCE_FREEZE_SET, setOf("com.example.battery"))
+            .putStringSet(PrefsKeys.BLOCK_THAW_SET, setOf("com.example.battery"))
+            .putStringSet(PrefsKeys.FORBID_SYNC_BINDER_SET, setOf("com.example.battery"))
+            .apply()
+
+        PrefReader.ensureUiPrefsSchema(sp)
+
+        val once = sp.getString(RetiredTemplateMigration.KEY_CUSTOM_TEMPLATES, null)
+        val templates = PolicyTemplateCodec.decode(once)
+        assertEquals(1, templates.size)
+        assertEquals("省电优先", templates.single().name)
+        assertTrue(sp.getBoolean(RetiredTemplateMigration.KEY_MIGRATED, false))
+
+        PrefReader.ensureUiPrefsSchema(sp)
+        assertEquals(once, sp.getString(RetiredTemplateMigration.KEY_CUSTOM_TEMPLATES, null))
+    }
+
+    @Test
     fun `PrefReader ensureUiPrefsSchema upgrades v1 cloud switches to blocked once without overriding v2 manual choices`() {
         val v1Prefs = InMemorySharedPreferences()
         v1Prefs.edit()

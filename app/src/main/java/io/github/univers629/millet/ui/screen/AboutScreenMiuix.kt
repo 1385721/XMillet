@@ -1054,7 +1054,7 @@ private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
     KnowledgeArticle(
         title = "5. 低内存防杀：内存压缩与后台留存优先级",
         tag = "内存留存",
-        content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合 8GB/12GB 机型多留后台，大内存机型默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
+        content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合低内存机型多留后台，默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
     ),
     KnowledgeArticle(
         title = "6. 内置无感保护与按需下载防误冻",
@@ -1074,7 +1074,7 @@ private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
     KnowledgeArticle(
         title = "9. FCM 推送与 Google Play 服务（GMS）",
         tag = "推送保活",
-        content = "FCM 消息先由 Google Play 服务中转：GMS 一旦被冻结，长连接随之断开，只能等亮屏补投。把「Google Play 服务」加入「消息应用」或免冻白名单后，模块保持其不冻结，并在每次推送到达后为目标应用保留约 20 秒运行宽限，息屏深睡即可即时收信；未加入时，严格冻结下 FCM 不保证即时送达，可改用 HyperOS_FCM_Live、fcmfix 或系统 Doze 白名单兜底。"
+        content = "FCM 消息先由 Google Play 服务中转：GMS 一旦被冻结，长连接随之断开，消息会推迟到 GMS 解冻或亮屏后补投。把「Google Play 服务」加入「消息应用」或免冻白名单后，模块保持其不冻结，息屏深睡也能即时收信。推送到达后，5秒后即回冻（未开强制冻结的消息应用可获得约 20 秒运行宽限）；开启强制冻结的应用会被系统广播正常叫起收信、通知照常弹出，只是没有这段宽限、回冻更快。未加入时，严格冻结下 FCM 不保证即时送达，可改用 HyperOS_FCM_Live、fcmfix 或系统 Doze 白名单兜底。"
     ),
 )
 

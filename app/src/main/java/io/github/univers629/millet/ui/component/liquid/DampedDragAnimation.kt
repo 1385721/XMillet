@@ -134,16 +134,22 @@ class DampedDragAnimation(
         }
     }
 
-    fun animateToValue(value: Float) {
+    /**
+     * 把高光滑到 [value]。
+     *
+     * @param press 是否播放按压缩放。程序化切换 tab（点击）不需要——那一下没有按住的手势，
+     *   多出来的三条缩放/按压动画会和页面切换抢同一批帧，长距离切换时最容易看出来。
+     */
+    fun animateToValue(value: Float, press: Boolean = true) {
         animationScope.launch {
             mutatorMutex.mutateAnimations {
-                press()
+                if (press) press()
                 val targetValue = value.coerceIn(valueRange)
                 launch { valueAnimation.animateTo(targetValue, valueAnimationSpec) }
                 if (velocity != 0f) {
                     launch { velocityAnimation.animateTo(0f, velocityAnimationSpec) }
                 }
-                release()
+                if (press) release()
             }
         }
     }

@@ -12,12 +12,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -62,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.currentStateAsState
@@ -133,7 +131,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.NavigationRailDefaults
+import top.yukonga.miuix.kmp.basic.NavigationRailValue
+import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -192,14 +193,27 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // 之后由用户操作写回 SharedPreferences，重进页面或旋转都不会被重置。
     val glassRailState = rememberGlassNavigationRailState(initialExpanded = !themeState.glassRailCollapsed)
     val basicRailExpanded = !themeState.basicRailCollapsed
+    val basicRailState = rememberNavigationRailState(
+        initialValue = if (basicRailExpanded) NavigationRailValue.Expanded else NavigationRailValue.Collapsed,
+    )
     LaunchedEffect(glassRailState) {
         snapshotFlow { glassRailState.expanded }.collect { themeState.setGlassRailExpanded(it) }
     }
-    // 侧栏开合进度：1 = 展开，0 = 收起。只被布局/绘制阶段读取，
-    // 不参与重组，因此开合过程中页面内容不会被重新测量。
+    // 偏好是持久源，侧栏状态只是它的运行期镜像：外部改动时单向同步进去，
+    // 侧栏内部按钮改动时再同步回来，两边不会互相触发。
+    LaunchedEffect(basicRailExpanded) {
+        if (basicRailState.isExpanded != basicRailExpanded) {
+            if (basicRailExpanded) basicRailState.expand() else basicRailState.collapse()
+        }
+    }
+    LaunchedEffect(basicRailState) {
+        snapshotFlow { basicRailState.isExpanded }.collect { themeState.setBasicRailExpanded(it) }
+    }
+    // 侧栏开合进度：1 = 展开，0 = 收起。与 rail 内部同一条弹簧（folmeSpring 1f / 0.35s），
+    // 让位与条目形变落在同一条时间线上；只被布局/绘制阶段读取，不参与重组。
     val basicRailProgress = animateFloatAsState(
-        targetValue = if (basicRailExpanded) 1f else 0f,
-        animationSpec = tween(durationMillis = 300),
+        targetValue = if (basicRailState.isExpanded) 1f else 0f,
+        animationSpec = folmeSpring(damping = 1f, response = 0.35f, visibilityThreshold = 0.001f),
         label = "basicRailProgress",
     )
     // 横屏侧栏专用的采样层：注册在「完整内容区」这个 Box 上（含侧栏覆盖的那一段），
@@ -257,32 +271,32 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // multiplies a single morph into two or three layouts per frame.
     // Other pages use the settled state and relayout once per toggle.
     fun railInsetLayout(progressProvider: () -> Float): Modifier = Modifier.layout { measurable, constraints ->
-        val targetInsetDp = when {
-            glassRail -> GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth
-            basicRailExpanded -> NavigationRailDefaults.ExpandedWidth
-            else -> NavigationRailDefaults.MinWidth
+        val progress = progressProvider().coerceIn(0f, 1f)
+        // basic 侧栏收起态仍占一列最小宽，所以让位从最小宽插值到展开宽，
+        // 而不是从 0 开始 —— 否则收起后内容会钻到侧栏底下。
+        val insetDp = when {
+            glassRail -> (GlassNavigationRailDefaults.Margin + GlassNavigationRailDefaults.ExpandedWidth) * progress
+            else -> lerp(NavigationRailDefaults.MinWidth, NavigationRailDefaults.ExpandedWidth, progress)
         }
-        val progress = if (glassRail && targetInsetDp > 0.dp) progressProvider() else if (targetInsetDp > 0.dp) 1f else 0f
-        val inset = with(railDensity) { (targetInsetDp * progress).roundToPx() }
+        val inset = with(railDensity) { insetDp.roundToPx() }
         val placeable = measurable.measure(
             constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth - inset).coerceAtLeast(0)),
         )
         layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
     }
-    val liveRailInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
-        if (!showRail) Modifier else railInsetLayout { glassRailState.progress }
+    val liveRailInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, basicRailState, basicRailProgress, glassRailState, railDensity) {
+        if (!showRail) Modifier else railInsetLayout { if (glassRail) glassRailState.progress else basicRailProgress.value }
     }
     val settledRailInsetModifier: Modifier = remember(showRail, glassRail, basicRailExpanded, glassRailState, railDensity) {
-        if (!showRail) Modifier else railInsetLayout { if (glassRailState.expanded) 1f else 0f }
+        if (!showRail) Modifier else railInsetLayout {
+            if (glassRail) {
+                if (glassRailState.expanded) 1f else 0f
+            } else {
+                if (basicRailExpanded) 1f else 0f
+            }
+        }
     }
     val navInnerPadding = if (showRail) 0.dp else bottomNavPadding
-    // 跨页跳转（如 1→4）只让目标页滑入：中间页不参与绘制，避免逐页滚动带来的额外测量与绘制。
-    val jumpSlide = remember { Animatable(0f) }
-    LaunchedEffect(mainPagerState.jumpSignal) {
-        if (mainPagerState.jumpSignal == 0) return@LaunchedEffect
-        jumpSlide.snapTo(mainPagerState.jumpDirection * 0.16f)
-        jumpSlide.animateTo(0f, tween(durationMillis = 240, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
-    }
     // 侧栏玻璃的采样层：只录一层纯 surface 底，不包含 pager 内容。
     // 侧栏开合时 pager 只做绘制阶段位移/缩放（不重新测量），采样层保持静止，
     // 玻璃因此不需要每帧重录整屏；采样层只随主题色变化重建。
@@ -318,10 +332,6 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         state = mainPagerState.pagerState,
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                translationX = jumpSlide.value * size.width
-                alpha = (1f - kotlin.math.abs(jumpSlide.value) * 2f).coerceIn(0.55f, 1f)
-            }
             .then(
                 if (!showRail && bottomBarBackdrop != null) Modifier.layerBackdrop(bottomBarBackdrop)
                 else Modifier
@@ -502,8 +512,7 @@ BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             MiuixBasicNavigationRail(
                 mainState = mainPagerState,
                 destinations = destinations,
-                expanded = basicRailExpanded,
-                onExpandedChange = { themeState.setBasicRailExpanded(it) },
+                state = basicRailState,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight(),

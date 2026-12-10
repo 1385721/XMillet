@@ -45,14 +45,12 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.NavigationItem
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.NavigationRail
 import top.yukonga.miuix.kmp.basic.NavigationRailItem
+import top.yukonga.miuix.kmp.basic.NavigationRailState
 import top.yukonga.miuix.kmp.glass.GlassNavigationRail
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
-import top.yukonga.miuix.kmp.icon.symbol.Sidebar
-import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
@@ -88,12 +86,6 @@ class MainPagerState(
 
     private var navJob: Job? = null
 
-    /** 跨页瞬跳信号：1→4 这类跳转不播放中间页，改用一次滑入过渡。 */
-    var jumpSignal by mutableIntStateOf(0)
-        private set
-    var jumpDirection by mutableIntStateOf(1)
-        private set
-
     fun animateToPage(targetIndex: Int) {
         if (targetIndex == selectedPage) return
 
@@ -105,14 +97,10 @@ class MainPagerState(
         navJob = coroutineScope.launch {
             val myJob = coroutineContext.job
             try {
-                val fromPage = pagerState.currentPage
-                if (kotlin.math.abs(targetIndex - fromPage) > 1) {
-                    // 跳过多页时不做逐页滚动：中间页（比如 1→4 的 2、3）一帧都不渲染，
-                    // 先瞬跳到位，再由 UI 播一次目标页的滑入过渡。
-                    pagerState.scrollToPage(targetIndex)
-                    jumpDirection = if (targetIndex > fromPage) 1 else -1
-                    jumpSignal++
-                } else if (animatePageChanges) {
+                // 与 miuix example 同口径：一条作用于像素距离的弹簧，距离只影响时长。
+                // 不再对多页跳转做「瞬跳 + 滑入」的特例：那样会把目标页首帧组合、
+                // 以及一条与指示器不同曲率的时间线叠在点击帧里。
+                if (animatePageChanges) {
                     pagerState.springAnimateToPage(targetIndex)
                 } else {
                     pagerState.scrollToPage(targetIndex)
@@ -354,15 +342,16 @@ fun BoxScope.BottomBarMiuix(
  * - Miuix 玻璃 / iOS 液态玻璃 → [GlassNavigationRail]，折叠胶囊与展开面板之间 morph，
  *   并在「背景模糊」打开时采样页面背景。
  *
- * @param expanded 是否展开成完整面板；折叠后只剩胶囊。
- * @param onExpandedChange 面板内置收起/展开按钮触发时回调，外层据此让页面让位。
+ * 展开/收起由外部持有的 [state] 驱动：rail 内部用同一个弹簧进度同时插值宽度与条目形变，
+ * 外层也从它的 `isExpanded` 取让位进度，二者落在同一条时间线上。
+ *
+ * @param state 侧栏开合状态；展开态下侧栏自带收起按钮，不再额外叠一个。
  */
 @Composable
 fun MiuixBasicNavigationRail(
     mainState: MainPagerState,
     destinations: List<BottomBarDestination>,
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
+    state: NavigationRailState,
     modifier: Modifier = Modifier,
     // 模糊关闭时的侧栏底色：略带透明，让切换 tab 时从侧栏下方滑过的内容透出来
     // （玻璃组件在 backdrop == null 时会退回不透明 surfaceContainer，透不出来）。
@@ -388,22 +377,16 @@ fun MiuixBasicNavigationRail(
         } else {
             modifier
         },
-        expanded = expanded,
+        state = state,
+        // 上游内置展开/收起按钮的无障碍文案是英文，这里按界面语言覆盖。
+        expandContentDescription = "展开侧栏",
+        collapseContentDescription = "收起侧栏",
         color = if (blurBackdrop != null) {
             Color.Transparent
         } else if (containerColor == Color.Unspecified) {
             colorScheme.surfaceContainer.copy(alpha = 0.88f)
         } else {
             containerColor
-        },
-        header = {
-            IconButton(onClick = { onExpandedChange(!expanded) }) {
-                Icon(
-                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
-                    contentDescription = if (expanded) "收起侧栏" else "展开侧栏",
-                    modifier = Modifier.size(24.dp),
-                )
-            }
         },
     ) {
         destinations.forEachIndexed { index, destination ->

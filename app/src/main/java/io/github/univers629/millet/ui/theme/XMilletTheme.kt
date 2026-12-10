@@ -1,6 +1,7 @@
 package io.github.univers629.millet.ui.theme
 
 import android.content.SharedPreferences
+import android.content.res.Resources
 import android.os.Build
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
@@ -87,8 +88,7 @@ class UiThemeState(private val prefs: SharedPreferences) {
         private const val KEY_COLOR_CUSTOMIZATION = UiPrefsKeys.COLOR_CUSTOMIZATION // 取色定制总开关
         private const val KEY_COLOR_SPEC = UiPrefsKeys.COLOR_SPEC           // ThemeColorSpec.name
         private const val KEY_ENABLE_BLUR = UiPrefsKeys.ENABLE_BLUR         // 顶栏/底栏毛玻璃
-        private const val KEY_FLOATING_BAR = "ui_floating_bar"       // 悬浮底栏
-    private const val KEY_FLOATING_BAR_BLUR = "ui_floating_bar_blur" // 旧版液态玻璃标记，仅用于迁移到 ui_floating_bar_style
+        private const val KEY_FLOATING_BAR = AppearanceUpgradeRules.LEGACY_FLOATING_BAR // 1.5.1 悬浮底栏开关（保留写回，方便降级）
         private const val KEY_SHOW_TOMB_STATS = UiPrefsKeys.SHOW_TOMB_STATS   // 底栏显示「墓碑统计」，默认开启
     private const val KEY_FLOATING_BAR_STYLE = UiPrefsKeys.FLOATING_BAR_STYLE // 悬浮底栏样式（0 关闭 / 1 Miuix 玻璃 / 2 iOS 液态玻璃）
         private const val KEY_PREDICTIVE_BACK = UiPrefsKeys.PREDICTIVE_BACK   // 预测性返回（OnBackInvoked 通道），默认关闭
@@ -212,8 +212,8 @@ private const val KEY_GLASS_RAIL_COLLAPSED = UiPrefsKeys.GLASS_RAIL_COLLAPSED  /
         if (!prefs.getBoolean(KEY_COLOR_CUSTOMIZATION_V2, false)) {
             val editor = prefs.edit().putBoolean(KEY_COLOR_CUSTOMIZATION_V2, true)
             if (!prefs.contains(KEY_COLOR_CUSTOMIZATION)) {
-                val legacyMonet = prefs.getBoolean("ui_monet_enabled", false)
-                if (legacyMonet) {
+                // 继承 1.5.0 及更早的莫奈开关；新键已存在时保持现值，不覆盖用户设置。
+                if (AppearanceUpgradeRules.resolveColorCustomization(prefs, colorCustomizationEnabled)) {
                     colorCustomizationEnabled = true
                     editor.putBoolean(KEY_COLOR_CUSTOMIZATION, true)
                 }
@@ -232,23 +232,41 @@ private const val KEY_GLASS_RAIL_COLLAPSED = UiPrefsKeys.GLASS_RAIL_COLLAPSED  /
 
     /** 悬浮底栏样式：0 = 关闭（经典底栏），1 = Miuix 悬浮底栏，2 = iOS 液态玻璃。 */
     var floatingBottomBarStyle by mutableIntStateOf(
-        if (prefs.contains(KEY_FLOATING_BAR_STYLE)) {
-            prefs.getInt(KEY_FLOATING_BAR_STYLE, 2).coerceIn(0, 2)
-        } else when {
-            !prefs.getBoolean(KEY_FLOATING_BAR, true) -> 0
-            prefs.getBoolean(KEY_FLOATING_BAR_BLUR, true) -> 2
-            else -> 1
-        }
+        AppearanceUpgradeRules.resolveFloatingBarStyle(prefs)
     )
         private set
 
-    /** 宽屏（平板/横屏手机）是否用左侧导航栏替代底部导航栏；样式跟随 [floatingBottomBarStyle]。 */
-    var enableWideScreenRail by mutableStateOf(prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true))
+    /**
+     * 宽屏（平板/横屏手机）是否用左侧导航栏替代底部导航栏；样式跟随 [floatingBottomBarStyle]。
+     *
+     * 1.6.0 之前没有这个开关，升级用户沿用 1.5.1 的「只有底栏」形态，因此默认关闭；
+     * 但小屏宽 ≥600dp 的设备（平板、折叠屏）本来就是宽屏形态，升级后默认开启。
+     * 全新安装保持开启，首次解析后写回，之后以用户开关为准。
+     */
+    var enableWideScreenRail by mutableStateOf(resolveWideScreenRailDefault())
         private set
     var basicRailCollapsed by mutableStateOf(prefs.getBoolean(KEY_BASIC_RAIL_COLLAPSED, false))
         private set
     var glassRailCollapsed by mutableStateOf(prefs.getBoolean(KEY_GLASS_RAIL_COLLAPSED, false))
         private set
+
+    init {
+        // 首次启动把解析结果落盘，之后 reload 与用户开关都以存储值为准。
+        if (!prefs.contains(KEY_WIDE_SCREEN_RAIL)) {
+            prefs.edit().putBoolean(KEY_WIDE_SCREEN_RAIL, enableWideScreenRail).apply()
+        }
+    }
+
+    private fun resolveWideScreenRailDefault(): Boolean = when {
+        prefs.contains(KEY_WIDE_SCREEN_RAIL) -> prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true)
+        !isLegacyAppearanceUser() -> true
+        else -> runCatching {
+            Resources.getSystem().configuration.smallestScreenWidthDp
+        }.getOrDefault(0) >= 600
+    }
+
+    /** 1.6.0 之前的外观配置键：存在说明是从旧版本升级上来的用户。 */
+    private fun isLegacyAppearanceUser(): Boolean = AppearanceUpgradeRules.isLegacyAppearanceUser(prefs)
 
     val enableFloatingBottomBar: Boolean
         get() = floatingBottomBarStyle != 0
@@ -323,14 +341,8 @@ private const val KEY_GLASS_RAIL_COLLAPSED = UiPrefsKeys.GLASS_RAIL_COLLAPSED  /
         colorCustomizationEnabled = prefs.getBoolean(KEY_COLOR_CUSTOMIZATION, false)
         enableBlur = prefs.getBoolean(KEY_ENABLE_BLUR, true)
         enableProgressiveBlur = prefs.getBoolean(KEY_PROGRESSIVE_BLUR, true)
-        floatingBottomBarStyle = if (prefs.contains(KEY_FLOATING_BAR_STYLE)) {
-            prefs.getInt(KEY_FLOATING_BAR_STYLE, 2).coerceIn(0, 2)
-        } else when {
-            !prefs.getBoolean(KEY_FLOATING_BAR, true) -> 0
-            prefs.getBoolean(KEY_FLOATING_BAR_BLUR, true) -> 2
-            else -> 1
-        }
-        enableWideScreenRail = prefs.getBoolean(KEY_WIDE_SCREEN_RAIL, true)
+        floatingBottomBarStyle = AppearanceUpgradeRules.resolveFloatingBarStyle(prefs)
+        enableWideScreenRail = resolveWideScreenRailDefault()
         basicRailCollapsed = prefs.getBoolean(KEY_BASIC_RAIL_COLLAPSED, false)
         glassRailCollapsed = prefs.getBoolean(KEY_GLASS_RAIL_COLLAPSED, false)
         enablePredictiveBack = prefs.getBoolean(KEY_PREDICTIVE_BACK, false)

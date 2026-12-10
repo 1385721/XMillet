@@ -116,6 +116,19 @@ object BackupRestoreHelper {
         UiPrefsKeys.COLOR_SPEC to ThemeColorSpec.Spec2021.name,
     )
 
+    /**
+     * 备份覆盖的全部界面外观键（含单独处理的 [UiPrefsKeys.TOMB_SECTIONS]）。
+     *
+     * 供 [AppearancePrefsSafetyTest] 断言「[UiPrefsKeys] 里的每个键都进了备份」，
+     * 将来新增外观键却忘了登记时测试先失败，而不是等用户换机恢复时发现设置丢了。
+     */
+    internal fun backupUiKeys(): Set<String> = buildSet {
+        addAll(UI_BOOLEAN_KEYS.keys)
+        addAll(UI_INT_KEYS.keys)
+        addAll(UI_STRING_KEYS.keys)
+        add(UiPrefsKeys.TOMB_SECTIONS)
+    }
+
     internal data class ParsedBackup(
         val booleans: Map<String, Boolean>,
         val sets: Map<String, Set<String>>,

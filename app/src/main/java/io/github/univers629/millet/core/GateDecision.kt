@@ -25,7 +25,6 @@ enum class GateReason(
     ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
     SYSTEM_PUSH_SERVICE("system_push_service", "系统推送服务免冻", blocksFreeze = true, recordsProtectStat = false),
     PUSH_WAKE_GRACE("push_wake_grace", "推送唤醒运行宽限", blocksFreeze = true, recordsProtectStat = false),
-    SELF_PROTECT("self_protect", "模块自身保护", blocksFreeze = true, recordsProtectStat = false),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
 
@@ -169,6 +168,10 @@ internal object GateDecision {
     ): GateReason {
         val pkgs = ctx.allPackages
         if (pkgs.isEmpty()) return GateReason.ALLOW_FREEZE
+        // 强制冻结是用户显式选择：下面这些「软保护」只对非强冻生效，
+        // 否则用户勾了强制冻结也会被推送宽限、低时延解码器、前台服务、下载逐一否决。
+        // 无条件生效的只有：白名单（用户显式豁免）、内置保护、系统关键角色，以及调用方的前台可见硬闸。
+        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {
             return GateReason.WHITE_LIST
         }
@@ -177,19 +180,23 @@ internal object GateDecision {
         // 用户显式把它加入「强制冻结」时仍尊重其选择。
         if (AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid) &&
             pkgs.any { it in BuiltinProtect.SYSTEM_PUSH_PACKAGES } &&
-            !AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
+            !inForceFreeze
         ) {
             return GateReason.SYSTEM_PUSH_SERVICE
         }
         // 刚被系统推送唤醒的应用需要时间完成建连、拉消息与构建通知；Greeze 默认 5 秒重冻会把它截断，
-        // 通知延迟与推送反复重试，因此宽限窗口内不执行冻结。
-        if (ctx.uid >= 10000 && ctx.isPushWakeGrace()) {
+        // 通知延迟与推送反复重试，因此宽限窗口内不执行冻结。宽限只对「消息应用」且非强制冻结生效：
+        // 其他应用（尤其是强制冻结/省电优先）解冻后仍按系统 5 秒重冻，不替用户推翻其冻结选择。
+        if (ctx.uid >= 10000 &&
+            !inForceFreeze &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid) &&
+            ctx.isPushWakeGrace()
+        ) {
             return GateReason.PUSH_WAKE_GRACE
         }
         if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) {
             return GateReason.BUILTIN_PROTECT
         }
-        if (pkgs.any { it == BuiltinProtect.SELF_PACKAGE }) return GateReason.SELF_PROTECT
         when (ctx.serviceRoleProtection()) {
             ServiceRoleProtection.DEFAULT_IME -> return GateReason.DEFAULT_IME
             ServiceRoleProtection.ACCESSIBILITY -> return GateReason.ACCESSIBILITY_SERVICE
@@ -199,10 +206,9 @@ internal object GateDecision {
         if (ctx.isInActiveAutofillOrCredentialSession()) {
             return GateReason.AUTOFILL_CREDENTIAL_SESSION
         }
-        if (ctx.uid >= 10000 && ctx.hasActiveLowLatencyCodec()) {
+        if (ctx.uid >= 10000 && !inForceFreeze && ctx.hasActiveLowLatencyCodec()) {
             return GateReason.ACTIVE_LOW_LATENCY_CODEC
         }
-        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (checkFgs &&
             ctx.uid >= 10000 &&
             !inForceFreeze &&

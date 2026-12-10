@@ -4,7 +4,7 @@ import java.util.Base64
 import java.util.EnumSet
 
 /**
- * 策略集合角色分类：将应用级七项策略收敛为四类角色，统一指导 UI、模板、导入校验与配置净化。
+ * 策略集合角色分类：将应用级八项策略收敛为四类角色，统一指导 UI、模板、导入校验与配置净化。
  *
  * @property isExemption 是否属于保护/豁免类角色（脏数据收敛时安全优先于强冻限制）
  */
@@ -16,7 +16,7 @@ enum class PolicyRole(val isExemption: Boolean) {
 }
 
 /**
- * 应用级八项布尔策略的统一描述（前七项位次固定以兼容 v1 模板掩码，第八项为下载防误冻）。
+ * 应用级八项布尔策略的统一描述（位次固定以兼容 v1/v2 模板掩码）。
  *
  * 每一项直接对应 [PrefsKeys] 里的一个集合键；模板与批量套用都只读写策略集合与可选 OOM 留存，
  * 不引入新的 Hook 侧存储结构。
@@ -49,7 +49,7 @@ enum class PolicyFlag(
     FORCE_FREEZE(
         PrefsKeys.FORCE_FREEZE_SET,
         "强制冻结",
-        "向官方链路请求冻结并限制已适配的后台豁免",
+        "向官方请求冻结，低延迟视频解码、前台服务、按需下载等软保护不再生效",
         PolicyRole.FORCE_ROOT,
     ),
     BLOCK_THAW(
@@ -130,7 +130,7 @@ data class PolicyTemplate(
 }
 
 /**
- * 七项策略的互斥与依附规则。
+ * 八项策略的互斥与依附规则。
  *
  * 以 `AppProfileScreenMiuix` 中各开关的 `onCheckedChange` 为权威实现逐条复刻，
  * 模板编辑器只能通过 [toggle] 改变组合，所以模板能到达的状态与配置页完全一致，
@@ -182,7 +182,7 @@ object PolicyRules {
             }
 
             PolicyFlag.BLOCK_THAW, PolicyFlag.FORBID_SYNC -> {
-                // 配置页上这两个开关只在强制冻结展开后可见。
+                // 配置页上这几个开关只在强制冻结展开后可见。
                 if (PolicyFlag.FORCE_FREEZE in next) next.add(flag)
             }
 
@@ -232,7 +232,7 @@ object PolicyRules {
     }
 
     /**
-     * 对 7 个策略集合做全量清洗与互斥收敛，返回规范化后的集合映射与是否发生修改。
+     * 对 8 个策略集合做全量清洗与互斥收敛，返回规范化后的集合映射与是否发生修改。
      */
     fun sanitizePolicySets(setsByKey: Map<String, Set<String>>): Pair<Map<String, LinkedHashSet<String>>, Boolean> {
         var modified = false
@@ -272,7 +272,7 @@ object PolicyRules {
     }
 
     /**
-     * 找出跨 7 个策略集合中存在非法组合的策略目标（用于 JSON 备份导入的严格校验）。
+     * 找出跨 8 个策略集合中存在非法组合的策略目标（用于 JSON 备份导入的严格校验）。
      */
     fun findInvalidTargets(setsByKey: Map<String, Set<String>>): Map<String, Set<PolicyFlag>> {
         val allTargets = LinkedHashSet<String>()

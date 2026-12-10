@@ -409,6 +409,7 @@ object PrefReader {
             "strictFrozenBroadcast",
             "blockBgServiceWake",
             "protectAutofillCredentialSession",
+            "ignoreAudioSet",
         ).filter { prefs.contains(it) }
         val version = runCatching { prefs.getInt(PrefsSchema.KEY_SCHEMA_VERSION, 0) }.getOrDefault(0)
         if (version >= PrefsSchema.CURRENT_VERSION && staleKeys.isEmpty()) return

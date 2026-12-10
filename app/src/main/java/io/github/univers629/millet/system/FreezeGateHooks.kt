@@ -516,7 +516,6 @@ object FreezeGateHooks {
                     Logger.logEvent(Logger.Level.INFO, "FAH判断白名单阻断冻结", pkg, uid, reason)
                     param.blockSafely()
                 }
-                GateReason.SELF_PROTECT -> param.blockSafely()
                 GateReason.DEFAULT_IME -> {
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}为当前默认输入法，免予冻结")
                     param.blockSafely()
@@ -1109,9 +1108,9 @@ object FreezeGateHooks {
                 if (BroadcastGovernancePolicy.isProxyNotifyPushSender(pushCaller)) {
                     // MiPush / 厂商推送会由推送服务代发通知栏消息，保持冻结即可拿到通知；
                     // 再放行应用侧唤醒会让应用自己又弹一条，出现「两条一样的通知」。
-                    // 记为该应用的推送由推送服务代发通知，后续它自身的广播唤醒持续被闸门拦下，
-                    // 与 v1.5.1 针对 QQ 的固定拦截语义一致。
-                    SystemState.markProxyNotifyCovered(calleeUid)
+                    // 记为该应用的推送由推送服务代发通知（持久化 24 小时），后续它自身的广播唤醒持续被闸门拦下，
+                    // 重启或热重载后也不会漏拦。
+                    SystemState.markProxyNotifyCovered(calleeUid, pushAction)
                     if (prefs.isLog) {
                         Logger.info("系统推送代发通知，保持冻结: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
                     }
@@ -1484,6 +1483,9 @@ object FreezeGateHooks {
     /** `AurogonFilterManager.MSG_FILTER_NO_RESTRICT_CASE`（无限制/白名单原因位）。 */
     internal const val MSG_FILTER_NO_RESTRICT_CASE = 64
 
+    /** `AurogonFilterManager` 桌面小部件保护位：亮屏时命中则 `mContinueReason = 8192` 并跳过冻结。 */
+    internal const val MSG_FILTER_WIDGET_CASE = 8192
+
     /** `PolicyMaker#checkFilterWhitelist` 传入 `AurogonFilterManager#filter` 的不可冻结组合掩码。 */
     internal const val POLICY_CANNOT_FREEZE = 537029184
 
@@ -1594,6 +1596,32 @@ object FreezeGateHooks {
     }
 
     /**
+     * 校验 `AurogonFilterManager#filter` 调用前是否应剥离桌面小部件保护位 `MSG_FILTER_WIDGET_CASE(8192)`：
+     * 官方只在亮屏且目标有运行中的桌面小部件时跳过冻结（`mContinueReason = 8192`）。
+     * 对用户显式配置了强制冻结、且不处于硬保护的目标剥离这一位，让「强冻」在亮屏下也能落实；
+     * 白名单/内置保护、前台可见、音频/下载/定位等安全位保持原样。
+     */
+    internal fun shouldClearWidgetBitInAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean = shouldClearWidgetBitInAurogonFilter(uid, listOf(pkg), policy, prefs)
+
+    internal fun shouldClearWidgetBitInAurogonFilter(
+        uid: Int,
+        packages: Collection<String>,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_WIDGET_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)) return false
+        if (packages.any { it in io.github.univers629.millet.core.BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) return false
+        return AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, packages, uid)
+    }
+
+    /**
      * S45（澎湃 OS3 / OS4）：AurogonFilterManager#filter(int, String, int): boolean
      *
      * - before：对按 UID 命中 `forceFreezeSet`（且非白名单/内置保护/输入法/无障碍）的目标，
@@ -1622,12 +1650,22 @@ object FreezeGateHooks {
             val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
             val prefs = PrefReader.systemPrefs
             val packages = SystemState.resolvePackagesForUid(uid, pkg)
-            if (!shouldClearNoRestrictBitInAurogonFilter(uid, packages, policy, prefs)) return@HookSpec
-            if (GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)) return@HookSpec
-            param.args[2] = policy and MSG_FILTER_NO_RESTRICT_CASE.inv()
-            if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
-                Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+            var effective = policy
+            if (shouldClearNoRestrictBitInAurogonFilter(uid, packages, policy, prefs) &&
+                !GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)
+            ) {
+                effective = effective and MSG_FILTER_NO_RESTRICT_CASE.inv()
+                if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
+                    Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+                }
             }
+            if (shouldClearWidgetBitInAurogonFilter(uid, packages, effective, prefs)) {
+                effective = effective and MSG_FILTER_WIDGET_CASE.inv()
+                if (prefs.isLog) {
+                    Logger.info("过滤层对强制冻结目标跳过 WIDGET_APP 豁免: $pkg (UID=$uid)")
+                }
+            }
+            if (effective != policy) param.args[2] = effective
         },
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec

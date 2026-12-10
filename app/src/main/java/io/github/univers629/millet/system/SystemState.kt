@@ -115,29 +115,22 @@ object SystemState {
      *
      * MiPush / 厂商推送在目标冻结时会由推送进程自己渲染通知，随后系统仍会给应用投递一次唤醒广播；
      * 这类应用再被广播唤醒只会让通知栏重复同一条消息。因此只要观察到一次代发通知，
-     * 就持续拦截它自身的广播唤醒（与 v1.5.1 针对 QQ 的固定拦截语义一致），
-     * 直到模块热重载或系统重启。与 [markPushHandoff] 相反：handoff 用于「推送只投递、通知要应用自己构建」的渠道。
+     * 就在 [PushProxyNotifyStore.TTL_MS] 内持续拦截它自身的广播唤醒。
+     *
+     * 记录持久化在 `/data/system/XMillet/push_proxy.v1`（上限 [PushProxyNotifyStore.MAX_ENTRIES] 条），
+     * 重启与热重载后仍有效——否则重启后到下一次代发通知之前会漏拦。
      */
-    private const val PROXY_NOTIFY_COVER_MAX = 64
-
-    private val proxyNotifyCoveredUids = ConcurrentHashMap<Int, Long>()
-
-    /** 标记该 UID 的推送由推送服务代发通知；标记在本次模块生命周期内持续有效。 */
-    fun markProxyNotifyCovered(uid: Int) {
+    fun markProxyNotifyCovered(uid: Int, action: String?) {
         if (uid < 0) return
-        if (proxyNotifyCoveredUids.size >= PROXY_NOTIFY_COVER_MAX && !proxyNotifyCoveredUids.containsKey(uid)) {
-            proxyNotifyCoveredUids.entries.minByOrNull { it.value }?.let { proxyNotifyCoveredUids.remove(it.key) }
-        }
-        proxyNotifyCoveredUids[uid] = android.os.SystemClock.elapsedRealtime()
+        PushProxyNotifyStore.mark(uid, action)
     }
 
     /** 该 UID 的推送是否由推送服务代发通知（是则其自身广播唤醒应持续拦截）。 */
-    fun isProxyNotifyCovered(uid: Int): Boolean = proxyNotifyCoveredUids.containsKey(uid)
+    fun isProxyNotifyCovered(uid: Int): Boolean = PushProxyNotifyStore.isCovered(uid)
 
-    /** 热重载时清除推送 handoff、「推送代发通知」与推送 wakes 宽限标记，避免旧代实例的残留状态。 */
+    /** 热重载时清除推送 handoff 与推送唤醒宽限标记，避免旧代实例的残留状态；代发记录按设计保留。 */
     fun clearPushState() {
         pushHandoffUids.clear()
-        proxyNotifyCoveredUids.clear()
         pushWakeGraceUntil.clear()
     }
 

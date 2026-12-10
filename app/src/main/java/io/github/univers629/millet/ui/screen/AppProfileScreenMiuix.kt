@@ -756,7 +756,8 @@ fun AppProfileContent(
                                 )
                             },
                             title = "强制冻结",
-                            summary = "向官方链路请求冻结并限制已适配的后台豁免（与免冻结白名单、前台服务不冻结互斥）",
+                            summary = "低延迟视频解码、前台服务、按需下载等软保护不再生效，" +
+                                "（与免冻结白名单、前台服务时不冻结互斥）",
                             checked = inForceFreeze,
                             onCheckedChange = onSetForceFreeze
                         )

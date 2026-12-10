@@ -56,7 +56,7 @@ v1.5.1 的对应条件是 `!isAllowedThawReason(reason)`，而 `isAllowedThawRea
 
 修复（已实现）：把「广播一律拦」收窄为「仅当推送服务刚替该应用代发过通知时拦」：
 
-- `system/SystemState.kt` 新增 `markProxyNotifyCovered()` / `isProxyNotifyCovered()`：`isAllowBroadcast` 识别到代理推送发送方（`PUSH_PROXY_NOTIFY_SENDERS`）时标记目标 UID，标记在模块生命周期内持续有效（容量 64，热重载清空）；
+- `system/SystemState.kt` 新增 `markProxyNotifyCovered()` / `isProxyNotifyCovered()`：`isAllowBroadcast` 识别到代理推送发送方（`PUSH_PROXY_NOTIFY_SENDERS`）时标记目标 UID；标记由 `system/PushProxyNotifyStore.kt` 持久化到 `/data/system/XMillet/push_proxy.v1`，有效期 24 小时、容量 64，重启与热重载后仍有效，避免重启后到下一次代发通知之间漏拦；
 - `system/FreezeGateHooks.kt` 的推送分支对 `isProxyNotifyPushSender` 命中者打标记；
 - `core/GateDecision.kt` 的 `BLOCK_THAW` 条件改为 `!isAllowedThawReason(reason) || (proxyNotifyCovered && isBroadcastThawReason(reason))`。
 
@@ -125,7 +125,7 @@ ROM 证据：
 
 1. ② 是否接受「未冻结也按禁解冻拦截」的语义：当前决定先复核（E2）不改。
 2. 设备侧二分实验（E1–E6）需要用户配合操作与观察，开始前先确认时间窗口。
-3. ③ 已按「代发通知应用持续拦截」实现（`SystemState.proxyNotifyCoveredUids`，无 TTL），需 E3 验证微信恢复即时收消息且 QQ 不再重复通知。
+3. ③ 已按「代发通知应用持续拦截」实现（`system/PushProxyNotifyStore.kt`，持久化、24 小时 TTL、容量 64），需 E3 验证微信恢复即时收消息且 QQ 不再重复通知。
 4. ④ 不做：fcmfix 与冻结策略不冲突，交由用户自行决定。
 5. A 已实现（Check Binder 拦截日志聚合）；C 已回退（内置模板保持原有 `FORBID_SYNC` 预设，防止旧用户被静默改行为）；④ 不做（与 fcmfix 不冲突，交给用户自行决定）。
 
@@ -144,5 +144,5 @@ ROM 证据：
 实现（不加新开关）：
 
 - `GateReason.SYSTEM_PUSH_SERVICE`：`com.google.android.gms` / `com.google.android.gsf` 出现在 `messageAppSet` 中时保持免冻（`BuiltinProtect.SYSTEM_PUSH_PACKAGES`），等价于用户手动加白名单。
-- `GateReason.PUSH_WAKE_GRACE`：被验证过的系统推送唤醒后给该 UID 20 秒免冻宽限（`SystemState.markPushWakeGrace`），让应用有时间建连、拉消息、构建通知；窗口结束照常回冻。
+- `GateReason.PUSH_WAKE_GRACE`：被验证过的系统推送唤醒后给该 UID 20 秒免冻宽限（`SystemState.markPushWakeGrace`），让应用有时间建连、拉消息、构建通知；窗口结束照常回冻。宽限**只对 `messageAppSet` 内的应用生效**：其他应用（尤其强制冻结/省电优先）解冻后仍按系统 5 秒重冻，不替用户推翻其冻结选择。
 - 两个原因均 `recordsProtectStat = false`，不污染「保护统计」。

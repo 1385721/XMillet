@@ -25,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.isActive
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 
 /**
  * HyperCeiler 官方 OS3 OOBE 同款光效背景组件（GlowBackground）：
@@ -118,7 +119,7 @@ fun GlowBackground(
         }
     } else {
         BgEffectBackground(
-            dynamicBackground = true,
+            dynamicBackground = isRuntimeShaderSupported(),
             isOs3Effect = true,
             modifier = modifier,
             bgModifier = bgModifier,

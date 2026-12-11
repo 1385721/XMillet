@@ -73,6 +73,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import androidx.compose.runtime.derivedStateOf
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRowDefaults
 
 /**
  * 墓碑统计页入口：连接 [TombStatsViewModel] 与纯展示 [TombStatsContent]。
@@ -208,6 +209,13 @@ fun TombStatsContent(
                             onSelect = onSelectWindow,
                             backdrop = backdrop ?: fallbackTabBackdrop,
                             surfaceAlpha = if (blurActive && contentScrolled) 1f else 0f,
+                            // 关闭模糊时轨道改用 surfaceVariant：玻璃的材质、描边与阴影已由 showGlass 关闭，
+                            // 仍默认绘制的是不透明白瓷轨道色，在浅色页面上会读作一块残留的玻璃底。
+                            trackColor = if (blurActive) {
+                                GlassSegmentedTabRowDefaults.restingTrackColor()
+                            } else {
+                                colorScheme.surfaceVariant
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)

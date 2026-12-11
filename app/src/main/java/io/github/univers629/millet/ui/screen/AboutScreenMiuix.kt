@@ -134,12 +134,13 @@ fun AboutScreenMiuix(
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
     val isDark = colorScheme.surface.luminance() < 0.5f
-    // 关于页的流光同样受统一模糊开关控制：关闭模糊时 Logo、标题与卡片回退为纯色。
-    // 动态背景光效本身不是模糊，仍按页面自身效果保留。
-    val backdrop = rememberBlurBackdrop(LocalEnableBlur.current)
+    // 统一模糊开关只影响卡片等毛玻璃；Logo 与标题承载 Logo Blend，属于品牌区，
+    // 恒保留采样，否则关闭模糊后这两处会退化成纯白/纯色，和设计的流光断层。
+    val logoBackdrop = rememberBlurBackdrop(enableBlur = true)
+    val backdrop = if (LocalEnableBlur.current) logoBackdrop else null
     // 顶栏另用一层采样源：它必须录到整页内容（动态背景 + Logo + 列表），
     // 否则渐进模糊只有一层平滑渐变可采，看起来就像「高透明度高斯模糊」而不是顶部实、向下渐隐。
-    // Logo 与卡片的 textureBlur 仍采样 [backdrop]（只含背景），避免它们把自己录进去形成反馈。
+    // Logo 采样 [logoBackdrop]，卡片采样受开关控制的 [backdrop]（同一实例，只录一次）。
     val barBackdrop = rememberBlurBackdrop(LocalEnableBlur.current)
 
     val versionLabel = remember { "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})" }
@@ -197,8 +198,8 @@ fun AboutScreenMiuix(
             )
         } else {
             listOf(
-                BlendColorEntry(Color(0xCC2A2A38), BlurBlendMode.ColorBurn),
-                BlendColorEntry(Color(0xFF3A3A4A), BlurBlendMode.LinearLight),
+                BlendColorEntry(Color(0xCC4A4A4A), BlurBlendMode.ColorBurn),
+                BlendColorEntry(Color(0xFF4F4F4F), BlurBlendMode.LinearLight),
                 BlendColorEntry(Color(0xFF1AF200), BlurBlendMode.Lab),
             )
         }
@@ -261,7 +262,8 @@ fun AboutScreenMiuix(
                         Modifier
                     },
                 ),
-            bgModifier = backdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier,
+            // Logo 恒需采样源，所以这一层始终录制；卡片是否显示毛玻璃由 [backdrop] 决定。
+            bgModifier = logoBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier,
             effectBackground = true,
             isFullSize = true,
             isDarkTheme = isDark,
@@ -285,7 +287,7 @@ fun AboutScreenMiuix(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.size(width = 80.dp, height = 90.dp),
                 ) {
-                    if (backdrop != null) {
+                    if (logoBackdrop != null) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_xmillet_oobe_logo),
                             modifier = Modifier
@@ -298,12 +300,12 @@ fun AboutScreenMiuix(
                                     compositingStrategy = CompositingStrategy.Offscreen
                                 }
                                 .textureBlur(
-                                    backdrop = backdrop,
+                                    backdrop = logoBackdrop,
                                     // 用图形自身的 alpha 当遮罩，不再叠一层圆角矩形窗口
                                     shape = RectangleShape,
-                                    blurRadius = 80f,
+                                    blurRadius = BlurDefaults.BlurRadius,
                                     noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                    colors = BlurColors(blendColors = logoBlend),
+                                    colors = BlurDefaults.blurColors(blendColors = logoBlend),
                                     contentBlendMode = BlendMode.DstIn,
                                     enabled = true,
                                 ),
@@ -320,7 +322,8 @@ fun AboutScreenMiuix(
                                     scaleX = 1f - progress * 0.05f
                                     scaleY = 1f - progress * 0.05f
                                 },
-                            colorFilter = ColorFilter.tint(if (isDark) Color(0xFFE2E7FF) else colorScheme.onSurface),
+                            // 无模糊采样时用 Logo Blend 的固有色，不跟动态取色走
+                            colorFilter = ColorFilter.tint(if (isDark) Color(0xFFE6E6E6) else Color(0xFF4A4A4A)),
                             contentDescription = "XMillet",
                         )
                     }
@@ -337,13 +340,13 @@ fun AboutScreenMiuix(
                             compositingStrategy = CompositingStrategy.Offscreen
                         }
                         .then(
-                            if (backdrop != null) {
+                            if (logoBackdrop != null) {
                                 Modifier.textureBlur(
-                                    backdrop = backdrop,
+                                    backdrop = logoBackdrop,
                                     shape = RoundedCornerShape(16.dp),
-                                    blurRadius = 80f,
+                                    blurRadius = BlurDefaults.BlurRadius,
                                     noiseCoefficient = BlurDefaults.NoiseCoefficient,
-                                    colors = BlurColors(blendColors = logoBlend),
+                                    colors = BlurDefaults.blurColors(blendColors = logoBlend),
                                     contentBlendMode = ComposeBlendMode.DstIn,
                                     enabled = true,
                                 )
@@ -355,9 +358,9 @@ fun AboutScreenMiuix(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 35.sp,
                     letterSpacing = 0.sp,
-                    color = if (backdrop != null) {
-                        if (isDark) Color.White else Color(0xFF1A1A2E)
-                    } else colorScheme.onSurface,
+                    // 与 miuix example 的 Logo Blend 口径一致：有模糊时压在流光上，无模糊时用固有色，
+                    // 都不跟随动态取色，避免标题被染成主题色。
+                    color = if (isDark) Color(0xFFE6E6E6) else Color(0xFF4A4A4A),
                 )
 
                 Column(
@@ -1051,7 +1054,7 @@ private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
     KnowledgeArticle(
         title = "5. 低内存防杀：内存压缩与后台留存优先级",
         tag = "内存留存",
-        content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合 8GB/12GB 机型多留后台，大内存机型默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
+        content = "「冻结后压缩内存」在应用冻结静置 4 秒后通过系统 CachedAppOptimizer / process_madvise 将匿名页压入 ZRAM（单进程 10 分钟冷却、全局 5 秒限速），适合低内存机型多留后台，默认关闭。单应用「后台留存优先级」可在冻结期间设为中（adj 500）或高（adj 200）以降低 LMKD 查杀概率，解冻或回到前台立即恢复系统默认。"
     ),
     KnowledgeArticle(
         title = "6. 内置无感保护与按需下载防误冻",
@@ -1067,6 +1070,11 @@ private val ABOUT_KNOWLEDGE_ARTICLES = listOf(
         title = "8. 双开应用（#999）独立策略隔离",
         tag = "双开隔离",
         content = "小米双开运行在独立用户空间（User 999，UID 前缀 999）。XMillet 为主用户与双开实例分别编码策略键，免冻白名单、消息应用、强制冻结、下载防误冻与 OOM 留存均按实例独立生效、互不串扰，且调整双开策略时不会误改系统按包名共享的电池优化模式。"
+    ),
+    KnowledgeArticle(
+        title = "9. FCM 推送与 Google Play 服务（GMS）",
+        tag = "推送保活",
+        content = "FCM 消息先由 Google Play 服务中转：GMS 一旦被冻结，长连接随之断开，消息会推迟到 GMS 解冻或亮屏后补投。把「Google Play 服务」加入「消息应用」或免冻白名单后，模块保持其不冻结，息屏深睡也能即时收信。推送到达后，5秒后即回冻（未开强制冻结的消息应用可获得约 20 秒运行宽限）；开启强制冻结的应用会被系统广播正常叫起收信、通知照常弹出，只是没有这段宽限、回冻更快。未加入时，严格冻结下 FCM 不保证即时送达，可改用 HyperOS_FCM_Live、fcmfix 或系统 Doze 白名单兜底。"
     ),
 )
 

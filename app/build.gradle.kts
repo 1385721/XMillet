@@ -52,15 +52,15 @@ val generatedHookFingerprintAssetsDir = layout.buildDirectory.dir("generated/hoo
 android {
     namespace = "io.github.univers629.millet"
     compileSdk = 37
-    // miuix 0.9.5-rc05 的 AAR 元数据要求 minCompileSdk=37 + minCompileMinorSdk=2，AGP 9.4 起会校验次版本
+    // miuix 0.9.5-rc06 的 AAR 元数据要求 minCompileSdk=37 + minCompileMinorSdk=2，AGP 9.4 起会校验次版本
     compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "io.github.univers629.millet"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1512
-        versionName = "1.5.1"
+        versionCode = 1601
+        versionName = "1.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -155,14 +155,14 @@ dependencies {
     implementation("androidx.navigationevent:navigationevent:1.2.0")
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 
-    // Miuix KMP UI 组件库、可变符号图标、导航、设置项与毛玻璃特效 (0.9.5-rc05，配套 CMP 1.13.0)
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc05")
+    // Miuix KMP UI 组件库、可变符号图标、导航、设置项与毛玻璃特效 (0.9.5-rc06，配套 CMP 1.13.0)
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc06")
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc06")
 
     // 返回栈持久化（rememberNavBackStack 的 JSON 编解码）使用
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

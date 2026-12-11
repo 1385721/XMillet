@@ -137,6 +137,7 @@ fun ProcessListContent(
     val totalProcessCount = uiState.totalProcessCount
     val frozenCount = uiState.frozenCount
     val runningCount = uiState.runningCount
+    val partialCount = uiState.partialCount
     val filterIndex = uiState.filterIndex
     val searchQuery = uiState.searchQuery
     val showSystemApps = uiState.showSystemApps
@@ -264,13 +265,15 @@ fun ProcessListContent(
                         }
                     }
                     item(key = "process_filter") {
-                        val filterItems = remember(totalProcessCount, frozenCount, runningCount) {
+                        val filterItems = remember(totalProcessCount, frozenCount, runningCount, partialCount) {
                             ProcessFilterMode.entries.map { mode ->
                                 val count = when (mode) {
                                     ProcessFilterMode.ALL -> totalProcessCount
                                     ProcessFilterMode.FROZEN -> frozenCount
                                     ProcessFilterMode.RUNNING -> runningCount
-                                    ProcessFilterMode.UNKNOWN -> totalProcessCount - frozenCount - runningCount
+                                    ProcessFilterMode.PARTIAL -> partialCount
+                                    ProcessFilterMode.UNKNOWN ->
+                                        (totalProcessCount - frozenCount - runningCount - partialCount).coerceAtLeast(0)
                                 }
                                 "${mode.label} ($count)"
                             }

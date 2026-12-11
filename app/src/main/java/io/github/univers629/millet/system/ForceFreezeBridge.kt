@@ -180,10 +180,9 @@ object ForceFreezeBridge {
                 skipped++
                 continue
             }
-            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) } ||
-                HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
-                SystemState.isUseDynamicIsLand(uid)
-            ) {
+            // 前台可见是唯一硬闸：冻结前台进程会导致界面无响应。解码器与灵动岛属于软保护，
+            // 对强制冻结目标不生效。
+            if (uidPackages.any { SystemState.isPackageCurrentlyForeground(it) }) {
                 complete = false
                 skipped++
                 continue
@@ -272,8 +271,9 @@ object ForceFreezeBridge {
                         skipDetails.add("$uid($pkg):fgs")
                         continue
                     }
-                    if (HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
-                        SystemState.isUseDynamicIsLand(uid)
+                    if (!inForce &&
+                        (HardwareCodecGuard.hasActiveLowLatencyCodec(uid) ||
+                            SystemState.isUseDynamicIsLand(uid))
                     ) {
                         skipped++
                         skipDetails.add("$uid($pkg):media_or_island")

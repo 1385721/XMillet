@@ -110,7 +110,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Import
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.JumpPrevious
 import top.yukonga.miuix.kmp.icon.symbol.MediaMuted
-import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.OutdoorSports
 import top.yukonga.miuix.kmp.icon.symbol.Power
 import top.yukonga.miuix.kmp.icon.symbol.Prohibit
@@ -390,23 +389,6 @@ fun SettingsContent(
                             onSelectedIndexChange = { themeState.updateDarkMode(it) }
                         )
 
-                        SwitchPreference(
-                            startAction = {
-                                Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                    tint = colorScheme.onBackground
-                                )
-                            },
-                            title = "AMOLED 纯黑背景",
-                            summary = "仅在深色模式下生效",
-                            checked = themeState.amoledBlack,
-                            onCheckedChange = { themeState.updateAmoledBlack(it) }
-                        )
-
                         ArrowPreference(
                             startAction = {
                                 Icon(
@@ -418,8 +400,8 @@ fun SettingsContent(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "外观个性化",
-                            summary = "悬浮底栏、弹出菜单材质、模糊与动态取色",
+                            title = "主题设置",
+                            summary = "更多外观个性化选项",
                             onClick = onOpenAppearance
                         )
                     }
@@ -897,7 +879,7 @@ fun SettingsContent(
                     }
                 },
             )
-            SendLogDialog(
+            SendLogSheet(
                 show = showSendLogDialog,
                 onDismissRequest = { showSendLogDialog = false },
                 onSetLoading = { isLoading = it }
@@ -942,63 +924,44 @@ private fun LoadingDialogMiuix(show: Boolean) {
 }
 
 @Composable
-private fun SendLogDialog(
+private fun SendLogSheet(
     show: Boolean,
     onDismissRequest: () -> Unit,
     onSetLoading: (Boolean) -> Unit,
 ) {
-    val context = LocalContext.current
-    SaveShareActionDialog(
-        show = show,
-        title = "发送日志",
-        saveTitle = "保存日志",
-        shareTitle = "发送日志",
-        shareChooserTitle = "发送日志",
-        mimeType = "application/gzip",
-        defaultFileName = { BugreportHelper.buildBugreportFileName() },
-        saveSuccessToast = "日志已保存",
-        onDismissRequest = onDismissRequest,
-        onSetLoading = onSetLoading,
-        onSaveToUri = { uri ->
-            val bugreport = BugreportHelper.getBugreportFile(context)
-            context.contentResolver.openOutputStream(uri)?.use { output ->
-                bugreport.inputStream().use { input ->
-                    input.copyTo(output)
-                }
-            } ?: error("无法写入目标文件")
-        },
-        onCreateShareFile = { BugreportHelper.getBugreportFile(context) }
-    )
+    LazySheetMount(show = show) { onDismissFinished ->
+        SendLogSheetMounted(
+            show = show,
+            onDismissRequest = onDismissRequest,
+            onDismissFinished = onDismissFinished,
+            onSetLoading = onSetLoading,
+        )
+    }
 }
 
 @Composable
-private fun SaveShareActionDialog(
+private fun SendLogSheetMounted(
     show: Boolean,
-    title: String,
-    saveTitle: String,
-    shareTitle: String,
-    shareChooserTitle: String,
-    mimeType: String,
-    defaultFileName: () -> String,
-    saveSuccessToast: String,
     onDismissRequest: () -> Unit,
+    onDismissFinished: () -> Unit,
     onSetLoading: (Boolean) -> Unit,
-    onSaveToUri: suspend (Uri) -> Unit,
-    onCreateShareFile: suspend () -> java.io.File,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(mimeType)
+        ActivityResultContracts.CreateDocument("application/gzip")
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             onSetLoading(true)
             try {
                 withContext(Dispatchers.IO) {
-                    onSaveToUri(uri)
+                    val bugreport = BugreportHelper.getBugreportFile(context)
+                    context.contentResolver.openOutputStream(uri)?.use { output ->
+                        bugreport.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("无法写入目标文件")
                 }
-                Toast.makeText(context, saveSuccessToast, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "日志已保存", Toast.LENGTH_SHORT).show()
             } catch (t: Throwable) {
                 Toast.makeText(context, "保存失败：${t.message}", Toast.LENGTH_LONG).show()
             } finally {
@@ -1007,67 +970,68 @@ private fun SaveShareActionDialog(
         }
     }
 
-    // 与「运行环境与服务」底部面板同一套模糊实现：GlassDialog 采样全局弹窗背景源，
-    // 关闭背景模糊时 PopupBackdropHolder 为 null，自动回退为不透明底色。
-    val glassBackdrop = PopupBackdropHolder.current
-    val maskColor = if (glassBackdrop != null) {
-        colorScheme.background.copy(alpha = 0.72f)
-    } else {
-        colorScheme.background
+    // 与「配置与备份」同款底部面板：GlassBottomSheet 采样全局弹窗背景源，
+    // 关闭背景模糊时 PopupBackdropHolder 为 null，面板自动回退为不透明底色。
+    val dismissState = LocalDismissState.current
+    val configuration = LocalConfiguration.current
+    val screenHeight = configuration.screenHeightDp.dp
+    val bodyMaxHeight = (screenHeight * 0.66f).coerceIn(280.dp, 580.dp)
+    val scrollState = rememberScrollState()
+    LaunchedEffect(show) {
+        if (show) scrollState.scrollTo(0)
     }
+    val backdrop = PopupBackdropHolder.current
+    val progressiveBlur = rememberSheetProgressiveBlur(backdrop)
 
-    GlassDialog(
-        onDismissRequest = onDismissRequest,
+    GlassBottomSheet(
+        backdrop = backdrop,
         show = show,
-        backdrop = glassBackdrop,
-        insideMargin = DpSize(0.dp, 0.dp),
-        content = {
-            ProgressiveDialogLayout(
-                title = title,
-                headerPadding = PaddingValues(top = 24.dp, bottom = 12.dp),
-                footerPadding = PaddingValues(top = 12.dp, bottom = 24.dp, start = 24.dp, end = 24.dp),
-                surfaceColor = maskColor,
-                footer = {
-                    TextButton(
-                        text = "取消",
-                        onClick = onDismissRequest,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-            ) {
-            ArrowPreference(
-                title = saveTitle,
-                startAction = {
-                    Icon(
-                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Save),
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 16.dp),
-                        tint = colorScheme.onSurface
-                    )
-                },
+        title = "发送日志",
+        insideMargin = DpSize(20.dp, 8.dp),
+        progressiveBlur = progressiveBlur,
+        scrollOffset = { scrollState.value.toFloat() },
+        endAction = {
+            SheetHeaderIconButton(
+                progressiveBlur = progressiveBlur,
+                icon = MiuixIcons.Symbol.Close1,
+                contentDescription = "关闭",
                 onClick = {
-                    createDocumentLauncher.launch(defaultFileName())
                     onDismissRequest()
+                    dismissState?.invoke()
                 },
-                insideMargin = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
             )
-            ArrowPreference(
-                title = shareTitle,
-                startAction = {
-                    Icon(
-                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Share),
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 16.dp),
-                        tint = colorScheme.onSurface
-                    )
-                },
-                onClick = {
+        },
+        onDismissRequest = {
+            onDismissRequest()
+            dismissState?.invoke()
+        },
+        onDismissFinished = onDismissFinished,
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = bodyMaxHeight + innerPadding.calculateTopPadding())
+                    .verticalScroll(scrollState)
+                    .padding(innerPadding),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ConfigActionRow("保存日志", MiuixIcons.Symbol.Save) {
+                    createDocumentLauncher.launch(BugreportHelper.buildBugreportFileName())
+                    onDismissRequest()
+                }
+                ConfigActionRow("发送日志", MiuixIcons.Symbol.Share) {
                     scope.launch {
                         onDismissRequest()
                         onSetLoading(true)
                         try {
                             val file = withContext(Dispatchers.IO) {
-                                onCreateShareFile()
+                                BugreportHelper.getBugreportFile(context)
                             }
                             val uri: Uri = FileProvider.getUriForFile(
                                 context,
@@ -1075,28 +1039,40 @@ private fun SaveShareActionDialog(
                                 file
                             )
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = mimeType
+                                type = "application/gzip"
                                 putExtra(Intent.EXTRA_STREAM, uri)
                                 clipData = ClipData.newRawUri(file.name, uri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
-                            context.startActivity(
-                                Intent.createChooser(shareIntent, shareChooserTitle)
-                            )
+                            context.startActivity(Intent.createChooser(shareIntent, "发送日志"))
                         } catch (t: Throwable) {
                             Toast.makeText(context, "分享失败：${t.message}", Toast.LENGTH_LONG).show()
                         } finally {
                             onSetLoading(false)
                         }
                     }
-                },
-                insideMargin = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
-            )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    text = "取消",
+                    onClick = {
+                        onDismissRequest()
+                        dismissState?.invoke()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
-    )
+    }
 }
-
 @Composable
 private fun ConfigActionsDialog(
     show: Boolean,

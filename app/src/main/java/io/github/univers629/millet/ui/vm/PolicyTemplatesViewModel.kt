@@ -86,7 +86,16 @@ data class TemplatePickerCandidate(
     val stateLabel: String,
     val hasPolicyFlags: Boolean,
     val isConfigured: Boolean,
+    val recommended: Boolean = false,
 )
+
+/** 内置模板在套用列表里置顶并标「推荐」的应用；其他模板没有推荐位。 */
+internal fun recommendedPackageFor(templateId: String): String? = when (templateId) {
+    "builtin_message" -> "com.google.android.gms"
+    "builtin_force_message" -> "com.tencent.mm"
+    "builtin_offline" -> "com.tencent.mobileqq"
+    else -> null
+}
 
 @Immutable
 data class PolicyPickerUiState(
@@ -197,6 +206,7 @@ class PolicyTemplateDetailViewModel(
             val eligible = ArrayList<TemplatePickerCandidate>()
             val byKey = LinkedHashMap<String, InstalledAppUiModel>()
             val alreadyUsing = ArrayList<InstalledAppUiModel>()
+            val recommendedPackage = recommendedPackageFor(template.id)
             for (app in derived.sourceApps) {
                 if (!PolicyTemplateApplier.isTargetable(app)) continue
                 val flags = snapshot.flagsOf(app)
@@ -214,11 +224,13 @@ class PolicyTemplateDetailViewModel(
                         stateLabel = formatPolicyStateLabel(flags, oom, allTemplates),
                         hasPolicyFlags = flags.isNotEmpty(),
                         isConfigured = flags.isNotEmpty() || oom != OomProtectLevel.OFF,
+                        recommended = app.packageName == recommendedPackage,
                     )
                 )
             }
             eligible.sortWith(
-                compareByDescending<TemplatePickerCandidate> { it.hasPolicyFlags }
+                compareByDescending<TemplatePickerCandidate> { it.recommended }
+                    .thenByDescending { it.hasPolicyFlags }
                     .thenBy { it.app.appName.lowercase() }
                     .thenBy { it.app.isDualApp }
             )

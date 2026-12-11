@@ -99,6 +99,26 @@ object BroadcastGovernancePolicy {
         "org.agoo.android.intent.",
     )
 
+    /**
+     * 由推送服务在应用冻结时**代发通知栏消息**的发送方。
+     *
+     * 这类渠道（MiPush、厂商推送）在目标应用冻结时会由推送进程自己渲染并投递通知，
+     * 再放行应用侧唤醒只会让应用再弹一条同样内容的通知，因此不需要「推送放行解冻窗口」。
+     * FCM 不在此列：它只做投递，通知必须由应用进程构建。
+     */
+    private val PUSH_PROXY_NOTIFY_SENDERS: Set<String> = setOf(
+        "com.xiaomi.xmsf",
+        "com.heytap.mcs",
+        "com.coloros.mcs",
+        "com.huawei.android.pushagent",
+        "com.hihonor.pushagent",
+        "com.vivo.pushservice",
+        "com.meizu.cloud",
+    )
+
+    fun isProxyNotifyPushSender(callerPackage: String?): Boolean =
+        callerPackage != null && callerPackage in PUSH_PROXY_NOTIFY_SENDERS
+
     fun isVerifiedPushBroadcast(action: String?, callerPackage: String?): Boolean {
         if (action.isNullOrEmpty()) return false
         if (callerPackage != null && callerPackage in VERIFIED_PUSH_SENDERS) {

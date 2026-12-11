@@ -96,13 +96,27 @@ class HardwareCodecPolicyTest {
     }
 
     @Test
-    fun `GateDecision protects active low-latency hardware codec even under forceFreezeSet`() {
-        val prefs = PrefsSnapshot(
+    fun `force freeze yields to force list but keeps protecting other apps`() {
+        val forced = PrefsSnapshot(
             whiteAppSet = setOf("com.example.white"),
             forceFreezeSet = setOf("com.netease.uuremote"),
         )
 
-        // Low-latency hardware codec blocks freeze even when forceFreezeSet is enabled
+        // 强制冻结是用户显式意图：低时延硬件解码器不再否决冻结。
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(
+                    uid = 10412,
+                    packageName = "com.netease.uuremote",
+                    hasActiveLowLatencyCodec = { true },
+                ),
+                forced,
+                checkFgs = true,
+            ),
+        )
+
+        // 未勾强制冻结时，解码器防护维持原语义。
         assertEquals(
             GateReason.ACTIVE_LOW_LATENCY_CODEC,
             GateDecision.decideFreeze(
@@ -111,26 +125,12 @@ class HardwareCodecPolicyTest {
                     packageName = "com.netease.uuremote",
                     hasActiveLowLatencyCodec = { true },
                 ),
-                prefs,
+                forced.copy(forceFreezeSet = emptySet()),
                 checkFgs = true,
             ),
         )
 
-        // Once low-latency codec is released, freeze proceeds normally
-        assertEquals(
-            GateReason.ALLOW_FREEZE,
-            GateDecision.decideFreeze(
-                AppGateContext(
-                    uid = 10412,
-                    packageName = "com.netease.uuremote",
-                    hasActiveLowLatencyCodec = { false },
-                ),
-                prefs,
-                checkFgs = true,
-            ),
-        )
-
-        // Whitelist keeps higher precedence than low-latency codec
+        // 免冻白名单始终高于低时延解码器。
         assertEquals(
             GateReason.WHITE_LIST,
             GateDecision.decideFreeze(
@@ -139,7 +139,7 @@ class HardwareCodecPolicyTest {
                     packageName = "com.example.white",
                     hasActiveLowLatencyCodec = { true },
                 ),
-                prefs,
+                forced,
                 checkFgs = true,
             ),
         )

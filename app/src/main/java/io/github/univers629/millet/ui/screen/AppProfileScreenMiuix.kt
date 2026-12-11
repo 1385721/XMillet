@@ -756,7 +756,8 @@ fun AppProfileContent(
                                 )
                             },
                             title = "强制冻结",
-                            summary = "向官方链路请求冻结并限制已适配的后台豁免（与免冻结白名单、前台服务不冻结互斥）",
+                            summary = "低延迟视频解码、前台服务、按需下载等软保护不再生效，" +
+                                "（与免冻结白名单、前台服务时不冻结互斥）",
                             checked = inForceFreeze,
                             onCheckedChange = onSetForceFreeze
                         )
@@ -794,7 +795,7 @@ fun AppProfileContent(
                                         )
                                     },
                                     title = "阻止同步 Binder 唤醒",
-                                    summary = "拦截 Sync Binder / Check Binder 与 MilletHandler what=13 唤醒",
+                                    summary = "拦截 Sync Binder 与 MilletHandler what=13 唤醒；勾选后 Check Binder 保护性解冻也会被拦，调用方可能等待 5 秒超时",
                                     checked = inForbidSync,
                                     onCheckedChange = onSetForbidSyncBinder
                                 )

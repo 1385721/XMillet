@@ -119,6 +119,63 @@ class GateDecisionTest {
     }
 
     @Test
+    fun `decideFreeze keeps system push services unfrozen inside message apps and honors push wake grace`() {
+        val prefs = PrefsSnapshot(
+            messageAppSet = setOf("com.tencent.mm", "com.google.android.gms"),
+        )
+
+        assertEquals(
+            GateReason.SYSTEM_PUSH_SERVICE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10131, packageName = "com.google.android.gms"),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10304, packageName = "org.telegram.messenger"),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        // 宽限只对消息应用生效：非消息应用解冻后照常回冻，不替强制冻结用户推翻选择。
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(
+                    uid = 10304,
+                    packageName = "org.telegram.messenger",
+                    isPushWakeGrace = { true },
+                ),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.PUSH_WAKE_GRACE,
+            GateDecision.decideFreeze(
+                AppGateContext(
+                    uid = 10101,
+                    packageName = "com.tencent.mm",
+                    isPushWakeGrace = { true },
+                ),
+                prefs,
+                checkFgs = false,
+            ),
+        )
+        assertEquals(
+            GateReason.ALLOW_FREEZE,
+            GateDecision.decideFreeze(
+                AppGateContext(uid = 10131, packageName = "com.google.android.gms"),
+                PrefsSnapshot(messageAppSet = setOf("com.tencent.mm")),
+                checkFgs = false,
+            ),
+        )
+    }
+
+    @Test
     fun `decideFreeze evaluates FGS lambda lazily only when needed`() {
         var fgsChecked = false
         val prefs = PrefsSnapshot(
@@ -188,13 +245,22 @@ class GateDecisionTest {
         )
         assertEquals(ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY), os1Broadcast)
 
-        // QQ "broadcast" still hits HARD_RULE.
+        // QQ broadcast：未观测到推送服务代发通知时按普通广播唤醒放行。
         val qqBroadcast = GateDecision.decideThaw(
             AppGateContext(10201, "com.tencent.mobileqq", isUidFrozen = { true }),
             "broadcast",
             prefs,
         )
-        assertEquals(ThawGateVerdict.Intercept(InterceptRule.HARD_RULE), qqBroadcast)
+        assertEquals(ThawGateVerdict.Allow(ThawAllowReason.ALLOWED_BY_POLICY), qqBroadcast)
+
+        // 一旦观察到推送服务替其代发过通知，其自身广播唤醒在模块生命周期内持续拦截。
+        val qqBroadcastCovered = GateDecision.decideThaw(
+            AppGateContext(10201, "com.tencent.mobileqq", isUidFrozen = { true }),
+            "broadcast",
+            prefs,
+            proxyNotifyCovered = true,
+        )
+        assertEquals(ThawGateVerdict.Intercept(InterceptRule.BLOCK_THAW), qqBroadcastCovered)
 
         // User-open and foreground always win.
         assertEquals(
@@ -522,5 +588,48 @@ class GateDecisionTest {
             GateDecision.decideThaw(ctx, "CHARGE_CHANGE", prefs),
         )
         assertEquals(0, probesCalled)
+    }
+
+    @Test
+    fun `force freeze overrides soft protections that would otherwise keep the app awake`() {
+        val prefs = PrefsSnapshot(
+            messageAppSet = setOf("com.example.chat"),
+            notFreezeWhenHasFgsSet = setOf("com.example.chat", "com.example.video"),
+            downloadProtectSet = setOf("com.example.chat"),
+            forceFreezeSet = setOf("com.example.chat", "com.example.video"),
+        )
+        val softTriggers = AppGateContext(
+            uid = 10320,
+            packageName = "com.example.chat",
+            hasActiveLowLatencyCodec = { true },
+            hasForegroundService = { true },
+            isActiveNetworkTransfer = { true },
+            isPushWakeGrace = { true },
+        )
+        val videoWithCodec = AppGateContext(
+            uid = 10321,
+            packageName = "com.example.video",
+            hasActiveLowLatencyCodec = { true },
+        )
+
+        // 强制冻结目标：推送宽限、前台服务、下载、低时延解码器都不再否决冻结。
+        assertEquals(GateReason.ALLOW_FREEZE, GateDecision.decideFreeze(softTriggers, prefs, checkFgs = true))
+        assertEquals(GateReason.ALLOW_FREEZE, GateDecision.decideFreeze(videoWithCodec, prefs, checkFgs = true))
+
+        // 同样的运行时状态，没有强制冻结时仍按原语义保护。
+        val nonForcedPrefs = prefs.copy(forceFreezeSet = emptySet())
+        assertEquals(
+            GateReason.ACTIVE_LOW_LATENCY_CODEC,
+            GateDecision.decideFreeze(videoWithCodec, nonForcedPrefs, checkFgs = true),
+        )
+        val graceOnly = AppGateContext(
+            uid = 10320,
+            packageName = "com.example.chat",
+            isPushWakeGrace = { true },
+        )
+        assertEquals(
+            GateReason.PUSH_WAKE_GRACE,
+            GateDecision.decideFreeze(graceOnly, nonForcedPrefs, checkFgs = true),
+        )
     }
 }

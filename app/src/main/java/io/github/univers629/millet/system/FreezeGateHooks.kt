@@ -14,6 +14,8 @@ import io.github.univers629.millet.core.HookMode
 import io.github.univers629.millet.core.HookSpec
 import io.github.univers629.millet.core.InterceptRule
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.LogThrottle
+import io.github.univers629.millet.core.BroadcastGovernancePolicy
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsKeys
 import io.github.univers629.millet.core.PrefsSnapshot
@@ -218,7 +220,11 @@ object FreezeGateHooks {
             serviceRoleProvider = {
                 var resolved = ServiceRoleProtection.NONE
                 for (candidate in allPackages) {
-                    val role = ActiveImeTracker.resolveServiceRoleProtection(SystemState.systemContext, candidate, uid)
+                    // 必须走同步解析：异步缓存在 30s TTL 过期后先返回 null（=未就绪），
+                    // 会导致每轮第一次冻结被「保守保护」拦下，应用因此长期保持热态。
+                    val role = ActiveImeTracker.resolveServiceRoleProtectionSync(
+                        SystemState.systemContext, candidate, uid,
+                    )
                     if (role.blocksFreeze) {
                         resolved = role
                         break
@@ -242,6 +248,7 @@ object FreezeGateHooks {
             },
             isForegroundBinderBound = { SystemState.isForegroundBinderBound(uid) },
             isWidgetApp = { allPackages.any { SystemState.isWidgetApp(uid, it) } },
+            isPushWakeGrace = { SystemState.isPushWakeGraceActive(uid) },
         )
     }
 
@@ -250,11 +257,22 @@ object FreezeGateHooks {
             buildSystemGateContext(uid, pkg, includeGreezeLiveForeground = true),
             reason,
             prefs,
+            pushHandoffActive = SystemState.isPushHandoffActive(uid),
+            proxyNotifyCovered = SystemState.isProxyNotifyCovered(uid),
         ) as? ThawGateVerdict.Intercept)?.rule
 
     private fun recordThawIntercept(uid: Int, pkg: String?, reason: String, rule: InterceptRule, prefs: PrefsSnapshot) {
         if (prefs.freezeStats) FreezeStatsRecorder.recordIntercept(uid, rule, reason, pkg)
-        if (prefs.isLog) Logger.warn("--系统[解冻uid]:${rule.label},拒绝[$reason]解冻[$pkg]uid:$uid")
+        if (prefs.isLog) {
+            // Check Binder 等系统保护性解冻可能每几秒重复一次：同一规则/UID/原因在窗口内只保留一条，
+            // 窗口结束时把合并条数补在行尾，避免日志被同类拦截淹没。
+            val merged = LogThrottle.acquire("thaw-intercept|${rule.name}|$uid|$reason")
+            if (merged >= 0) {
+                Logger.warn(
+                    "--系统[解冻uid]:${rule.label},拒绝[$reason]解冻[$pkg]uid:$uid${LogThrottle.suffix(merged)}"
+                )
+            }
+        }
     }
 
     private data class StatsInvocation(val freeze: Boolean, val outer: Boolean,
@@ -411,12 +429,18 @@ object FreezeGateHooks {
                     SystemState.formatAppLabelAndUid(uid)
                 }
 
+                // 冻结器会对同一批应用在几秒内重发 freeze 调用（Check Binder 扫描等），
+                // 同一「原因 + 包列表」在窗口内只打印一次，重复次数补在行尾。
+                val merged = LogThrottle.acquire("freeze|$reason|$labelList")
+                if (merged < 0) return@HookSpec
+                val suffix = LogThrottle.suffix(merged)
+
                 if (prefs.isLog) {
-                    Logger.warn("++系统[冻结Uids]:[$reason],包列表=[$labelList],time=$timeout,值=$flag,param3=$fromWho")
-                    Logger.warn("冻结列表${SystemState.getFrozenUidLabels()}")
+                    Logger.warn("++系统[冻结Uids]:[$reason],包列表=[$labelList],time=$timeout,值=$flag,param3=$fromWho$suffix")
+                    Logger.warn("冻结列表${SystemState.getFrozenUidLabels()}$suffix")
                 }
                 if (prefs.simplifyLog) {
-                    Logger.warn("++冻结日志:冻结,因[$reason],[$labelList]")
+                    Logger.warn("++冻结日志:冻结,因[$reason],[$labelList]$suffix")
                 }
             }
         }
@@ -526,6 +550,14 @@ object FreezeGateHooks {
                         FreezeStatsRecorder.recordProtect(uid, reason, pkg)
                     }
                     if (prefs.isLog) Logger.info("FAH判断:${pkg}处于活跃下载传输中,暂缓冻结")
+                    param.blockSafely()
+                }
+                GateReason.SYSTEM_PUSH_SERVICE -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}是系统推送服务并已在消息应用，保持不冻结")
+                    param.blockSafely()
+                }
+                GateReason.PUSH_WAKE_GRACE -> {
+                    if (prefs.isLog) Logger.info("FAH判断:${pkg}刚被推送唤醒,宽限期内暂缓冻结")
                     param.blockSafely()
                 }
                 GateReason.ALLOW_FREEZE -> Unit
@@ -666,8 +698,22 @@ object FreezeGateHooks {
             Int::class.javaPrimitiveType!!,
             String::class.java
         ),
-        mode = HookMode.AFTER,
-        gate = { PrefReader.systemPrefs.simplifyLog },
+        mode = HookMode.BEFORE_AND_AFTER,
+        gate = { true },
+        before = { param ->
+            if ((param.method as? java.lang.reflect.Method)?.returnType != Boolean::class.javaPrimitiveType) return@HookSpec
+            if (!SystemState.isGreezeReady) return@HookSpec
+            val pid = param.args.getOrNull(0) as? Int ?: return@HookSpec
+            val reason = (param.args.getOrNull(2) as? String) ?: return@HookSpec
+            val uid = uidForPid(pid)
+            if (uid < 10000) return@HookSpec
+            val pkg = SystemState.getPackageNameForUid(uid) ?: return@HookSpec
+            val prefs = PrefReader.systemPrefs
+            val rule = thawInterceptRule(uid, pkg, reason, prefs) ?: return@HookSpec
+            if (param.blockSafely()) {
+                recordThawIntercept(uid, pkg, reason, rule, prefs)
+            }
+        },
         after = { param ->
             if (!PrefReader.systemPrefs.simplifyLog) return@HookSpec
             val succeeded = (param.result as? Boolean) ?: false
@@ -1054,6 +1100,31 @@ object FreezeGateHooks {
             val calleePkg = (param.args.getOrNull(3) as? String)?.takeIf { it.isNotEmpty() }
                 ?: SystemState.getPackageNameForUid(calleeUid)
                 ?: return@HookSpec param.invokeOriginal()
+            // 官方推送通道（小米推送/Play 推送等）的投递：应用热态时推送侧会把消息转交给在线应用，
+            // 若此时仍按「禁止后台解冻」拒绝随后的广播解冻，消息与通知会一起落空。
+            // 这里只对「验证过的发送方 + 推送动作」打一个短窗口标记，让闸门放行这一次广播解冻。
+            val pushAction = param.args.getOrNull(4) as? String
+            val pushCaller = (param.args.getOrNull(1) as? String)?.takeIf { it.isNotEmpty() }
+            if (BroadcastGovernancePolicy.isVerifiedPushBroadcast(pushAction, pushCaller)) {
+                if (BroadcastGovernancePolicy.isProxyNotifyPushSender(pushCaller)) {
+                    // MiPush / 厂商推送会由推送服务代发通知栏消息，保持冻结即可拿到通知；
+                    // 再放行应用侧唤醒会让应用自己又弹一条，出现「两条一样的通知」。
+                    // 记为该应用的推送由推送服务代发通知（持久化 24 小时），后续它自身的广播唤醒持续被闸门拦下，
+                    // 重启或热重载后也不会漏拦。
+                    SystemState.markProxyNotifyCovered(calleeUid, pushAction)
+                    if (prefs.isLog) {
+                        Logger.info("系统推送代发通知，保持冻结: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
+                    }
+                } else {
+                    SystemState.markPushHandoff(calleeUid)
+                    // 解冻后前端还要建连、拉消息、构建通知；给一个宽限窗口，避免 5 秒重冻把它截断。
+                    SystemState.markPushWakeGrace(calleeUid)
+                    if (prefs.isLog) {
+                        Logger.info("系统推送放行解冻窗口: $pushCaller -> $calleePkg action=${pushAction ?: "-"}")
+                    }
+                    return@HookSpec true
+                }
+            }
             when (val verdict = GateDecision.decideBroadcastAllow(buildSystemGateContext(calleeUid, calleePkg), prefs)) {
                 is BroadcastGateVerdict.Intercept -> {
                     recordThawIntercept(calleeUid, calleePkg, "broadcast", verdict.rule, prefs)
@@ -1454,6 +1525,9 @@ object FreezeGateHooks {
     /** `AurogonFilterManager.MSG_FILTER_NO_RESTRICT_CASE`（无限制/白名单原因位）。 */
     internal const val MSG_FILTER_NO_RESTRICT_CASE = 64
 
+    /** `AurogonFilterManager` 桌面小部件保护位：亮屏时命中则 `mContinueReason = 8192` 并跳过冻结。 */
+    internal const val MSG_FILTER_WIDGET_CASE = 8192
+
     /** `PolicyMaker#checkFilterWhitelist` 传入 `AurogonFilterManager#filter` 的不可冻结组合掩码。 */
     internal const val POLICY_CANNOT_FREEZE = 537029184
 
@@ -1564,6 +1638,32 @@ object FreezeGateHooks {
     }
 
     /**
+     * 校验 `AurogonFilterManager#filter` 调用前是否应剥离桌面小部件保护位 `MSG_FILTER_WIDGET_CASE(8192)`：
+     * 官方只在亮屏且目标有运行中的桌面小部件时跳过冻结（`mContinueReason = 8192`）。
+     * 对用户显式配置了强制冻结、且不处于硬保护的目标剥离这一位，让「强冻」在亮屏下也能落实；
+     * 白名单/内置保护、前台可见、音频/下载/定位等安全位保持原样。
+     */
+    internal fun shouldClearWidgetBitInAurogonFilter(
+        uid: Int,
+        pkg: String,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean = shouldClearWidgetBitInAurogonFilter(uid, listOf(pkg), policy, prefs)
+
+    internal fun shouldClearWidgetBitInAurogonFilter(
+        uid: Int,
+        packages: Collection<String>,
+        policy: Int,
+        prefs: io.github.univers629.millet.core.PrefsSnapshot
+    ): Boolean {
+        if ((policy and MSG_FILTER_WIDGET_CASE) == 0) return false
+        if (!AppUidUtils.isManagedAppUid(uid)) return false
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, packages, uid)) return false
+        if (packages.any { it in io.github.univers629.millet.core.BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) return false
+        return AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, packages, uid)
+    }
+
+    /**
      * S45（澎湃 OS3 / OS4）：AurogonFilterManager#filter(int, String, int): boolean
      *
      * - before：对按 UID 命中 `forceFreezeSet`（且非白名单/内置保护/输入法/无障碍）的目标，
@@ -1592,12 +1692,22 @@ object FreezeGateHooks {
             val policy = param.args.getOrNull(2) as? Int ?: return@HookSpec
             val prefs = PrefReader.systemPrefs
             val packages = SystemState.resolvePackagesForUid(uid, pkg)
-            if (!shouldClearNoRestrictBitInAurogonFilter(uid, packages, policy, prefs)) return@HookSpec
-            if (GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)) return@HookSpec
-            param.args[2] = policy and MSG_FILTER_NO_RESTRICT_CASE.inv()
-            if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
-                Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+            var effective = policy
+            if (shouldClearNoRestrictBitInAurogonFilter(uid, packages, policy, prefs) &&
+                !GateDecision.isFreezeOrKillExempt(buildSystemGateContext(uid, pkg), prefs)
+            ) {
+                effective = effective and MSG_FILTER_NO_RESTRICT_CASE.inv()
+                if (prefs.isLog && policy == POLICY_CANNOT_FREEZE) {
+                    Logger.info("过滤层对强制冻结目标跳过 NO_RESTRICT_APP 豁免: $pkg (UID=$uid)")
+                }
             }
+            if (shouldClearWidgetBitInAurogonFilter(uid, packages, effective, prefs)) {
+                effective = effective and MSG_FILTER_WIDGET_CASE.inv()
+                if (prefs.isLog) {
+                    Logger.info("过滤层对强制冻结目标跳过 WIDGET_APP 豁免: $pkg (UID=$uid)")
+                }
+            }
+            if (effective != policy) param.args[2] = effective
         },
         after = { param ->
             if (!SystemState.isGreezeReady) return@HookSpec

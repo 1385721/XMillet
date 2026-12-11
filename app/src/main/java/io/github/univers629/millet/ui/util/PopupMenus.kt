@@ -1,7 +1,5 @@
 package io.github.univers629.millet.ui.util
 
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -44,7 +42,6 @@ import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTransformPopup
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
 
 /** 纯色菜单与触发按钮之间的垂直间距。 */
 private val MenuPopupGap = 6.dp
@@ -118,26 +115,20 @@ private fun GlassListPopup(
     }
     if (!mounted.value) return
     val popupBackdrop = LocalPopupMenuBackdrop.current
-    PopupLayout(
-        visible = mounted,
-        enableWindowDim = false,
-        enableBackHandler = false,
-        enterTransition = EnterTransition.None,
-        exitTransition = ExitTransition.None,
-    ) {
+    // 玻璃弹窗是内联合成、按窗口坐标定位的，留在页面里会被顶栏、侧栏、底栏盖住，
+    // 因此提升到根层 TopLayer 渲染。
+    TopLayer {
         // 库的 updateTransition 首次组合即取目标值；先以关闭态挂载一帧，展开才会走动画。
         val entered = remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { entered.value = true }
-        Box(modifier = Modifier.fillMaxSize()) {
-            GlassTransformPopup(
-                show = show && entered.value,
-                onDismissRequest = { onDismissRequest?.invoke() },
-                anchor = anchor.glass,
-                backdrop = popupBackdrop,
-                anchorContent = { anchor.icon() },
-            ) {
-                content()
-            }
+        GlassTransformPopup(
+            show = show && entered.value,
+            onDismissRequest = { onDismissRequest?.invoke() },
+            anchor = anchor.glass,
+            backdrop = popupBackdrop,
+            anchorContent = { anchor.icon() },
+        ) {
+            content()
         }
     }
 }

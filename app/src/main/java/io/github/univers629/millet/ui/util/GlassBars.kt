@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -45,6 +47,33 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 由 [BlurredBar] 下发给顶栏的背景采样源；为 null 时顶栏退回纯色渐变带。 */
 val LocalBarBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/**
+ * 折叠态侧栏对顶栏标题的遮挡程度，由 [MainPage] 下发：0f = 收起态胶囊盖住标题区，
+ * 1f = 完全展开、标题可读。
+ *
+ * miuix example 对该场景不下移顶栏内容，只把标题按该值淡出；Mishka 则整体下移 56dp。
+ */
+val LocalRailTitleAlpha = staticCompositionLocalOf<() -> Float> { { 1f } }
+
+/**
+ * 收起态玻璃侧栏（顶部胶囊）对顶栏内容的遮挡高度，由 [MainPage] 下发。
+ *
+ * 只有分栏详情页这类容器消费它：主 tab 的顶栏不下移，仅标题淡出；
+ * 分栏详情页整体下移一行躲开胶囊（对齐 Mishka）。
+ */
+val LocalBarCollapsedRailObstruction = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+
+/** 顶栏内容按该高度整体下移，同时撑高自身，使模糊色带下边缘一起下移。 */
+val LocalBarExtraTopInset = staticCompositionLocalOf<() -> Dp> { { 0.dp } }
+
+private fun Modifier.railTopObstructionInset(obstruction: () -> Dp): Modifier = layout { measurable, constraints ->
+    val extraPx = obstruction().roundToPx().coerceAtLeast(0)
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height + extraPx) {
+        placeable.placeRelative(0, extraPx)
+    }
+}
 
 /**
  * Miuix Glass 顶栏（HyperOS 4 液态玻璃）。参数与旧 TopAppBar 保持一致，各页面直接平替：
@@ -88,6 +117,8 @@ fun MilletTopAppBar(
     contentScrolledSignal: () -> Boolean,
 ) {
     val backdrop = LocalBarBackdrop.current
+    // 侧栏标题淡出比例（0f = 收起态胶囊盖住标题）。必须在组合期读取，不能放进 lambda。
+    val railTitleAlpha = LocalRailTitleAlpha.current
     val progressive = LocalEnableProgressiveBlur.current && backdrop != null && isRuntimeShaderSupported()
     val blurEnabled = LocalEnableBlur.current
     val band: Brush = when {
@@ -96,8 +127,12 @@ fun MilletTopAppBar(
         // 否则该页没有内容遮挡顶栏时的模糊。
         bandless && !progressive -> SolidColor(Color.Transparent)
         bandless -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
-        // 背景模糊关闭时顶栏保持纯白，不画渐变也不做任何模糊。
-        !blurEnabled -> SolidColor(MiuixTheme.colorScheme.surface)
+        // 背景模糊关闭时不做任何模糊，但保留调用方传入的底色：
+        // 关于页用 color 的 alpha 做「滚过头部才上色」，若在这里强制 surface，
+        // 关闭模糊后顶栏只要被内容压住就会露出实底，彩色页面会被切掉一截。
+        !blurEnabled -> SolidColor(
+            if (color.isSpecified) color else MiuixTheme.colorScheme.surface,
+        )
         progressive -> GlassTopAppBarDefaults.bandBrush(MiuixTheme.colorScheme.surface)
         color == Color.Transparent -> SolidColor(Color.Transparent)
         color.isSpecified -> GlassTopAppBarDefaults.bandBrush(color)
@@ -120,6 +155,7 @@ fun MilletTopAppBar(
             title = title,
             isContentScrolled = floating,
             modifier = modifier,
+            contentModifier = Modifier.railTopObstructionInset(LocalBarExtraTopInset.current),
             expandable = expandable,
             progressiveBlur = progressive,
             backdrop = backdrop?.takeIf { progressive },
@@ -133,6 +169,7 @@ fun MilletTopAppBar(
             // 非渐进模糊档位（关闭 / 高斯）关闭顶栏按钮的玻璃层、描边与阴影，
             // 避免下拉回弹触发库内 overscrollOffset < -1f 时绘制圆形按钮底座。
             alpha = if (progressive) 1f else 0f,
+            titleAlpha = railTitleAlpha,
             stroke = if (progressive) GlassTopAppBarDefaults.buttonStroke() else null,
             buttonShadow = if (progressive) GlassShadows.Regular else null,
             defaultWindowInsetsPadding = defaultWindowInsetsPadding,

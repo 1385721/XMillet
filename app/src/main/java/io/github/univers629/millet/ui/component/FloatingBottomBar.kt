@@ -335,7 +335,8 @@ fun FloatingBottomBar(
             currentIndex = index
             onSelectedUpdated(index)
         }
-        dampedDragAnimation.animateToValue(index.toFloat())
+        // 程序化切换只滑高光，不播按压/缩放：点击不是拖动，按住态的动画只会抢帧。
+        dampedDragAnimation.animateToValue(index.toFloat(), press = false)
     }
 
     val interactiveHighlight = remember(animationScope, isLtr, dampedDragAnimation) {

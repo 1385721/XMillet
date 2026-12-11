@@ -3,7 +3,7 @@ package io.github.univers629.millet.ui.theme
 import androidx.compose.runtime.compositionLocalOf
 
 /**
- * 应用内背景模糊的统一档位，对应「外观个性化 → 背景模糊」的三个选项。
+ * 应用内背景模糊的统一档位，对应「主题设置 → 背景模糊」的三个选项。
  *
  * 全应用只从这里读取模糊档位：顶栏 / 底栏 / 弹窗 / 卡片玻璃 / OOBE 等所有用到
  * blur、backdrop、glass 的地方都通过 [LocalBlurMode]（或派生的 [LocalEnableBlur]、

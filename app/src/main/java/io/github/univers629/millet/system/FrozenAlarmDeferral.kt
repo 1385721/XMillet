@@ -14,6 +14,7 @@ import io.github.univers629.millet.core.Logger
 import io.github.univers629.millet.core.ModernInvokerCache
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.XReflect
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,7 +27,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * 重复闹钟的重排发生在 `AlarmManagerService#triggerAlarmsLocked` 内、早于 `deliverLocked`，
  * 因此跳过投递只会推迟本次触发而不会丢失后续周期；回放时直接调用原生 `deliverLocked` 补发被推迟的那一次。
- * 延后表容量有限，被挤出表项不会静默丢弃而是立刻走一次补偿回放；热重载卸载前同样先同步回放再清空追踪记录。
+ * 延后表容量有限，被挤出表项不会静默丢弃而是立刻走一次补偿回放；回放抛异常时同样重新排队重试（上限 2 次），
+ * 热重载卸载前则先同步回放再清空追踪记录。
  */
 object FrozenAlarmDeferral {
 
@@ -35,6 +37,7 @@ object FrozenAlarmDeferral {
     private const val CLASS_ALARM = "com.android.server.alarm.Alarm"
     private const val MAX_SYSTEM_CACHE_ENTRIES = 256
     private const val LOG_THROTTLE_MS = 60_000L
+    private const val MAX_REPLAY_ATTEMPTS = 2
 
     private data class AlarmKey(val uid: Int, val tag: String)
 
@@ -44,6 +47,7 @@ object FrozenAlarmDeferral {
         val deliveryTracker: Any,
         val alarmService: Any?,
         val deferredAtElapsedMs: Long,
+        val replayAttempts: Int = 0,
     )
 
     private val rearmHistory = AlarmRearmHistory<AlarmKey>(FrozenAlarmPolicy.MAX_TRACKED_KEYS)
@@ -395,6 +399,7 @@ object FrozenAlarmDeferral {
     private fun deliverBatch(batch: List<DeferredAlarmEntry>, reason: String, dropIfFrozen: Boolean = false) {
         val nowElapsed = SystemClock.elapsedRealtime()
         var replayed = 0
+        var requeued = 0
         var dropped = 0
         var droppedFrozen = 0
         for (entry in batch) {
@@ -429,16 +434,45 @@ object FrozenAlarmDeferral {
                 }
                 replayed++
             } catch (t: Throwable) {
-                Logger.debug("回放延后 Alarm 失败(${entry.key.tag}): ${t.javaClass.simpleName}")
+                // 投递抛异常时不能静默丢弃：放回延后表，等下一次解冻或待机退出再补发；重排次数用尽才放弃
+                val cause = (t as? InvocationTargetException)?.targetException ?: t
+                if (requeueFailedReplay(entry)) {
+                    requeued++
+                    Logger.debug(
+                        "回放延后 Alarm 失败，已重新排队(${entry.key.uid}:${entry.key.tag}): " +
+                            "${cause.javaClass.simpleName}(${cause.message})"
+                    )
+                } else {
+                    dropped++
+                    Logger.warn(
+                        "放弃回放延后 Alarm(${entry.key.uid}:${entry.key.tag}): " +
+                            "${cause.javaClass.simpleName}(${cause.message})，重试上限或延后表已满"
+                    )
+                }
             } finally {
                 replayingOnThread.set(false)
             }
         }
-        if ((replayed > 0 || dropped > 0 || droppedFrozen > 0) && PrefReader.systemPrefs.isLog) {
+        if ((replayed > 0 || requeued > 0 || dropped > 0 || droppedFrozen > 0) && PrefReader.systemPrefs.isLog) {
             Logger.info(
-                "已回放 $replayed 条延后 Alarm（原因=$reason，失效跳过 $dropped 条，仍冻结丢弃 $droppedFrozen 条）"
+                "已回放 $replayed 条延后 Alarm（原因=$reason，失败重排 $requeued 条，失效跳过 $dropped 条，仍冻结丢弃 $droppedFrozen 条）"
             )
         }
+    }
+
+    /**
+     * 回放失败的条目重新排队，等待下一次解冻/待机退出时再投递。
+     *
+     * 同键已有更新的延后项时以新项为准（旧项作废）；重排次数达到 [MAX_REPLAY_ATTEMPTS] 或延后表已满时放弃。
+     */
+    private fun requeueFailedReplay(entry: DeferredAlarmEntry): Boolean {
+        if (entry.replayAttempts >= MAX_REPLAY_ATTEMPTS) return false
+        synchronized(deferredLock) {
+            if (deferredAlarms.containsKey(entry.key)) return false
+            if (deferredAlarms.size >= FrozenAlarmPolicy.MAX_DEFERRED_ALARMS) return false
+            deferredAlarms[entry.key] = entry.copy(replayAttempts = entry.replayAttempts + 1)
+        }
+        return true
     }
 
     /**

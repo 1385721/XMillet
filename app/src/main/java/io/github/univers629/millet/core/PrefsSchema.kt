@@ -6,7 +6,7 @@ import java.util.Locale
  * 配置 Schema 版本与防御性清洗器。
  *
  * 确保无论是 UI 进程首启升级、备份导入还是 Hook 进程读取远程配置，
- * 7 个策略集合的互斥/依附关系与日志枚举值始终保持合法一致。
+ * 8 个策略集合的互斥/依附关系与日志枚举值始终保持合法一致。
  */
 object PrefsSchema {
 
@@ -37,7 +37,7 @@ object PrefsSchema {
     }
 
     /**
-     * 对 [PrefsSnapshot] 进行防御性清洗（7 个策略集合安全优先收敛 + 日志配置归一化）。
+     * 对 [PrefsSnapshot] 进行防御性清洗（8 个策略集合安全优先收敛 + 日志配置归一化）。
      */
     fun sanitizeSnapshot(raw: PrefsSnapshot): SanitizeResult {
         val rawSets = linkedMapOf(

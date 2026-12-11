@@ -20,6 +20,7 @@ enum class ProcessFilterMode(val label: String) {
     ALL("全部"),
     FROZEN("已冻结"),
     RUNNING("运行中"),
+    PARTIAL("部分冻结"),
     UNKNOWN("待确认"),
 }
 
@@ -29,6 +30,7 @@ data class ProcessListUiState(
     val totalProcessCount: Int = 0,
     val frozenCount: Int = 0,
     val runningCount: Int = 0,
+    val partialCount: Int = 0,
     val filterIndex: Int = 0,
     val searchQuery: String = "",
     val showSystemApps: Boolean = true,
@@ -70,19 +72,23 @@ class ProcessListViewModel(
         val currentFilter = ProcessFilterMode.entries.getOrElse(filterIndex) { ProcessFilterMode.ALL }
         var frozenCount = 0
         var runningCount = 0
+        var partialCount = 0
         val q = query.trim()
         val filtered = ArrayList<RunningProcessUiModel>(procs.size)
         for (proc in procs) {
             val isRunningPure = !proc.isFrozen && proc.frozenCount == 0 && proc.unknownCount == 0
+            val isPartial = !proc.isFrozen && proc.frozenCount > 0
             if (proc.isFrozen) frozenCount++
             if (isRunningPure) runningCount++
+            if (isPartial) partialCount++
 
             if (!showSystem && proc.isSystem) continue
             val filterMatch = when (currentFilter) {
                 ProcessFilterMode.ALL -> true
                 ProcessFilterMode.FROZEN -> proc.isFrozen
                 ProcessFilterMode.RUNNING -> isRunningPure
-                ProcessFilterMode.UNKNOWN -> proc.unknownCount > 0 || (!proc.isFrozen && proc.frozenCount > 0)
+                ProcessFilterMode.PARTIAL -> isPartial
+                ProcessFilterMode.UNKNOWN -> proc.unknownCount > 0
             }
             if (!filterMatch) continue
             val queryMatch = q.isEmpty() ||
@@ -100,6 +106,7 @@ class ProcessListViewModel(
             totalProcessCount = procs.size,
             frozenCount = frozenCount,
             runningCount = runningCount,
+            partialCount = partialCount,
             filterIndex = filterIndex,
             searchQuery = query,
             showSystemApps = showSystem,
@@ -121,9 +128,11 @@ class ProcessListViewModel(
             initialValue = runtimeRepo.runningProcessesFlow.value.let { procs ->
                 var frozen = 0
                 var running = 0
+                var partial = 0
                 for (proc in procs) {
                     if (proc.isFrozen) frozen++
                     if (!proc.isFrozen && proc.frozenCount == 0 && proc.unknownCount == 0) running++
+                    if (!proc.isFrozen && proc.frozenCount > 0) partial++
                 }
                 val refreshing = runtimeRepo.isProcessesRefreshingFlow.value
                 val unavailable = runtimeRepo.processSnapshotUnavailableFlow.value
@@ -133,6 +142,7 @@ class ProcessListViewModel(
                     totalProcessCount = procs.size,
                     frozenCount = frozen,
                     runningCount = running,
+                    partialCount = partial,
                     isRefreshing = refreshing,
                     snapshotUnavailable = unavailable,
                     isInitialLoading = procs.isEmpty() && !unavailable && (!hasLoaded || refreshing),

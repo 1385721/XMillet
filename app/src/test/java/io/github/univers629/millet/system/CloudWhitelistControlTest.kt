@@ -446,4 +446,59 @@ class CloudWhitelistControlTest {
             )
         )
     }
+
+    @Test
+    fun `shouldClearWidgetBitInAurogonFilter strips bit 8192 only for forceFreezeSet targets`() {
+        val uid = 10295
+        val prefs = PrefsSnapshot(
+            whiteAppSet = setOf("com.white.primary"),
+            messageAppSet = setOf("com.ss.android.ugc.aweme.lite"),
+            forceFreezeSet = setOf("com.ss.android.ugc.aweme.lite"),
+        )
+
+        // 强冻目标且掩码含 WIDGET_APP(8192)：允许剥离
+        assertTrue(
+            FreezeGateHooks.shouldClearWidgetBitInAurogonFilter(
+                uid = uid,
+                pkg = "com.ss.android.ugc.aweme.lite",
+                policy = FreezeGateHooks.MSG_FILTER_WIDGET_CASE,
+                prefs = prefs,
+            )
+        )
+        // 掩码不含 bit 8192：不改写
+        assertFalse(
+            FreezeGateHooks.shouldClearWidgetBitInAurogonFilter(
+                uid = uid,
+                pkg = "com.ss.android.ugc.aweme.lite",
+                policy = FreezeGateHooks.MSG_FILTER_NO_RESTRICT_CASE,
+                prefs = prefs,
+            )
+        )
+        // 白名单与普通应用不剥离
+        assertFalse(
+            FreezeGateHooks.shouldClearWidgetBitInAurogonFilter(
+                uid = uid,
+                pkg = "com.white.primary",
+                policy = FreezeGateHooks.MSG_FILTER_WIDGET_CASE,
+                prefs = prefs,
+            )
+        )
+        assertFalse(
+            FreezeGateHooks.shouldClearWidgetBitInAurogonFilter(
+                uid = uid,
+                pkg = "com.example.other",
+                policy = FreezeGateHooks.MSG_FILTER_WIDGET_CASE,
+                prefs = prefs,
+            )
+        )
+        // 系统与内置保护包不剥离
+        assertFalse(
+            FreezeGateHooks.shouldClearWidgetBitInAurogonFilter(
+                uid = 1000,
+                pkg = "com.ss.android.ugc.aweme.lite",
+                policy = FreezeGateHooks.MSG_FILTER_WIDGET_CASE,
+                prefs = prefs,
+            )
+        )
+    }
 }

@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.fillMaxHeight
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.univers629.millet.ui.theme.LocalEnableBlur
-import io.github.univers629.millet.ui.theme.LocalEnableFloatingBottomBarBlur
+import io.github.univers629.millet.ui.util.milletMiuixBlurEffect
 import io.github.univers629.millet.ui.theme.LocalFloatingBottomBarStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,12 +45,18 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.NavigationItem
+import top.yukonga.miuix.kmp.basic.NavigationRail
+import top.yukonga.miuix.kmp.basic.NavigationRailItem
+import top.yukonga.miuix.kmp.basic.NavigationRailState
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -88,6 +97,9 @@ class MainPagerState(
         navJob = coroutineScope.launch {
             val myJob = coroutineContext.job
             try {
+                // 与 miuix example 同口径：一条作用于像素距离的弹簧，距离只影响时长。
+                // 不再对多页跳转做「瞬跳 + 滑入」的特例：那样会把目标页首帧组合、
+                // 以及一条与指示器不同曲率的时间线叠在点击帧里。
                 if (animatePageChanges) {
                     pagerState.springAnimateToPage(targetIndex)
                 } else {
@@ -105,6 +117,12 @@ class MainPagerState(
     }
 
     fun syncPage() {
+        // A cancelled navigation can leave isNavigating stuck true, after which every
+        // sync is ignored and the rail keeps highlighting the previous tab forever.
+        // If the pager already sits on the target page the navigation did finish: clear it.
+        if (isNavigating && pagerState.currentPage == selectedPage) {
+            isNavigating = false
+        }
         if (!isNavigating && selectedPage != pagerState.currentPage) {
             selectedPage = pagerState.currentPage
         }
@@ -140,7 +158,7 @@ enum class BottomBarDestination(
     Home(
         "主页",
         MiuixIcons.Symbol.Desktop.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.HomeScreen.toImageVector(weight = SymbolWeights.Max),
     ),
     Processes(
         "进程列表",
@@ -150,12 +168,12 @@ enum class BottomBarDestination(
     TombStats(
         "墓碑统计",
         MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.DigitalStatistics.toImageVector(weight = SymbolWeights.Max),
     ),
     Settings(
         "设置",
         MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Regular),
-        MiuixIcons.Symbol.AppSettings.toImageVector(weight = SymbolWeights.Demibold),
+        MiuixIcons.Symbol.AppSettings.toImageVector(weight = SymbolWeights.Max),
     );
 
     fun icon(selected: Boolean): ImageVector = if (selected) iconFill else iconOutline
@@ -188,7 +206,7 @@ enum class BottomBarDestination(
 /**
  * XMillet 底部导航栏（复刻 KernelSU BottomBarMiuix）：
  * - 悬浮模式：iOS 液态玻璃悬浮底栏 (FloatingBottomBar)，宽度随 Tab 数自适应；
- * - Miuix 玻璃模式：GlassNavigationBar 液态玻璃悬浮底栏（同 miuix example 的 Glass 样式）；
+ * - 经典模式：全宽 NavigationBar，始终为不透明底色，不参与背景模糊。
  * - 经典模式：全宽 NavigationBar；开启背景模糊时整块 textureBlur(surface 0.8)，与 miuix example 一致。
  */
 @Composable
@@ -200,9 +218,7 @@ fun BoxScope.BottomBarMiuix(
     modifier: Modifier = Modifier,
 ) {
     val enableBlur = LocalEnableBlur.current
-    val enableFloatingBottomBarBlur = LocalEnableFloatingBottomBarBlur.current
     val floatingBottomBarStyle = LocalFloatingBottomBarStyle.current
-    val bottomBlurActive = enableBlur && blurBackdrop != null
 
     val items = destinations.map { destination ->
         NavigationItem(
@@ -216,32 +232,13 @@ fun BoxScope.BottomBarMiuix(
     val sideMargin = if (dense) 16.dp else 28.dp
     val safeSelectedIndex = mainState.selectedPage.coerceIn(0, (items.size - 1).coerceAtLeast(0))
 
-    // 与 miuix example 一致：仅在开启模糊、存在采样源且设备支持 RuntimeShader 时才走毛玻璃，否则回退为不透明底色
-    val blurActive = bottomBlurActive && isRuntimeShaderSupported()
-
     when (floatingBottomBarStyle) {
         0 -> {
-            val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+            val barColor = colorScheme.surface
             Box(
                 modifier = modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .then(
-                        if (blurActive) {
-                            Modifier.textureBlur(
-                                backdrop = blurBackdrop,
-                                shape = RectangleShape,
-                                blurRadius = 25f,
-                                colors = BlurDefaults.blurColors(
-                                    blendColors = listOf(
-                                        BlendColorEntry(color = colorScheme.surface.copy(0.8f)),
-                                    ),
-                                ),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
                     .background(barColor)
                     // 吞掉底栏空白处的点击，避免穿透到下方列表
                     .clickable(
@@ -308,7 +305,7 @@ fun BoxScope.BottomBarMiuix(
                 backdrop = backdrop,
                 tabsCount = items.size,
                 isBlurEnabled = enableBlur && isRuntimeShaderSupported(),
-                liquidGlass = enableFloatingBottomBarBlur && enableBlur,
+                liquidGlass = enableBlur && isRuntimeShaderSupported(),
             ) { activateTab ->
                 items.forEachIndexed { index, item ->
                     val destination = destinations[index]
@@ -334,5 +331,119 @@ fun BoxScope.BottomBarMiuix(
                 }
             }
         }
+    }
+}
+
+/**
+ * 宽屏侧栏：平板/横屏手机上替代 [BottomBarMiuix] 的左侧导航栏。
+ *
+ * 材质跟随「悬浮底栏」设置，不另设开关：
+ * - 关闭（经典）→ basic 的 [NavigationRail]，实底 + 分隔线；
+ * - Miuix 玻璃 / iOS 液态玻璃 → [GlassNavigationRail]，折叠胶囊与展开面板之间 morph，
+ *   并在「背景模糊」打开时采样页面背景。
+ *
+ * 展开/收起由外部持有的 [state] 驱动：rail 内部用同一个弹簧进度同时插值宽度与条目形变，
+ * 外层也从它的 `isExpanded` 取让位进度，二者落在同一条时间线上。
+ *
+ * @param state 侧栏开合状态；展开态下侧栏自带收起按钮，不再额外叠一个。
+ */
+@Composable
+fun MiuixBasicNavigationRail(
+    mainState: MainPagerState,
+    destinations: List<BottomBarDestination>,
+    state: NavigationRailState,
+    modifier: Modifier = Modifier,
+    // 模糊关闭时的侧栏底色：略带透明，让切换 tab 时从侧栏下方滑过的内容透出来
+    // （玻璃组件在 backdrop == null 时会退回不透明 surfaceContainer，透不出来）。
+    containerColor: Color = Color.Unspecified,
+    // 高斯模糊：整列套 textureBlur，页面内容被模糊后透出；
+    // 为 null 时不绘制（关闭模糊，或渐进式改走玻璃侧栏）。
+    blurBackdrop: LayerBackdrop? = null,
+) {
+    if (destinations.isEmpty()) return
+    // Rail selection follows the pager's real settled page so an interrupted navigation cannot freeze it.
+    val safeSelectedIndex = mainState.selectedPage.coerceIn(0, destinations.size - 1)
+    // 实底侧栏：占一列、自带分隔线，展开/收起由外部状态驱动
+    NavigationRail(
+        modifier = if (blurBackdrop != null) {
+            modifier.then(
+                Modifier.milletMiuixBlurEffect(
+                    backdrop = blurBackdrop,
+                    enabled = true,
+                    blurRadius = 25f,
+                    shape = RectangleShape,
+                )
+            )
+        } else {
+            modifier
+        },
+        state = state,
+        // 上游内置展开/收起按钮的无障碍文案是英文，这里按界面语言覆盖。
+        expandContentDescription = "展开侧栏",
+        collapseContentDescription = "收起侧栏",
+        color = if (blurBackdrop != null) {
+            Color.Transparent
+        } else if (containerColor == Color.Unspecified) {
+            colorScheme.surfaceContainer.copy(alpha = 0.88f)
+        } else {
+            containerColor
+        },
+    ) {
+        destinations.forEachIndexed { index, destination ->
+            // miuix 的 NavigationRailItem 用 rememberVectorPainter 缓存图标，只替换 ImageVector 时
+            // 绘制不会失效（选中项会一直停在首次组合时的图标上）。用选中态作 key 强制重建该行。
+            androidx.compose.runtime.key(index, safeSelectedIndex == index) {
+                NavigationRailItem(
+                    selected = safeSelectedIndex == index,
+                    onClick = { mainState.animateToPage(index) },
+                    icon = destination.icon(safeSelectedIndex == index),
+                    label = destination.label,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 玻璃侧栏：作为覆盖层叠在页面之上，折叠后变成顶部居中的胶囊，由 [state] 的
+ * progress 驱动页面让位（页面侧在布局阶段读取，避免逐帧重组）。
+ */
+@Composable
+fun MiuixGlassNavigationRail(
+    mainState: MainPagerState,
+    backdrop: LayerBackdrop?,
+    destinations: List<BottomBarDestination>,
+    state: GlassNavigationRailState,
+    modifier: Modifier = Modifier,
+) {
+    if (destinations.isEmpty()) return
+    val enableBlur = LocalEnableBlur.current
+    // Rail selection follows the pager's real settled page so an interrupted navigation cannot freeze it.
+    val safeSelectedIndex = mainState.selectedPage.coerceIn(0, destinations.size - 1)
+    // 与底栏一致：只有开启背景模糊且设备支持 RuntimeShader 时才采样，否则玻璃退化为纯色底
+    val sampleBackdrop = if (enableBlur && isRuntimeShaderSupported()) backdrop else null
+    // Rebuilt on every recomposition on purpose: memoizing the list on
+    // (destinations, selectedIndex) left the fill/outline icons stale on some devices.
+    val glassItems = destinations.mapIndexed { index, destination ->
+        GlassNavigationItem(
+            icon = destination.icon(safeSelectedIndex == index),
+            label = destination.label,
+        )
+    }
+    // 库内每个 item 用 rememberVectorPainter(item.icon) 缓存绘制，仅替换 ImageVector 不会失效；
+    // 以选中索引为 key 重建整个 rail，保证选中/未选中的填充图标真正重绘。
+    androidx.compose.runtime.key(safeSelectedIndex) {
+    GlassNavigationRail(
+        items = glassItems,
+        selectedIndex = safeSelectedIndex,
+        onSelect = { mainState.animateToPage(it) },
+        backdrop = sampleBackdrop,
+        state = state,
+        modifier = modifier,
+        expandedWidth = GlassNavigationRailDefaults.ExpandedWidth,
+        // 与底栏一致：选中项用 primary 上色。库默认在非动态色下取 onSurface，
+        // 选中与未选中只差字重，肉眼几乎看不出变化。
+        selectedColor = colorScheme.primary,
+    )
     }
 }

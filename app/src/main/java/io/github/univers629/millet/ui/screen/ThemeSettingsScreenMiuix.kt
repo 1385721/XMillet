@@ -36,12 +36,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.univers629.millet.core.PredictiveBackController
@@ -62,6 +66,9 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -70,6 +77,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.BottomSplitScreen1
 import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.NoSunProtectionNeeded
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.FlipRight
 import top.yukonga.miuix.kmp.icon.symbol.Hd
@@ -77,6 +85,7 @@ import top.yukonga.miuix.kmp.icon.symbol.ListView
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Show
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
 import top.yukonga.miuix.kmp.icon.symbol.SlowMotion
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.icon.symbol.ThemeCategories
@@ -99,11 +108,16 @@ fun ThemeSettingsScreenMiuix(
 ) {
     val context = LocalContext.current
     val scrollBehavior = MiuixScrollBehavior()
+    val scope = rememberCoroutineScope()
     val pageListState = rememberLazyListState()
     val enableBlur = LocalEnableBlur.current
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else colorScheme.surface
+
+    // 横屏适配在宽屏窗口下用侧栏取代底栏，底栏三档此时不参与渲染
+    val wideRailActive = themeState.enableWideScreenRail &&
+        LocalConfiguration.current.screenWidthDp >= 600
 
     // 当前强调色：keyColor 为 0（跟随系统）或遗留的纯黑种子时回退到主题主色，
     // 避免取色面板把 0 / 黑色当成初始值。
@@ -160,7 +174,7 @@ fun ThemeSettingsScreenMiuix(
             BlurredBar(backdrop, blurActive) {
                 MilletTopAppBar(
                     color = barColor,
-                    title = "外观个性化",
+                    title = "主题设置",
                     scrollBehavior = scrollBehavior,
                     contentScrolledSignal = { pageListState.canScrollBackward },
                     navigationIcon = {
@@ -217,11 +231,29 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "悬浮底栏",
-                            summary = "关闭或选择不同样式的悬浮底栏",
-                            items = listOf("关闭", "Miuix 玻璃", "iOS 液态玻璃"),
+                            summary = if (wideRailActive) "宽屏下由侧栏取代底栏，此项不生效" else "关闭或选择不同样式的底栏",
+                            items = listOf("关闭", "Miuix 样式", "iOS 样式"),
                             selectedIndex = themeState.floatingBottomBarStyle,
                             onSelectedIndexChange = { themeState.updateFloatingBottomBarStyle(it) },
+                            enabled = !wideRailActive,
                         )
+
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Sidebar),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "横屏适配",
+                            summary = "使用侧边栏导航，子页面按层级分栏显示",
+                            checked = themeState.enableWideScreenRail,
+                            onCheckedChange = { themeState.setWideScreenRail(it) }
+)
 
                         MilletDropdownPreference(
                             startAction = {
@@ -235,7 +267,7 @@ fun ThemeSettingsScreenMiuix(
                                 )
                             },
                             title = "背景模糊",
-                            summary = "统一控制顶栏、底栏、弹窗与卡片玻璃",
+                            summary = "统一控制组件模糊效果",
                             items = listOf("关闭", "高斯模糊", "渐进式模糊"),
                             selectedIndex = themeState.blurMode.preferenceIndex,
                             onSelectedIndexChange = { idx ->
@@ -258,77 +290,15 @@ fun ThemeSettingsScreenMiuix(
                             summary = "玻璃面板或经典纯色面板",
                             items = listOf("玻璃", "经典"),
                             selectedIndex = themeState.popupMaterial.preferenceIndex,
+                            // 切换材质会让 MilletDropdownPreference 改走另一条实现分支，展开中的菜单会被销毁重建，
+                            // 重建帧以默认位置绘制菜单。先记住选择，等菜单收起后再落库，菜单不会被替换。
                             onSelectedIndexChange = { idx ->
-                                themeState.updatePopupMaterial(PopupMaterial.fromPreferenceIndex(idx))
-                            },
-                        )
-                    }
-
-                    SmallTitle(text = "界面元素")
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp)
-                    ) {
-                        if (isActivated) {
-                            SwitchPreference(
-                                startAction = {
-                                    Icon(
-                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DigitalStatistics),
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .padding(end = 8.dp)
-                                            .size(24.dp),
-                                        tint = colorScheme.onBackground
-                                    )
-                                },
-                                title = "墓碑统计",
-                                summary = "在底栏显示墓碑统计页：冻结、唤醒与拦截次数",
-                                checked = themeState.showTombStatsTab,
-                                onCheckedChange = { themeState.updateShowTombStatsTab(it) }
-                            )
-
-                            if (themeState.showTombStatsTab) {
-                                FoldablePreferenceSection(
-                                    title = "墓碑统计显示板块",
-                                    summary = "已显示 ${themeState.tombSections.size}/${TombSection.entries.size} 个板块",
-                                    icon = MiuixIcons.Symbol.ListView,
-                                ) {
-                                    TombSection.entries.forEach { section ->
-                                        SwitchPreference(
-                                            title = section.label,
-                                            checked = section.id in themeState.tombSections,
-                                            onCheckedChange = { themeState.updateTombSection(section.id, it) },
-                                        )
-                                    }
+                                val pending = PopupMaterial.fromPreferenceIndex(idx)
+                                scope.launch {
+                                    delay(420)
+                                    themeState.updatePopupMaterial(pending)
                                 }
-                            }
-                        }
-
-                        SwitchPreference(
-                            startAction = {
-                                Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Show),
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .padding(end = 8.dp)
-                                        .size(24.dp),
-                                    tint = colorScheme.onBackground
-                                )
                             },
-                            title = "显示桌面启动图标",
-                            summary = "关闭后可从 LSPosed 管理器的模块设置中打开 XMillet",
-                            checked = showLauncherIcon,
-                            onCheckedChange = { visible ->
-                                showLauncherIcon = visible
-                                context.packageManager.setComponentEnabledSetting(
-                                    launcherAlias,
-                                    if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                                    PackageManager.DONT_KILL_APP
-                                )
-                            }
                         )
                     }
 
@@ -350,8 +320,8 @@ fun ThemeSettingsScreenMiuix(
                                     tint = colorScheme.onBackground
                                 )
                             },
-                            title = "启用取色定制",
-                            summary = "开启后可自定义取色",
+                            title = "启用 Monet 取色引擎",
+                            summary = "开启后可使用动态或自定义取色",
                             checked = themeState.colorCustomizationEnabled,
                             onCheckedChange = { themeState.updateColorCustomization(it) }
                         )
@@ -362,6 +332,23 @@ fun ThemeSettingsScreenMiuix(
                             exit = fadeOut() + shrinkVertically()
                         ) {
                             Column {
+                                SwitchPreference(
+                                    startAction = {
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.NoSunProtectionNeeded),
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .padding(end = 8.dp)
+                                                .size(24.dp),
+                                            tint = colorScheme.onBackground
+                                        )
+                                    },
+                                    title = "AMOLED 纯黑背景",
+                                    summary = "把页面底色压到纯黑，仅深色模式生效",
+                                    checked = themeState.amoledBlack,
+                                    onCheckedChange = { themeState.updateAmoledBlack(it) }
+                                )
+
                                 SwitchPreference(
                                     startAction = {
                                         Icon(
@@ -441,6 +428,74 @@ fun ThemeSettingsScreenMiuix(
                                 }
                             }
                         }
+                    }
+
+                    SmallTitle(text = "界面元素")
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp)
+                    ) {
+                        if (isActivated) {
+                            SwitchPreference(
+                                startAction = {
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.DigitalStatistics),
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .size(24.dp),
+                                        tint = colorScheme.onBackground
+                                    )
+                                },
+                                title = "墓碑统计",
+                                summary = "在底栏显示墓碑统计页：冻结、唤醒与拦截次数",
+                                checked = themeState.showTombStatsTab,
+                                onCheckedChange = { themeState.updateShowTombStatsTab(it) }
+                            )
+
+                            if (themeState.showTombStatsTab) {
+                                FoldablePreferenceSection(
+                                    title = "墓碑统计显示板块",
+                                    summary = "已显示 ${themeState.tombSections.size}/${TombSection.entries.size} 个板块",
+                                    icon = MiuixIcons.Symbol.ListView,
+                                ) {
+                                    TombSection.entries.forEach { section ->
+                                        SwitchPreference(
+                                            title = section.label,
+                                            checked = section.id in themeState.tombSections,
+                                            onCheckedChange = { themeState.updateTombSection(section.id, it) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SwitchPreference(
+                            startAction = {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Show),
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(24.dp),
+                                    tint = colorScheme.onBackground
+                                )
+                            },
+                            title = "显示桌面启动图标",
+                            summary = "关闭后可从 LSPosed 管理器的模块设置中打开 XMillet",
+                            checked = showLauncherIcon,
+                            onCheckedChange = { visible ->
+                                showLauncherIcon = visible
+                                context.packageManager.setComponentEnabledSetting(
+                                    launcherAlias,
+                                    if (visible) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                    PackageManager.DONT_KILL_APP
+                                )
+                            }
+                        )
                     }
 
                     SmallTitle(text = "返回与动效")
@@ -565,3 +620,4 @@ fun ThemeSettingsScreenMiuix(
         }
     )
 }
+

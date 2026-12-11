@@ -23,6 +23,8 @@ enum class GateReason(
     ACTIVE_LOW_LATENCY_CODEC("low_latency_codec", "低延迟硬件视频解码保护", blocksFreeze = true, recordsProtectStat = true),
     FOREGROUND_SERVICE("foreground_service", "活跃前台服务保护", blocksFreeze = true, recordsProtectStat = true),
     ACTIVE_NETWORK_TRANSFER("active_network_transfer", "下载传输防误冻", blocksFreeze = true, recordsProtectStat = true),
+    SYSTEM_PUSH_SERVICE("system_push_service", "系统推送服务免冻", blocksFreeze = true, recordsProtectStat = false),
+    PUSH_WAKE_GRACE("push_wake_grace", "推送唤醒运行宽限", blocksFreeze = true, recordsProtectStat = false),
     ALLOW_FREEZE("allow_freeze", "允许冻结", blocksFreeze = false, recordsProtectStat = false),
 }
 
@@ -80,6 +82,7 @@ internal class AppGateContext(
     private val hasActiveLowLatencyCodec: () -> Boolean = { false },
     private val isForegroundBinderBound: () -> Boolean = { false },
     private val isWidgetApp: () -> Boolean = { false },
+    private val isPushWakeGrace: () -> Boolean = { false },
 ) {
     val allPackages: List<String> = when {
         packageNames.isEmpty() -> if (packageName.isNullOrEmpty()) emptyList() else listOf(packageName)
@@ -100,6 +103,7 @@ internal class AppGateContext(
     private var cachedLowLatencyCodec: Boolean? = null
     private var cachedForegroundBinder: Boolean? = null
     private var cachedWidgetApp: Boolean? = null
+    private var cachedPushWakeGrace: Boolean? = null
 
     fun isUidFrozen(): Boolean =
         cachedUidFrozen ?: isUidFrozen.invoke().also { cachedUidFrozen = it }
@@ -134,6 +138,10 @@ internal class AppGateContext(
 
     fun isWidgetApp(): Boolean =
         cachedWidgetApp ?: isWidgetApp.invoke().also { cachedWidgetApp = it }
+
+    /** 该 UID 是否刚被系统推送唤醒、仍处于「允许应用完成建连与通知构建」的宽限窗口内。 */
+    fun isPushWakeGrace(): Boolean =
+        cachedPushWakeGrace ?: isPushWakeGrace.invoke().also { cachedPushWakeGrace = it }
 }
 
 /**
@@ -149,7 +157,9 @@ internal object GateDecision {
      * 冻结闸门三层判定。
      *
      * 注意：`messageAppSet` 应用设计语义是「平时照常墓碑冻结省电，收到推送包/广播时短暂解冻」，
-     * 因此此处对单纯消息应用始终返回 [GateReason.ALLOW_FREEZE]。
+     * 因此此处对单纯消息应用始终返回 [GateReason.ALLOW_FREEZE]；仅当消息应用里的条目属于系统推送服务
+     * （[BuiltinProtect.SYSTEM_PUSH_PACKAGES]）时改为 [GateReason.SYSTEM_PUSH_SERVICE] 免冻——
+     * 冻结推送服务会掐断 FCM 套接字，息屏推送只能等亮屏补投。
      */
     fun decideFreeze(
         ctx: AppGateContext,
@@ -158,8 +168,31 @@ internal object GateDecision {
     ): GateReason {
         val pkgs = ctx.allPackages
         if (pkgs.isEmpty()) return GateReason.ALLOW_FREEZE
+        // 强制冻结是用户显式选择：以下软保护只对非强制冻结生效，
+        // 强制冻结目标仅受白名单、内置保护、系统关键角色与前台可见硬闸约束。
+        // 无条件生效的只有：白名单（用户显式豁免）、内置保护、系统关键角色，以及调用方的前台可见硬闸。
+        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (AppUidUtils.containsAnyPolicyTarget(prefs.whiteAppSet, pkgs, ctx.uid)) {
             return GateReason.WHITE_LIST
+        }
+        // 系统推送服务（GMS/GSF）被列入消息应用时视为「需要保持长连接」：冻结它会掐断 FCM 套接字，
+        // 息屏期间的推送只能等亮屏后补投。此处保持其免冻，等价于用户手动加白名单，但不需要额外开关；
+        // 用户显式把它加入「强制冻结」时仍尊重其选择。
+        if (AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid) &&
+            pkgs.any { it in BuiltinProtect.SYSTEM_PUSH_PACKAGES } &&
+            !inForceFreeze
+        ) {
+            return GateReason.SYSTEM_PUSH_SERVICE
+        }
+        // 刚被系统推送唤醒的应用需要时间完成建连、拉消息与构建通知；Greeze 默认 5 秒重冻会把它截断，
+        // 通知延迟与推送反复重试，因此宽限窗口内不执行冻结。宽限只对「消息应用」且非强制冻结生效：
+        // 其他应用（尤其是强制冻结/省电优先）解冻后仍按系统 5 秒重冻，不替用户推翻其冻结选择。
+        if (ctx.uid >= 10000 &&
+            !inForceFreeze &&
+            AppUidUtils.containsAnyPolicyTarget(prefs.messageAppSet, pkgs, ctx.uid) &&
+            ctx.isPushWakeGrace()
+        ) {
+            return GateReason.PUSH_WAKE_GRACE
         }
         if (pkgs.any { it in BuiltinProtect.FREEZE_EXEMPT_PACKAGES }) {
             return GateReason.BUILTIN_PROTECT
@@ -173,10 +206,9 @@ internal object GateDecision {
         if (ctx.isInActiveAutofillOrCredentialSession()) {
             return GateReason.AUTOFILL_CREDENTIAL_SESSION
         }
-        if (ctx.uid >= 10000 && ctx.hasActiveLowLatencyCodec()) {
+        if (ctx.uid >= 10000 && !inForceFreeze && ctx.hasActiveLowLatencyCodec()) {
             return GateReason.ACTIVE_LOW_LATENCY_CODEC
         }
-        val inForceFreeze = AppUidUtils.containsAnyPolicyTarget(prefs.forceFreezeSet, pkgs, ctx.uid)
         if (checkFgs &&
             ctx.uid >= 10000 &&
             !inForceFreeze &&
@@ -238,11 +270,16 @@ internal object GateDecision {
 
     /**
      * 解冻闸门统一裁决（供 S20/S21/S24/S26/S27 共用）。
+     *
+     * @param pushHandoffActive 系统推送刚投递过「需要应用自己构建通知」的广播，窗口内放行一次广播解冻
+     * @param proxyNotifyCovered 系统推送刚替该应用代发过通知，窗口内继续拦截它自身的广播唤醒以免重复通知
      */
     fun decideThaw(
         ctx: AppGateContext,
         reason: String,
         prefs: PrefsSnapshot,
+        pushHandoffActive: Boolean = false,
+        proxyNotifyCovered: Boolean = false,
     ): ThawGateVerdict {
         val pkgs = ctx.allPackages
         if (!ctx.isGreezeReady ||
@@ -275,8 +312,6 @@ internal object GateDecision {
         val normReason = FreezeReasonClassifier.normalizeReason(reason)
         val allowedForActiveMessage = isActiveMessageApp && (normReason == "mipush" || normReason == "alarm")
         val rule = when {
-            "com.tencent.mobileqq" in pkgs && reason.trim().equals("broadcast", ignoreCase = true) ->
-                InterceptRule.HARD_RULE
             FreezeReasonClassifier.isSyncBinderThawReason(reason) &&
                 AppUidUtils.containsAnyPolicyTarget(prefs.forbidSyncBinderSet, pkgs, ctx.uid) ->
                 InterceptRule.FORBID_SYNC_BINDER
@@ -289,7 +324,11 @@ internal object GateDecision {
                 InterceptRule.NO_SCREEN_ON_THAW
             AppUidUtils.containsAnyPolicyTarget(prefs.blockThawSet, pkgs, ctx.uid) &&
                 !allowedForActiveMessage &&
-                !FreezeReasonClassifier.isAllowedThawReason(reason) ->
+                !(pushHandoffActive && FreezeReasonClassifier.isBroadcastThawReason(reason)) &&
+                // 广播类解冻维持历史语义（消息应用靠自身广播/长连接唤醒收消息）；
+                // 仅当该应用的推送由推送服务代发通知时继续拦截其自身广播唤醒，避免重复通知。
+                (!FreezeReasonClassifier.isAllowedThawReason(reason) ||
+                    (proxyNotifyCovered && FreezeReasonClassifier.isBroadcastThawReason(reason))) ->
                 InterceptRule.BLOCK_THAW
             else -> null
         }

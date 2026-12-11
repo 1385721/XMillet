@@ -67,6 +67,7 @@ class ProcessListViewModelTest {
             RunningProcessUiModel("微信", "com.tencent.mm", 10123, listOf(1101), isFrozen = true, frozenCount = 1),
             RunningProcessUiModel("微信", "com.tencent.mm", 99910123, listOf(2202), isFrozen = false, isDualApp = true),
             RunningProcessUiModel("系统桌面", "com.miui.home", 10001, listOf(3303), isFrozen = false, unknownCount = 1, isSystem = true),
+            RunningProcessUiModel("Edge", "com.microsoft.emmx", 10273, listOf(4404), isFrozen = false, frozenCount = 1),
         )
         val runtimeRepo = RuntimeAndAppsRepository(
             policyRepository = policyRepo,
@@ -81,15 +82,28 @@ class ProcessListViewModelTest {
         runtimeRepo.refreshRuntimeAndProcesses()
         testScheduler.advanceUntilIdle()
 
-        assertEquals(3, vm.uiState.value.filteredProcesses.size)
+        assertEquals(4, vm.uiState.value.filteredProcesses.size)
         assertEquals(1, vm.uiState.value.frozenCount)
         assertEquals(1, vm.uiState.value.runningCount)
+        assertEquals(1, vm.uiState.value.partialCount)
 
         // 按 FROZEN 过滤
         vm.setFilterIndex(ProcessFilterMode.FROZEN.ordinal)
         testScheduler.advanceUntilIdle()
         assertEquals(1, vm.uiState.value.filteredProcesses.size)
         assertEquals(10123, vm.uiState.value.filteredProcesses.first().uid)
+
+        // 部分冻结单独成桶，不再混进「待确认」
+        vm.setFilterIndex(ProcessFilterMode.PARTIAL.ordinal)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.filteredProcesses.size)
+        assertEquals("com.microsoft.emmx", vm.uiState.value.filteredProcesses.first().packageName)
+
+        // 待确认只保留真正未知的应用
+        vm.setFilterIndex(ProcessFilterMode.UNKNOWN.ordinal)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.filteredProcesses.size)
+        assertEquals("com.miui.home", vm.uiState.value.filteredProcesses.first().packageName)
 
         // 搜索「双开」与 PID
         vm.setFilterIndex(ProcessFilterMode.ALL.ordinal)

@@ -1529,6 +1529,14 @@ private fun PickerAppRow(
                     maxLines = 1,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (candidate.recommended) {
+                    StatusTagMiuix(
+                        label = "推荐",
+                        backgroundColor = colorScheme.primaryContainer,
+                        contentColor = colorScheme.onPrimaryContainer,
+                        fontSize = 10.sp,
+                    )
+                }
                 if (app.isSystem) {
                     StatusTagMiuix(
                         label = "SYSTEM",

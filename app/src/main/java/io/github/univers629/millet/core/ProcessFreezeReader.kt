@@ -72,10 +72,17 @@ object ProcessFreezeReader {
                     if (pending) transitioning = true
                     if (leafUnfrozen && !pending) running = true
                 } else {
+                    val rootLeaf = mount.path.trimEnd('/')
                     when (readText("$leaf/freezer.state")?.trim()) {
                         "FROZEN" -> return Evidence(RootHelper.FreezeState.FROZEN, RootHelper.FreezerType.V1)
                         "THAWED" -> running = true
                         "FREEZING" -> transitioning = true
+                        else -> if (leaf == rootLeaf) {
+                            // v1 根 cgroup 天然不可冻结：进程挂在根组时不可能处于冻结态。
+                            // HyperOS 2 及更早的混合内核（v1 freezer + cgroup2）只在 /perf/frozen
+                            // 这类子组暴露 freezer.state，根组没有该文件，不能当成「证据缺失」。
+                            running = true
+                        }
                     }
                 }
             }

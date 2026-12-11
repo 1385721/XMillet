@@ -7,6 +7,7 @@ import io.github.univers629.millet.core.ActiveImeTracker
 import io.github.univers629.millet.core.AppUidUtils
 import io.github.univers629.millet.core.XReflect
 import io.github.univers629.millet.core.Logger
+import io.github.univers629.millet.core.LogThrottle
 import io.github.univers629.millet.core.PrefReader
 import io.github.univers629.millet.core.PrefsSnapshot
 import io.github.univers629.millet.core.RomCapabilities
@@ -55,6 +56,83 @@ object SystemState {
     /** S20 记录最近一次因 toFront/Activity Start 解冻的应用包名（用于配合 screen on 例外放行） */
     @Volatile
     var lastToFrontPackage: String = ""
+
+    /**
+     * 系统推送 handoff 有效期。
+     *
+     * 应用热态（进程仍在、只是被冻结）时，小米推送会把消息转交给在线应用而不再自己投递通知；
+     * 若此时解冻闸门仍按「禁止后台解冻」拒绝该广播解冻，消息与通知会同时落空。
+     * 因此 S24 识别到「验证过的系统推送广播」时给收件 UID 打一个短标记，
+     * 解冻闸门对该标记窗口内的广播解冻放行一次，应用弹完通知后照常回冻。
+     */
+    private const val PUSH_HANDOFF_TTL_MS = 3000L
+
+    private val pushHandoffUids = ConcurrentHashMap<Int, Long>()
+
+    /** 标记该 UID 刚收到「验证过的系统推送广播」，供解冻闸门在窗口内放行。 */
+    fun markPushHandoff(uid: Int) {
+        if (uid < 0) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        pushHandoffUids.keys.removeIf { now - (pushHandoffUids[it] ?: 0L) > PUSH_HANDOFF_TTL_MS }
+        pushHandoffUids[uid] = now
+    }
+
+    /** 该 UID 是否处于系统推送 handoff 窗口内（窗口内多次解冻裁决都放行，避免被后续闸门二次拦截）。 */
+    fun isPushHandoffActive(uid: Int): Boolean {
+        val at = pushHandoffUids[uid] ?: return false
+        return android.os.SystemClock.elapsedRealtime() - at <= PUSH_HANDOFF_TTL_MS
+    }
+
+    /**
+     * 推送唤醒后的运行宽限窗口。
+     *
+     * Greeze 在解冻后固定按 `PolicyMaker.BINDER_DELAYED_TIME`（5 秒）重新冻结，而 FCM 应用拿到唤醒后
+     * 还要重建连接、拉取消息、构建通知，5 秒往往不够，导致推送反复重试或通知延迟。
+     * 这里给被验证推送唤醒的应用一个更长的免冻窗口，窗口结束后照常回冻。
+     */
+    private const val PUSH_WAKE_GRACE_MS = 20_000L
+    private const val PUSH_WAKE_GRACE_MAX = 64
+
+    private val pushWakeGraceUntil = ConcurrentHashMap<Int, Long>()
+
+    /** 标记该 UID 刚被验证过的系统推送唤醒，宽限窗口内冻结闸门不执行冻结。 */
+    fun markPushWakeGrace(uid: Int) {
+        if (uid < 0) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        pushWakeGraceUntil.keys.removeIf { (pushWakeGraceUntil[it] ?: 0L) <= now }
+        if (pushWakeGraceUntil.size >= PUSH_WAKE_GRACE_MAX && !pushWakeGraceUntil.containsKey(uid)) {
+            pushWakeGraceUntil.entries.minByOrNull { it.value }?.let { pushWakeGraceUntil.remove(it.key) }
+        }
+        pushWakeGraceUntil[uid] = now + PUSH_WAKE_GRACE_MS
+    }
+
+    /** 该 UID 是否仍在推送唤醒宽限窗口内。 */
+    fun isPushWakeGraceActive(uid: Int): Boolean =
+        (pushWakeGraceUntil[uid] ?: return false) > android.os.SystemClock.elapsedRealtime()
+
+    /**
+     * 「系统推送由推送服务代发通知」的应用记录。
+     *
+     * MiPush / 厂商推送在目标冻结时会由推送进程自己渲染通知，随后系统仍会给应用投递一次唤醒广播；
+     * 这类应用再被广播唤醒只会让通知栏重复同一条消息。因此只要观察到一次代发通知，
+     * 就在 [PushProxyNotifyStore.TTL_MS] 内持续拦截它自身的广播唤醒。
+     *
+     * 记录持久化在 `/data/system/XMillet/push_proxy.v1`（上限 [PushProxyNotifyStore.MAX_ENTRIES] 条），
+     * 重启与热重载后仍有效——否则重启后到下一次代发通知之前会漏拦。
+     */
+    fun markProxyNotifyCovered(uid: Int, action: String?) {
+        if (uid < 0) return
+        PushProxyNotifyStore.mark(uid, action)
+    }
+
+    /** 该 UID 的推送是否由推送服务代发通知（是则其自身广播唤醒应持续拦截）。 */
+    fun isProxyNotifyCovered(uid: Int): Boolean = PushProxyNotifyStore.isCovered(uid)
+
+    /** 热重载时清除推送 handoff 与推送唤醒宽限标记，避免旧代实例的残留状态；代发记录按设计保留。 */
+    fun clearPushState() {
+        pushHandoffUids.clear()
+        pushWakeGraceUntil.clear()
+    }
 
     /**
      * 判断包名当前是否处于系统前台或用户可见状态（如分屏/小窗/顶层 Activity）。
@@ -1073,15 +1151,22 @@ object SystemState {
         }
 
         if (emitThawTombstone || emitFreezeTombstone) {
-            // 完整冻结列表仅在详细日志(isLog)下输出；默认只输出数量，避免每次冻结/解冻遍历整张冻结表取应用名。
-            val frozenSummary = if (PrefReader.systemPrefs.isLog) {
-                "冻结列表:${getFrozenAppNames()}"
-            } else {
-                "冻结数:${getFrozenUidsArray().size}"
+            // 同一 UID 的墓碑状态可能被检查/解冻/再冻结反复翻转，同方向同原因在窗口内只输出一条。
+            val merged = LogThrottle.acquire("tombstone|$emitThawTombstone|$uid|$effectiveReason")
+            if (merged >= 0) {
+                // 完整冻结列表仅在详细日志(isLog)下输出；默认只输出数量，避免每次冻结/解冻遍历整张冻结表取应用名。
+                val frozenSummary = if (PrefReader.systemPrefs.isLog) {
+                    "冻结列表:${getFrozenAppNames()}"
+                } else {
+                    "冻结数:${getFrozenUidsArray().size}"
+                }
+                val tag = if (emitThawTombstone) "墓碑日志(T)" else "墓碑日志(F)"
+                val action = if (emitThawTombstone) "解冻应用" else "冻结应用"
+                Logger.alwaysWarn(
+                    "$tag:由于[$effectiveReason],$action[${formatAppLabelOnly(uid)}]," +
+                        "$frozenSummary${LogThrottle.suffix(merged)}"
+                )
             }
-            val tag = if (emitThawTombstone) "墓碑日志(T)" else "墓碑日志(F)"
-            val action = if (emitThawTombstone) "解冻应用" else "冻结应用"
-            Logger.alwaysWarn("$tag:由于[$effectiveReason],$action[${formatAppLabelOnly(uid)}],$frozenSummary")
         }
         return record
     }
@@ -1741,6 +1826,7 @@ object SystemState {
         cachedLiveWallpaperPackages = emptySet()
         lastLiveWallpaperRefreshMs = 0L
         liveWallpaperRefreshInFlight.set(false)
+        clearPushState()
         widgetBoundCache.clear()
         appLabelCache.clear()
         processCacheByName.clear()
